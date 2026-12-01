@@ -8,4 +8,4 @@ Usar `cn(base, condição ? classeA : classeB)`, separando `moneyClass` no Resum
 
 ## Validation
 
-O scanner real reprova a base antes do código; os testes de classes renderizadas com dados sintéticos servem de controle de paridade. Em seguida repetir os testes, rodar o gate com baseline vazio e a suíte completa. Sincronizar as duas specs no mesmo candidato; preservar calibrações e histórico. O PR congela a implementação para revisão de Atlas, sem merge e sem PASS do bridge antes de revisão independente.
+O scanner real reprova a base antes do código; os testes de classes renderizadas com dados sintéticos servem de controle de paridade. Em seguida repetir os testes, rodar o gate com baseline vazio e a suíte completa. Sincronizar as três specs no mesmo candidato; preservar calibrações, localização e evidências históricas. Contagens de avisos são medições, não limites. O PR congela a implementação para revisão de Atlas, sem merge e sem PASS do bridge antes de revisão independente.

@@ -1,12 +1,14 @@
 # Cobertura de Componentização Frontend (Task 0023)
 
-Relatório de fechamento da mudança `formalizar-componentizacao-extrema-frontend` no snapshot integrado em `HEAD` (`980110c0555c44b516e00f0961b56e7821abd0f4`), confrontado com o baseline histórico `eb76f7d0f3ced99248ed3c8e5334fcc8792a348f` e com a calibração aprovada do gate AST em `ARCH_BASE_REF` (`25b44535c5068b99044afa03f7ecf318e7a9726f`).
+Relatório de fechamento da mudança `formalizar-componentizacao-extrema-frontend` no snapshot histórico de fechamento com referência de código `980110c0555c44b516e00f0961b56e7821abd0f4`, confrontado com o baseline histórico `eb76f7d0f3ced99248ed3c8e5334fcc8792a348f` e com a calibração aprovada do gate AST em `ARCH_BASE_REF` (`25b44535c5068b99044afa03f7ecf318e7a9726f`).
 
 ---
 
-## 1. Sumário Quantitativo Verificado no Disco
+As contagens, linhas, disposições e evidências das seções 1–5 documentam a auditoria de componentização e os marcos históricos indicados, não o estado do checkout atual. A medição da issue #11 está separada na seção 6.1.
 
-| Grupo | Contagem em `eb76f7d` | Contagem no `HEAD` atual | Observação |
+## 1. Sumário Quantitativo do Snapshot de `0023`
+
+| Grupo | Contagem em `eb76f7d` | Contagem no snapshot de fechamento | Observação |
 |---|---:|---:|---|
 | Módulos próprios de produção originais (`App Router` + `finance` + `shared`) | 38 | 38 | Todos os 38 caminhos têm disposição e evidência individual na Seção 2 |
 | Novos submódulos TSX próprios extraídos e componentes `shared` criados (Ondas 1–5) | 0 | 39 | 33 submódulos em `src/components/finance/` + 6 módulos em `src/components/shared/` (total: **77** TSX próprios analisados pelo gate AST) |
@@ -22,7 +24,7 @@ Relatório de fechamento da mudança `formalizar-componentizacao-extrema-fronten
 
 ### 2.1 App Router e Compartilhado (3)
 
-| Caminho original | Linhas (`HEAD`) | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
+| Caminho original | Linhas no snapshot | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
 |---|---:|---|---|---|---|
 | `src/app/layout.tsx` | 48 | **Mantido (composição legítima)** | Shell raiz (`html`, `body`, `ThemeProvider`, `Toaster`); 1 aviso não bloqueante (`non-literal-class-interpolation` em fonte) | — | `quiet-tokens.test.ts`, `store.test.ts`, `quiet-componentization.qa.mjs` |
 | `src/app/page.tsx` | 263 | **Migrado / Extraído** | `AppHeader` (`app-header.tsx`), `AppOverlays` (`app-overlays.tsx`); preserva 9 destinos, `Ctrl/⌘+K`, `startLaunch`, fallback `Escape` | Onda 3 / `0016` / `70ed596` | `quiet-navigation.test.tsx`, `store.test.ts`, `quiet-search-parity.qa.mjs` |
@@ -30,7 +32,7 @@ Relatório de fechamento da mudança `formalizar-componentizacao-extrema-fronten
 
 ### 2.2 Operacionais (8)
 
-| Caminho original | Linhas (`HEAD`) | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
+| Caminho original | Linhas no snapshot | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
 |---|---:|---|---|---|---|
 | `src/components/finance/investments-view.tsx` | 894 | **Migrado / Extraído** | `InvestmentEditor`, `InvestmentDeleteConfirmation`, `InvestmentEntryEditor`, `FinanceFormDialogShell`, `FinanceConfirmationDialogShell`; exclusão de movimentação preservada no controlador | Onda 1 (`0003` / `87d8c5f`), Onda 2 (`0008` / `5f3afe6`), Onda 4 (`0013` / `e59cad8`) | `quiet-investments-installments.test.tsx`, `quiet-investment-mutations.test.tsx`, `quiet-investments-editor.qa.mjs`, `quiet-finance-dialog-shell.qa.mjs`, `quiet-primary-operations.qa.mjs` |
 | `src/components/finance/consortiums-view.tsx` | 994 | **Migrado / Extraído** | `ConsortiumEditor`, `ConsortiumDeleteConfirmation`, `ConsortiumInstallmentPayment`, `FinanceFormDialogShell`, `FinanceConfirmationDialogShell` | Onda 1 (`0004` / `eb55260`), Onda 2 (`0008` / `5f3afe6`), Onda 4 (`0013` / `e59cad8`) | `quiet-consortiums-savings.test.tsx`, `consortium-selection.test.ts`, `assembly.test.ts`, `quiet-consortiums-editor.qa.mjs`, `quiet-finance-dialog-shell.qa.mjs`, `quiet-primary-operations.qa.mjs` |
@@ -43,7 +45,7 @@ Relatório de fechamento da mudança `formalizar-componentizacao-extrema-fronten
 
 ### 2.3 Navegação e Serviços de Interface (6)
 
-| Caminho original | Linhas (`HEAD`) | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
+| Caminho original | Linhas no snapshot | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
 |---|---:|---|---|---|---|
 | `src/components/finance/sidebar.tsx` | 127 | **Mantido (composição legítima)** | Grupos/itens nomeados exportando `navigationGroups` e `navigationItems`; tooltips em modo recolhido | — | `quiet-navigation.test.tsx`, `quiet-search-parity.qa.mjs`, `quiet-componentization.qa.mjs` |
 | `src/components/finance/mobile-nav.tsx` | 73 | **Mantido (composição legítima)** | Reusa `navigationGroups`/`navigationItems` e `Sheet` (`md:hidden`) | — | `quiet-navigation.test.tsx`, `quiet-search-parity.qa.mjs`, `quiet-componentization.qa.mjs` |
@@ -54,18 +56,18 @@ Relatório de fechamento da mudança `formalizar-componentizacao-extrema-fronten
 
 ### 2.4 Resumo e Consultas (6)
 
-| Caminho original | Linhas (`HEAD`) | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
+| Caminho original | Linhas no snapshot | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
 |---|---:|---|---|---|---|
-| `src/components/finance/dashboard-view.tsx` | 290 | **Migrado + Exceção declarada** | Adota `FinanceRow` em `RecentTransactions` (2 ocorrências sanadas); mantém `Metric` dominante (`text-4xl sm:text-5xl`) com 1 entrada declarada no baseline | Onda 3 (`0009` / `0e457d1`) | `dashboard-view.test.tsx`, `quiet-insights-flow.test.tsx`, `quiet-componentization.qa.mjs` |
-| `src/components/finance/balance-projection.tsx` | 480 | **Migrado + Exceção declarada** | Adota `QueryPanel` e `FinanceChartTooltip` (`BalanceProjectionTooltip`); mantém `MonthSelector` com 1 entrada declarada no baseline; divergência de concorrência registrada | Onda 2 (`0010` / `7bbd1e6`), Onda 4 (`0011` / `528e83f`) | `quiet-analysis-calendar.test.tsx`, `quiet-insights-flow.test.tsx` |
+| `src/components/finance/dashboard-view.tsx` | 290 | **Migrado + exceção então declarada** | Adota `FinanceRow` em `RecentTransactions` (2 ocorrências sanadas); à época, manteve `Metric` dominante (`text-4xl sm:text-5xl`) com 1 entrada no baseline | Onda 3 (`0009` / `0e457d1`) | `dashboard-view.test.tsx`, `quiet-insights-flow.test.tsx`, `quiet-componentization.qa.mjs` |
+| `src/components/finance/balance-projection.tsx` | 480 | **Migrado + exceção então declarada** | Adota `QueryPanel` e `FinanceChartTooltip` (`BalanceProjectionTooltip`); à época, manteve `MonthSelector` com 1 entrada no baseline; divergência de concorrência registrada | Onda 2 (`0010` / `7bbd1e6`), Onda 4 (`0011` / `528e83f`) | `quiet-analysis-calendar.test.tsx`, `quiet-insights-flow.test.tsx` |
 | `src/components/finance/cash-flow-forecast.tsx` | 418 | **Migrado** | Adota `QueryPanel` e `FinanceChartTooltip` (`CashFlowForecastTooltip`) preservando séries e cálculos | Onda 2 (`0010` / `7bbd1e6`), Onda 4 (`0011` / `528e83f`) | `quiet-analysis-calendar.test.tsx`, `quiet-insights-flow.test.tsx`, `quiet-componentization.qa.mjs` |
 | `src/components/finance/expense-breakdown.tsx` | 251 | **Migrado / Extraído** | `ExpenseCategoryDetails` (`expense-category-details.tsx`), `QueryPanel`, `FinanceProgress`, `FinanceChartTooltip`; preserva guarda de período | Onda 2 (`0010` / `7bbd1e6`), Onda 5 (`0018` / `75fdd94`) | `quiet-analysis-calendar.test.tsx`, `quiet-analytics-calendar.qa.mjs` |
-| `src/components/finance/networth-evolution.tsx` | 421 | **Migrado + Exceção declarada** | Adota `FinanceChartTooltip` (`NetworthEvolutionTooltip`); mantém 2 ocorrências (`NetworthEvolutionContent`) declaradas no baseline | Onda 4 (`0011` / `528e83f`) | `quiet-analysis-calendar.test.tsx`, `quiet-insights-flow.test.tsx` |
+| `src/components/finance/networth-evolution.tsx` | 421 | **Migrado + exceção então declarada** | Adota `FinanceChartTooltip` (`NetworthEvolutionTooltip`); à época, manteve 2 ocorrências de `NetworthEvolutionContent` no baseline | Onda 4 (`0011` / `528e83f`) | `quiet-analysis-calendar.test.tsx`, `quiet-insights-flow.test.tsx` |
 | `src/components/finance/quick-stats-overview.tsx` | 287 | **Migrado** | Adota `QueryPanel` e `FinanceMetric` preservando `refreshCounter`, zero real, sparklines e `HealthBar` | Onda 4 (`0017` / `5ec4d99`) | `quiet-core-residuals.test.tsx` |
 
 ### 2.5 Indicadores e Metas (7)
 
-| Caminho original | Linhas (`HEAD`) | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
+| Caminho original | Linhas no snapshot | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
 |---|---:|---|---|---|---|
 | `src/components/finance/achievement-badges.tsx` | 210 | **Migrado** | Adota `QueryPanel`, `FinanceMetric` e `FinanceProgress` preservando critérios de conquista | Onda 4 (`0017` / `5ec4d99`) | `quiet-goals-health.test.tsx` |
 | `src/components/finance/budget-goals.tsx` | 394 | **Migrado / Extraído** | `BudgetGoalEditor` (`budget-goal-editor.tsx`), `FinanceFormDialogShell`, `FinanceProgress`; preserva retorno explícito e política pós-DELETE | Onda 2 (`0010` / `7bbd1e6`), Onda 4 (`0017` / `5ec4d99`) | `quiet-goals-health.test.tsx`, `quiet-goals-widgets.qa.mjs` |
@@ -77,7 +79,7 @@ Relatório de fechamento da mudança `formalizar-componentizacao-extrema-fronten
 
 ### 2.6 Análises e Outros Fluxos (8)
 
-| Caminho original | Linhas (`HEAD`) | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
+| Caminho original | Linhas no snapshot | Disposição | Submódulos / Padrões adotados | Onda / Task / Commit | Evidência principal |
 |---|---:|---|---|---|---|
 | `src/components/finance/debt-overview.tsx` | 302 | **Migrado / Extraído** | `DebtSections` (`debt-sections.tsx`), `FinanceProgress`, `FinanceMetric`, `QueryPanel`; 4 ocorrências baseline sanadas | Onda 5 (`0018` / `75fdd94`) | `quiet-analysis-calendar.test.tsx`, `quiet-analytics-calendar.qa.mjs` |
 | `src/components/finance/financial-calendar.tsx` | 291 | **Migrado / Extraído** | `FinancialCalendarGrid`, `FinancialCalendarAgenda` (`financial-calendar-grid.tsx`), `FinanceMetric`, `QueryPanel`; 5 ocorrências baseline sanadas | Onda 5 (`0018` / `75fdd94`) | `quiet-analysis-calendar.test.tsx`, `purchase-date.test.ts` (UTC + Bahia), `quiet-analytics-calendar.qa.mjs`, `quiet-componentization.qa.mjs` |
@@ -132,7 +134,7 @@ Durante a conclusão da Task `0023` (Ondas 1–6), nenhuma divergência pré-exi
 | Superfície | Requisito vigente | Fato da fonte e caso observado | Evidência de não ampliação e status |
 |---|---|---|---|
 | **Busca Global** (`global-search.tsx`, `page.tsx`, `accounts-view.tsx`, `cards-view.tsx`, `purchases-view.tsx`) | Contrato visual (`design-system.contract.md#L24`) e spec (`interface-quiet-financial-os/spec.md`) ratificados pela **Alternativa A**: navegar ao destino e abrir detalhe ou expandir linha quando o ID existir (`Contas`, `Transações` com `accountId` válido, `Cartões`, `Compras`, `Investimentos`, `Parcelas`, `Consórcios`); `Categorias` apenas navega; ID inexistente limpa seleção sem abrir/expandir outro registro; `Escape` devolve foco à origem conectada não-`body` ou ao botão `Abrir busca global`. | **Fonte + observado em browser (`0016`, `alinhar-contrato-busca-global-quiet`, `quiet-search-parity.qa.mjs`):** `applySearchSelection` em `src/app/page.tsx` encaminha destino e seletores; consumidores abrem/expandem apenas quando o ID existe e aplicam fallback seguro para ID inexistente; `closeSearch` restaura origem conectada não-`body` ou `Abrir busca global`. | **Conforme Quiet (Alternativa A)** — contrato, spec, testes unitários (`quiet-navigation.test.tsx`) e `quiet-search-parity.qa.mjs` nas 6 células (`360/390/1440 × light/dark`) alinhados sem desvio histórico. |
-| **Projeção de Saldo** (`balance-projection.tsx`) | Spec Quiet (`interface-quiet-financial-os/spec.md`) proíbe exibir dados ou falhas de intervalo anterior como atuais após troca de período. | **Fonte + observado em teste (`corrigir-divergencias-residuais-quiet-financial-os`, `quiet-analysis-calendar.test.tsx`):** `balance-projection.tsx` exporta `BalanceProjectionRequest`, `BalanceProjectionStatus`, `BalanceProjectionResult`, `requestBalanceProjection` e `currentBalanceProjection`, com `AbortController` no `useEffect` (`!signal.aborted`), troca atômica por identidade `{ months }` e `onRetry` gerando nova requisição para o período vigente; sucesso tardio e `503`/rejeição tardia de `6 meses` após `3 meses` resolvido são descartados. | **Conforme Quiet** — corrida assíncrona de `selectedMonths` sanada preservando `MonthSelector` (identidade AST `87145e91...`), `QueryPanel` e `FinanceChartTooltip`. |
+| **Projeção de Saldo** (`balance-projection.tsx`) | Spec Quiet (`interface-quiet-financial-os/spec.md`) proíbe exibir dados ou falhas de intervalo anterior como atuais após troca de período. | **Fonte + observado em teste (`corrigir-divergencias-residuais-quiet-financial-os`, `quiet-analysis-calendar.test.tsx`):** `balance-projection.tsx` exporta `BalanceProjectionRequest`, `BalanceProjectionStatus`, `BalanceProjectionResult`, `requestBalanceProjection` e `currentBalanceProjection`, com `AbortController` no `useEffect` (`!signal.aborted`), troca atômica por identidade `{ months }` e `onRetry` gerando nova requisição para o período vigente; sucesso tardio e `503`/rejeição tardia de `6 meses` após `3 meses` resolvido são descartados. | **Conforme Quiet** — corrida assíncrona de `selectedMonths` sanada preservando à época `MonthSelector` (identidade AST histórica `87145e91...`), `QueryPanel` e `FinanceChartTooltip`. |
 
 ### 5.2 Checkpoints da Matriz Temporal (Fechamento, Exclusão e Releitura)
 
@@ -177,11 +179,11 @@ Distinção explícita entre **observado em navegador**, **fonte lida** e **cont
   - `src/components/finance/networth-evolution.tsx` (`NetworthEvolutionContent`, `6435d42a...` e `7926f6ea...`) — seletor de intervalo e tom de variação patrimonial.
 - **Resultado histórico do gate em `0023`:** `77 arquivos; 6 ocorrências em 6 identidades; 34 avisos; 0 erros.` (`exit 0`, `0 unbaselined`, `0 ceiling-exceeded`, `0 orphan`).
 
-- **Baseline vigente após a [issue #11](https://github.com/marcelokarval/sistema-financeiro/issues/11):** as seis exceções acima foram removidas na fonte com `cn()`. O [baseline candidato](../../.zscripts/frontend-architecture-baseline.json) está vazio. Gate observado na alteração: `79 arquivos; 0 ocorrências em 0 identidades; 25 avisos; 0 erros`. A referência de integração permanece a mesma.
+- **Baseline vigente após a [issue #11](https://github.com/marcelokarval/sistema-financeiro/issues/11):** as seis exceções acima foram removidas na fonte com `cn()`. O [baseline candidato](../../.zscripts/frontend-architecture-baseline.json) está vazio. Gate observado na alteração: `79 arquivos; 0 ocorrências em 0 identidades; 25 avisos; 0 erros`. Os 25 avisos são uma medição, não um limite. A referência de integração permanece a mesma.
 
 ### 6.2 Classificação histórica dos 34 avisos não bloqueantes em `0023`
 
-Os `34` avisos restantes são **sinais de revisão estrutural** (não violações bloqueantes nem regressions, redução de `134` na Onda 2 para `34` no fechamento):
+No fechamento de `0023`, os `34` avisos registrados eram **sinais de revisão estrutural**, não violações bloqueantes (redução de `134` na Onda 2 para `34` no fechamento):
 
 | Regra | Quantidade | Arquivos / Símbolos | Classificação técnica |
 |---|---:|---|---|

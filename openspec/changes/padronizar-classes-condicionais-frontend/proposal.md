@@ -13,7 +13,8 @@ Remover as seis exceções restantes ao padrão. [Issue #11](https://github.com/
 ### Modified Capabilities
 
 - `arquitetura-componentes-frontend`: gate vigente sem exceções de classe condicional.
-- `internacionalizacao-frontend`: internacionalização preserva zero exceções.
+- `internacionalizacao-frontend`: internacionalização preserva zero exceções, inclusive no cenário de percentuais localizados.
+- `automacao-ci-e-governanca`: distinguir a contagem histórica de avisos da medição da issue, sem introduzir limite.
 
 ## Impact
 

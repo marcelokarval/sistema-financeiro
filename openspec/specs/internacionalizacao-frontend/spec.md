@@ -67,4 +67,4 @@ Todas as exibições de taxas de juros, rendimento, variação e participação 
 
 #### Scenario: Taxas e percentuais decimais alternam separador conforme o locale
 - **WHEN** planos com taxa de juros (`1.5`), caixinhas com rendimento (`12.5`), projeções, relatórios ou estatísticas exibem percentuais decimais em `pt`, `es` e `en`
-- **THEN** os números renderizam com vírgula em `pt` e `es` (`1,5%`, `12,5% a.a.`) e com ponto em `en` (`1.5%`, `12.5% p.a.`), preservando as 6 identidades do baseline AST
+- **THEN** os números renderizam com vírgula em `pt` e `es` (`1,5%`, `12,5% a.a.`) e com ponto em `en` (`1.5%`, `12.5% p.a.`); o gate AST permanece sem ocorrências de `raw-conditional-class-name` e com baseline vazio

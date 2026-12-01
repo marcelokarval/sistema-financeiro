@@ -17,6 +17,10 @@
       "state": "present"
     },
     {
+      "path": "openspec/specs/automacao-ci-e-governanca/spec.md",
+      "state": "present"
+    },
+    {
       "path": "openspec/specs/internacionalizacao-frontend/spec.md",
       "state": "present"
     },
