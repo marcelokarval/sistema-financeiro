@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { parseISO } from 'date-fns';
-import { ArrowDownRight, ArrowUpRight, ChevronDown, Eye, EyeOff, RefreshCw } from 'lucide-react';
+import { ArrowDownRight, ArrowLeftRight, ArrowUpRight, ChevronDown, Eye, EyeOff, RefreshCw } from 'lucide-react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Button } from '@/components/ui/button';
 import { FinanceRow } from '@/components/shared/finance-row';
@@ -240,18 +240,21 @@ function RecentTransactions({ transactions, showValues }: { transactions: Dashbo
   return (
     <ul className="max-h-80 divide-y divide-border overflow-y-auto">
       {transactions.map((transaction) => {
+        const transfer = transaction.type === 'TRANSFER';
         const income = transaction.type === 'INCOME';
-        const Icon = income ? ArrowUpRight : ArrowDownRight;
+        const Icon = transfer ? ArrowLeftRight : income ? ArrowUpRight : ArrowDownRight;
+        const iconTone = transfer ? 'text-muted-foreground' : income ? 'text-(--ds-accent-positive)' : 'text-(--ds-accent-danger)';
+        const context = `${dayLabel(transaction.date, locale)}${transaction.category ? ` · ${transaction.category.name}` : ''}`;
         return (
           <FinanceRow
             key={transaction.id}
             variant="compact"
-            tone={income ? 'positive' : 'negative'}
+            tone={transfer ? 'neutral' : income ? 'positive' : 'negative'}
             description={transaction.description}
-            metadata={`${dayLabel(transaction.date, locale)}${transaction.category ? ` · ${transaction.category.name}` : ''}`}
+            metadata={transfer ? `${context} · ${t('recentTransactions.transfer')}` : context}
             amount={transaction.amount}
             showValues={showValues}
-            leading={<Icon aria-hidden="true" className={cn('mt-0.5 size-4 shrink-0', income ? 'text-(--ds-accent-positive)' : 'text-(--ds-accent-danger)')} />}
+            leading={<Icon aria-hidden="true" className={cn('mt-0.5 size-4 shrink-0', iconTone)} />}
           />
         );
       })}

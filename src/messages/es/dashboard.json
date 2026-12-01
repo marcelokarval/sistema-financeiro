@@ -54,7 +54,8 @@
   "recentTransactions": {
     "title": "Actividad reciente",
     "caption": "Últimas transacciones del período seleccionado.",
-    "empty": "Ninguna transacción en el período."
+    "empty": "Ninguna transacción en el período.",
+    "transfer": "Transferencia"
   },
   "details": {
     "otherMetrics": {
