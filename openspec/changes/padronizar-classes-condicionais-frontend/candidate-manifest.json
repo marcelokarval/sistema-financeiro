@@ -1,0 +1,52 @@
+{
+  "paths": [
+    {
+      "path": ".zscripts/frontend-architecture-baseline.json",
+      "state": "present"
+    },
+    {
+      "path": "docs/reference/frontend-architecture-gate.md",
+      "state": "present"
+    },
+    {
+      "path": "docs/reference/frontend-componentization-coverage.md",
+      "state": "present"
+    },
+    {
+      "path": "openspec/specs/arquitetura-componentes-frontend/spec.md",
+      "state": "present"
+    },
+    {
+      "path": "openspec/specs/automacao-ci-e-governanca/spec.md",
+      "state": "present"
+    },
+    {
+      "path": "openspec/specs/internacionalizacao-frontend/spec.md",
+      "state": "present"
+    },
+    {
+      "path": "src/components/finance/balance-projection.tsx",
+      "state": "present"
+    },
+    {
+      "path": "src/components/finance/conditional-classes.test.tsx",
+      "state": "present"
+    },
+    {
+      "path": "src/components/finance/dashboard-view.tsx",
+      "state": "present"
+    },
+    {
+      "path": "src/components/finance/installments-view.tsx",
+      "state": "present"
+    },
+    {
+      "path": "src/components/finance/investments-view.tsx",
+      "state": "present"
+    },
+    {
+      "path": "src/components/finance/networth-evolution.tsx",
+      "state": "present"
+    }
+  ]
+}

@@ -170,7 +170,7 @@ function Metric({ label, caption, value, dominant = false }: { label: string; ca
   return (
     <div className={dominant ? 'min-w-0 py-4 sm:col-span-2 lg:col-span-1 lg:pr-5' : 'min-w-0 border-t border-border py-3 sm:py-4 sm:pl-4 lg:border-t-0 lg:border-l lg:px-5'}>
       <dt className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">{label}</dt>
-      <dd className={`${moneyClass} mt-1 font-semibold [overflow-wrap:anywhere] ${dominant ? 'text-4xl sm:text-5xl' : 'text-xl sm:text-2xl'}`}>{value ?? '—'}</dd>
+      <dd className={cn(moneyClass, 'mt-1 font-semibold [overflow-wrap:anywhere]', dominant ? 'text-4xl sm:text-5xl' : 'text-xl sm:text-2xl')}>{value ?? '—'}</dd>
       <dd className={`${muted} mt-1`}>{caption}</dd>
     </div>
   );

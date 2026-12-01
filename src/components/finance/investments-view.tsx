@@ -30,6 +30,7 @@ import {
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { purchaseDateForInput } from '@/lib/purchase-date';
 import { useAppStore } from '@/lib/store';
+import { cn } from '@/lib/utils';
 import {
   INVESTMENT_FILTER_TABS,
   INVESTMENT_TX_META,
@@ -735,7 +736,7 @@ function InvestmentMetrics({ label, metrics }: { label: string; metrics: { label
       {metrics.map((metric, index) => (
         <div key={metric.label} className="min-w-0">
           <dt className="text-xs text-muted-foreground">{metric.label}</dt>
-          <dd className={`mt-1 break-words font-mono font-semibold tabular-nums ${index === 0 ? 'text-xl' : 'text-base'}`}>{metric.value}</dd>
+          <dd className={cn('mt-1 break-words font-mono font-semibold tabular-nums', index === 0 ? 'text-xl' : 'text-base')}>{metric.value}</dd>
           {metric.note && <dd className="mt-1 text-xs text-muted-foreground">{metric.note}</dd>}
         </div>
       ))}
