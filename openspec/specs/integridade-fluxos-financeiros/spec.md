@@ -51,7 +51,13 @@ O endpoint `POST /api/transfer` MUST executar a verificação de contas e saldo,
 
 #### Scenario: Agregadores não somam TRANSFER como despesa ou receita
 - **WHEN** existem transações `type: "TRANSFER"` persistidas e são consultados `/api/financial-calendar`, `/api/timeline`, `/api/quick-stats`, `/api/networth` e `/api/advisor`
-- **THEN** os totais de receitas e despesas ignoram `TRANSFER` e o resumo de transações recentes identifica `TRANSFER` sem rotular como despesa
+- **THEN** os totais de receitas e despesas ignoram `TRANSFER`
+- **AND** o resumo de transações recentes no contexto gerado por `/api/advisor` identifica `TRANSFER` pelo rótulo de transferência localizado (`[Transferência]` em pt), sem rotular como despesa (`[Despesa]` em pt)
+
+#### Scenario: Transferência na atividade recente do Resumo
+- **WHEN** a atividade recente do Resumo exibe qualquer uma das duas pontas de uma transferência entre contas (`type: "TRANSFER"`)
+- **THEN** cada ponta exibida usa `ArrowLeftRight` como na busca, rótulo visível no idioma ativo (`Transferência`, `Transferencia` ou `Transfer`), tom neutro nos temas claro e escuro e magnitude em BRL no formato local, sem sinal de receita ou despesa; preserva descrição, data, categoria quando houver e a regra de ocultação de valores
+- **AND** receitas e despesas mantêm seus ícones, tons e sinais
 
 ### Requirement: Atomicidade e validação estrita na criação de transações
 O endpoint `POST /api/transactions` MUST validar `type` (`INCOME`, `EXPENSE` ou `TRANSFER`), `amount` finito positivo, `description` não vazia e `date` válida, executando a criação da transação e a atualização do saldo da conta atomicamente dentro de `db.$transaction`.

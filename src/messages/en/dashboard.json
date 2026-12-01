@@ -54,7 +54,8 @@
   "recentTransactions": {
     "title": "Recent activity",
     "caption": "Latest transactions in the selected period.",
-    "empty": "No transactions in this period."
+    "empty": "No transactions in this period.",
+    "transfer": "Transfer"
   },
   "details": {
     "otherMetrics": {

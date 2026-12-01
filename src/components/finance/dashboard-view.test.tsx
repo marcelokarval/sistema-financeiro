@@ -260,19 +260,70 @@ test('page.tsx e dashboard-view.tsx conectam showValues via useAppStore, min-w-0
   expect(dashSrc).toContain('[request, refreshCounter, locale]');
 });
 
-test('RecentTransactions aplica tokens semânticos positivos e negativos junto com símbolo monetário', () => {
+function transactionRows(html: string, description: string) {
+  return (html.match(/<li\b[^>]*>.*?<\/li>/g) ?? []).filter((row) => row.includes(`>${description}</p>`));
+}
+
+const transferDescription = 'Da Conta A para a Conta B';
+const transferFixture: DashboardData = {
+  ...data,
+  recentTransactions: [
+    { id: 'transfer-out', type: 'TRANSFER', description: transferDescription, amount: 1234.56, date: '2026-01-12', category: null },
+    { id: 'transfer-in', type: 'TRANSFER', description: transferDescription, amount: 1234.56, date: '2026-01-12', category: null },
+  ],
+};
+
+const expectedTransfers = [
+  { locale: 'pt', label: 'Transferência', date: '12/01/2026', amount: 'R$\u00a01.234,56' },
+  { locale: 'es', label: 'Transferencia', date: '12/01/2026', amount: '1234,56\u00a0BRL' },
+  { locale: 'en', label: 'Transfer', date: '01/12/2026', amount: 'R$1,234.56' },
+] as const;
+
+for (const { locale, label, date, amount } of expectedTransfers) {
+  test(`atividade recente em ${locale} apresenta as duas pontas da transferência sem tratá-las como receita ou despesa`, () => {
+    const rows = transactionRows(renderDashboard('ready', true, transferFixture, locale), transferDescription);
+    expect(rows.map((row) => ({
+      icon: row.match(/<svg[^>]*\blucide-(arrow-[\w-]+)/)?.[1],
+      iconNeutral: /<svg[^>]*text-muted-foreground/.test(row),
+      metadata: row.match(/<div[^>]*text-muted-foreground[^>]*>([^<]*)<\/div>/)?.[1],
+      amount: row.match(/<span[^>]*tabular-nums[^>]*>([^<]*)<\/span>/)?.[1],
+      amountNeutral: /<span[^>]*tabular-nums[^>]*\btext-foreground\b/.test(row),
+      financialAccent: /--ds-accent-(positive|danger)/.test(row),
+    }))).toEqual(Array.from({ length: 2 }, () => ({
+      icon: 'arrow-left-right', iconNeutral: true, metadata: `${date} · ${label}`, amount, amountNeutral: true, financialAccent: false,
+    })));
+
+    const maskedRows = transactionRows(renderDashboard('ready', false, transferFixture, locale), transferDescription);
+    expect(maskedRows).toHaveLength(2);
+    for (const row of maskedRows) {
+      expect(row).toContain(label);
+      expect(row).toContain('••••••');
+      expect(row).not.toContain(amount);
+    }
+  });
+}
+
+test('atividade recente mantém ícones, tons, sinais e contexto de receitas e despesas', () => {
   const fixture: DashboardData = {
     ...data,
     recentTransactions: [
       { id: 't-in', type: 'INCOME', description: 'Salário', amount: 5000, date: '2026-01-12' },
-      { id: 't-out', type: 'EXPENSE', description: 'Mercado', amount: 250, date: '2026-01-13' },
+      { id: 't-out', type: 'EXPENSE', description: 'Mercado', amount: 250, date: '2026-01-13', category: { name: 'Alimentação' } },
     ],
   };
   const html = renderDashboard('ready', true, fixture);
-  expect(html).toContain('--ds-accent-positive');
-  expect(html).toContain('--ds-accent-danger');
-  expect(html).toContain('+R$');
-  expect(html).toContain('−R$');
+  for (const [description, icon, tone, amount, metadata] of [
+    ['Salário', 'arrow-up-right', 'positive', '+R$\u00a05.000,00', '12/01/2026'],
+    ['Mercado', 'arrow-down-right', 'danger', '−R$\u00a0250,00', '13/01/2026 · Alimentação'],
+  ]) {
+    const rows = transactionRows(html, description);
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row).toMatch(new RegExp(`<svg[^>]*lucide-${icon}[^>]*--ds-accent-${tone}`));
+    expect(row).toMatch(new RegExp(`<span[^>]*tabular-nums[^>]*--ds-accent-${tone}`));
+    expect(row).toContain(`>${amount}</span>`);
+    expect(row).toContain(`>${metadata}</div>`);
+  }
 });
 
 test('FinanceRow e FinanceMetric suportam variantes, semântica, ações opcionais, hierarquia do saldo e privacidade', () => {
