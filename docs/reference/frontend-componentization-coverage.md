@@ -169,15 +169,17 @@ Distinção explícita entre **observado em navegador**, **fonte lida** e **cont
   - Onda 3 / `0016` (`3`): `ai-advisor.tsx` (`MessageBubble`, `28f95077`), `global-search.tsx` (`SearchResults`, `0bbf9a69` e `0ffbae5e`).
   - Onda 5 / `0014` (`7`): `cards-view.tsx` (`CardUsage`, `0ea5adb7`), `categories-view.tsx` (`CategoriesView`, `28344b31`, `afa39682`, `dd7efc81`, `f581a642`), `purchases-view.tsx` (`PurchasesView`, `44cbbeac`, `6e2c82be`).
   - Onda 5 / `0018` (`17`): `debt-overview.tsx` (`DebtOverviewContent`, `487a2898`, `50f129fe`, `9a807a72`, `b7150196`), `financial-calendar.tsx` (`FinancialCalendarContent`, `3833bcbd`, `5b90694b`, `cf2b9bc4`, `cfacdfb9`, `d0daecc4`), `financial-reports.tsx` (`FinancialReportsContent`, `3508837e`, `72324499`, `d7c39547`), `spending-timeline.tsx` (`SpendingTimelineContent`, `9960c560`, `ab58163d`, `bb844835`), `transaction-analytics.tsx` (`TransactionAnalyticsContent`, `2cf13d38`, `bf985185`).
-- **Entradas mantidas no baseline (`6`, todas ativas e dentro do teto aprovado):**
+- **Exceções que permaneceram ao final de `0023` (`6`, registro histórico):**
   - `src/components/finance/balance-projection.tsx` (`MonthSelector`, `87145e91...`) — realce de período selecionado.
   - `src/components/finance/dashboard-view.tsx` (`Metric`, `2e770f03...`) — hierarquia dominante do saldo principal.
   - `src/components/finance/installments-view.tsx` (`InstallmentMetrics`, `dc801ca5...`) — tipografia da primeira métrica de parcelas.
   - `src/components/finance/investments-view.tsx` (`InvestmentMetrics`, `dc801ca5...`) — tipografia da primeira métrica de investimentos.
   - `src/components/finance/networth-evolution.tsx` (`NetworthEvolutionContent`, `6435d42a...` e `7926f6ea...`) — seletor de intervalo e tom de variação patrimonial.
-- **Resultado do gate AST reconciliado:** `77 arquivos; 6 ocorrências em 6 identidades; 34 avisos; 0 erros.` (`exit 0`, `0 unbaselined`, `0 ceiling-exceeded`, `0 orphan`).
+- **Resultado histórico do gate em `0023`:** `77 arquivos; 6 ocorrências em 6 identidades; 34 avisos; 0 erros.` (`exit 0`, `0 unbaselined`, `0 ceiling-exceeded`, `0 orphan`).
 
-### 6.2 Classificação dos 34 Avisos Não Bloqueantes (`HEAD`)
+- **Baseline vigente após a [issue #11](https://github.com/marcelokarval/sistema-financeiro/issues/11):** as seis exceções acima foram removidas na fonte com `cn()`. O [baseline candidato](../../.zscripts/frontend-architecture-baseline.json) está vazio. Gate observado na alteração: `79 arquivos; 0 ocorrências em 0 identidades; 25 avisos; 0 erros`. A referência de integração permanece a mesma.
+
+### 6.2 Classificação histórica dos 34 avisos não bloqueantes em `0023`
 
 Os `34` avisos restantes são **sinais de revisão estrutural** (não violações bloqueantes nem regressions, redução de `134` na Onda 2 para `34` no fechamento):
 
@@ -187,6 +189,6 @@ Os `34` avisos restantes são **sinais de revisão estrutural** (não violaçõe
 | `dense-jsx-callback` | 8 | `accounts-view.tsx` (13 tags), `balance-projection.tsx` (21 tags), `cash-flow-forecast.tsx` (14 tags), `dashboard-view.tsx` (`DashboardDetails`, 12 tags), `installments-view.tsx` (`InstallmentPortfolio`, 15 tags), `investments-view.tsx` (`InvestmentPortfolio` 18, `InvestmentEntries` 13), `recurring-transactions.tsx` (`RecurringPanel`, 18 tags) | Listas/cartões semânticos (`dl`/`ul`/`article`) com conteúdo de domínio coeso onde fragmentação adicional seria extração cosmética. |
 | `large-tsx-file` | 6 | `accounts-view.tsx` (1070 linhas), `consortiums-view.tsx` (996 linhas), `investments-view.tsx` (894 linhas), `installments-view.tsx` (647 linhas), `savings-view.tsx` (584 linhas), `balance-projection.tsx` (503 linhas) | Controladores operacionais com estado de abertura, seleção, locks e listas após extração dos editores/confirmações/diálogos para submódulos. |
 
-### 6.3 Verificação de Caminho Protegido (`eb76f7d` → `HEAD`)
+### 6.3 Verificação histórica de caminho protegido (`eb76f7d` → fechamento de `0023`)
 
 Confirmado por `git diff --exit-code eb76f7d -- src/components/ui src/app/api src/app/globals.css prisma package.json bun.lock openspec/config.yaml openspec/specs` (`exit 0`): **nenhuma alteração** em primitivas shadcn, rotas API, `globals.css`, schema/armazenamento Prisma, manifestos/lockfile ou especificações vigentes do OpenSpec.

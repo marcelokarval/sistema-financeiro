@@ -23,6 +23,7 @@ import {
 } from 'recharts';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt, percentFmt, rateFmt, shortCurrency } from '@/lib/helpers';
+import { cn } from '@/lib/utils';
 import { QueryPanel, type QueryPanelStatus } from '@/components/shared/query-panel';
 import {
   FinanceChartTooltip,
@@ -140,11 +141,12 @@ function MonthSelector({
           type="button"
           aria-pressed={selected === m}
           onClick={() => onChange(m)}
-          className={`min-h-9 rounded-md px-2 text-xs font-medium ${
+          className={cn(
+            'min-h-9 rounded-md px-2 text-xs font-medium',
             selected === m
               ? 'bg-primary text-primary-foreground'
-              : 'text-muted-foreground hover:text-foreground hover:bg-muted/60'
-          }`}
+              : 'text-muted-foreground hover:text-foreground hover:bg-muted/60',
+          )}
         >
           {t('projection.monthsOption', { count: m })}
         </button>

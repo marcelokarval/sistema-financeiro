@@ -38,6 +38,10 @@ O primeiro comando deve listar apenas os quatro arquivos de 0022. Compare o SHA-
 
 Ao sanar uma ocorrência, registre a evidência por fatia. Na reconciliação autorizada, retire a entrada sanada (ou reduza seu `count`) e rode as fixtures e o gate com o mesmo `ARCH_BASE_REF`. Não substitua IDs ou hashes para acomodar uma mudança de símbolo, caminho ou impressão. Mudança legítima da regra, da normalização AST ou da política exige revalidação e revisão explícita, separadas do candidato que ela limita.
 
+## Estado vigente do baseline
+
+A [issue #11](https://github.com/marcelokarval/sistema-financeiro/issues/11) removeu na fonte as seis exceções remanescentes; o [baseline candidato](../../.zscripts/frontend-architecture-baseline.json) está vazio. `bun --no-env-file run arch:check` deve retornar zero ocorrências e zero erros; avisos de revisão não são exceções. O detector, a referência independente e a prova histórica de calibração abaixo permanecem inalterados.
+
 ## Evidência da calibração
 
 - **RED:** fixtures iniciais, 13 falhas esperadas antes do scanner/ratchet; depois, 3 falhas esperadas antes da seleção das referências. Com o JSON vazio, a execução real contra `eb76f7d` rejeitou as 38 ocorrências não declaradas.

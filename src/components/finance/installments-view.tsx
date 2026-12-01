@@ -505,7 +505,7 @@ function InstallmentMetrics({ label, metrics }: { label: string; metrics: { labe
       {metrics.map((metric, index) => (
         <div key={metric.label} className="min-w-0">
           <dt className="text-xs text-muted-foreground">{metric.label}</dt>
-          <dd className={`mt-1 break-words font-mono font-semibold tabular-nums ${index === 0 ? 'text-xl' : 'text-base'}`}>{metric.value}</dd>
+          <dd className={cn('mt-1 break-words font-mono font-semibold tabular-nums', index === 0 ? 'text-xl' : 'text-base')}>{metric.value}</dd>
           {metric.note && <dd className="mt-1 text-xs text-muted-foreground">{metric.note}</dd>}
         </div>
       ))}

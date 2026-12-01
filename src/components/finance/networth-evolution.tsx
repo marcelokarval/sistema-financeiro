@@ -25,6 +25,7 @@ import {
 } from 'recharts';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt, percentFmt } from '@/lib/helpers';
+import { cn } from '@/lib/utils';
 import {
   FinanceChartTooltip,
   type FinanceChartTooltipRow,
@@ -252,11 +253,12 @@ export function NetworthEvolutionContent({
                     aria-pressed={selectedMonths === m}
                     aria-label={t('networth.monthsAria', { count: m })}
                     onClick={() => onSelectMonths(m)}
-                    className={`min-h-9 px-3 py-1 rounded-md text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                    className={cn(
+                      'min-h-9 px-3 py-1 rounded-md text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
                       selectedMonths === m
                         ? 'bg-primary text-primary-foreground'
-                        : 'text-muted-foreground hover:text-foreground hover:bg-muted/60'
-                    }`}
+                        : 'text-muted-foreground hover:text-foreground hover:bg-muted/60',
+                    )}
                   >
                     {t('networth.monthsShort', { count: m })}
                   </button>
@@ -295,9 +297,10 @@ export function NetworthEvolutionContent({
                     <ArrowDownRight className="w-3.5 h-3.5 text-[var(--debt)]" />
                   )}
                   <span
-                    className={`font-mono text-xs font-semibold tabular-nums ${
-                      current.changePercent >= 0 ? 'text-[var(--money)]' : 'text-[var(--debt)]'
-                    }`}
+                    className={cn(
+                      'font-mono text-xs font-semibold tabular-nums',
+                      current.changePercent >= 0 ? 'text-[var(--money)]' : 'text-[var(--debt)]',
+                    )}
                   >
                     {showValues ? percentFmt(current.changePercent, locale) : '•••'}
                   </span>
