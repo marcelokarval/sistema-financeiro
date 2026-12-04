@@ -3,7 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { ThemeProvider } from "next-themes";
 import { getLocale, getMessages, getTranslations } from "next-intl/server";
 import "./globals.css";
-import { Toaster } from "@/components/ui/sonner";
+import { FinanceToaster } from "@/components/finance/finance-toaster";
 import { getHtmlLang, normalizeLocale } from "@/i18n/config";
 import { AppIntlProvider, NextRouterRefreshBridge } from "@/i18n/provider";
 import type { AppMessages } from "@/i18n/types";
@@ -52,7 +52,7 @@ export default async function RootLayout({
           <NextRouterRefreshBridge>
             <AppIntlProvider locale={locale} messages={messages as AppMessages}>
               {children}
-              <Toaster position="top-right" richColors closeButton />
+              <FinanceToaster />
             </AppIntlProvider>
           </NextRouterRefreshBridge>
         </ThemeProvider>

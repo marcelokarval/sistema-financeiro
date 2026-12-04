@@ -1,9 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { Ellipsis } from 'lucide-react';
+import { Ellipsis, X } from 'lucide-react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
+import { Dialog, DialogClose, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { LanguageSwitcher } from '@/components/finance/language-switcher';
 import { navigationGroups, navigationItems } from '@/components/finance/sidebar';
 import { useSafeTranslations } from '@/i18n/provider';
@@ -37,8 +38,8 @@ export function MobileNav() {
             {t(`items.${view}`)}
           </Button>
         ))}
-        <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
-          <SheetTrigger asChild>
+        <Dialog open={moreOpen} onOpenChange={setMoreOpen}>
+          <DialogTrigger asChild>
             <Button variant="ghost" className={cn(tabClass, inMore && currentClass)}>
               <Ellipsis aria-hidden="true" />
               {t('more')}
@@ -48,35 +49,43 @@ export function MobileNav() {
                 </span>
               )}
             </Button>
-          </SheetTrigger>
-          <SheetContent side="bottom" className="max-h-[85dvh] gap-2 overflow-y-auto rounded-t-xl px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] motion-reduce:animate-none">
-            <SheetTitle>{t('moreDestinations')}</SheetTitle>
-            <SheetDescription>{t('moreDescription')}</SheetDescription>
-            <nav aria-label={t('allDestinationsAriaLabel')} className="mt-2 space-y-3">
-              {navigationGroups.map(({ key, items }) => (
-                <div key={key} className="space-y-1">
-                  <p className="px-2 text-xs font-semibold text-muted-foreground">{t(`groups.${key}`)}</p>
-                  {items.map(({ view, icon: Icon }) => (
-                    <Button
-                      key={view}
-                      variant="ghost"
-                      aria-current={view === currentView ? 'page' : undefined}
-                      className={cn('h-10 w-full justify-start gap-2', view === currentView && currentClass)}
-                      onClick={() => { setCurrentView(view); setMoreOpen(false); }}
-                    >
-                      <Icon aria-hidden="true" />
-                      {t(`items.${view}`)}
-                    </Button>
-                  ))}
-                </div>
-              ))}
-            </nav>
-            <div className="mt-3 border-t border-border pt-3">
-              <p className="mb-2 px-2 text-xs font-semibold text-muted-foreground">{t('languageSection')}</p>
-              <LanguageSwitcher variant="full" />
-            </div>
-          </SheetContent>
-        </Sheet>
+          </DialogTrigger>
+          <DialogPrimitive.Portal>
+            <DialogPrimitive.Overlay className="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50 motion-reduce:animate-none" />
+            <DialogPrimitive.Content className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] flex-col gap-2 overflow-y-auto rounded-t-xl border-t bg-background px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-lg transition ease-in-out data-[state=closed]:duration-300 data-[state=open]:duration-500 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom motion-reduce:animate-none">
+              <DialogClose asChild>
+                <Button type="button" size="icon" variant="ghost" aria-label={t('closeMore')} className="absolute right-2 top-2">
+                  <X aria-hidden="true" />
+                </Button>
+              </DialogClose>
+              <DialogTitle className="pr-10">{t('moreDestinations')}</DialogTitle>
+              <DialogDescription>{t('moreDescription')}</DialogDescription>
+              <nav aria-label={t('allDestinationsAriaLabel')} className="mt-2 space-y-3">
+                {navigationGroups.map(({ key, items }) => (
+                  <div key={key} className="space-y-1">
+                    <p className="px-2 text-xs font-semibold text-muted-foreground">{t(`groups.${key}`)}</p>
+                    {items.map(({ view, icon: Icon }) => (
+                      <Button
+                        key={view}
+                        variant="ghost"
+                        aria-current={view === currentView ? 'page' : undefined}
+                        className={cn('h-10 w-full justify-start gap-2', view === currentView && currentClass)}
+                        onClick={() => { setCurrentView(view); setMoreOpen(false); }}
+                      >
+                        <Icon aria-hidden="true" />
+                        {t(`items.${view}`)}
+                      </Button>
+                    ))}
+                  </div>
+                ))}
+              </nav>
+              <div className="mt-3 border-t border-border pt-3">
+                <p className="mb-2 px-2 text-xs font-semibold text-muted-foreground">{t('languageSection')}</p>
+                <LanguageSwitcher variant="full" />
+              </div>
+            </DialogPrimitive.Content>
+          </DialogPrimitive.Portal>
+        </Dialog>
       </div>
     </nav>
   );

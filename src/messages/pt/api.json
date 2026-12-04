@@ -416,6 +416,7 @@
       "invalidDate": "Data da transação inválida",
       "accountNotFound": "Conta não encontrada",
       "invalidCategory": "Categoria inválida.",
+      "incompatibleCategory": "A categoria não é compatível com o tipo de transação.",
       "invalidCard": "Cartão inválido.",
       "notFound": "Transação não encontrada",
       "deleted": "Transação excluída com sucesso"

@@ -7,11 +7,14 @@
     "app": "Loading FinanceApp…"
   },
   "common": {
+    "toastRegion": "App alerts",
+    "toastClose": "Close alert",
     "dataUpdated": "Data updated",
     "retry": "Try again",
     "brandName": "FinanceApp"
   },
   "languageSwitcher": {
+    "triggerLabel": "Select language: {language} ({code})",
     "label": "Select language",
     "currentLanguage": "Current language: {language}",
     "menuLabel": "Available languages"

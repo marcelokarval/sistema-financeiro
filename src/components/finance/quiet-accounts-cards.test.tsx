@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import { expect, test } from 'bun:test';
+import { expect, setSystemTime, test } from 'bun:test';
 import React, { type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
@@ -227,7 +227,7 @@ const collection = '/api/transactions';
 async function exerciseAccounts(onRun: (testbed: {
   render: () => Element; calls: Call[]; feedback: string[];
   answerWrite: (answer: () => Promise<Response>) => void;
-}) => Promise<void>, accounts = qaAccounts) {
+}) => Promise<void>, accounts = qaAccounts, transaction = qaTransaction) {
   const react = (React as unknown as {
     __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown };
   }).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
@@ -287,7 +287,7 @@ async function exerciseAccounts(onRun: (testbed: {
       if (method === 'GET') {
         if (url === '/api/accounts') return Response.json(accounts);
         if (url === '/api/categories') return Response.json(qaCategories);
-        if (url === `${collection}?accountId=a`) return Response.json([qaTransaction]);
+        if (url === `${collection}?accountId=a`) return Response.json([transaction]);
         if (url === `${collection}?accountId=b`) return Response.json([{ ...qaTransaction, id: 'tx-b', description: 'Transação B sintética' }]);
         if (url.startsWith(`${collection}?from=`)) return Response.json([]);
       }
@@ -316,6 +316,54 @@ const variants = [
   { mode: 'edit', id: 'edit-tx', title: 'Editar Transação', opener: 'Editar transação Transação sintética', submit: 'Salvar', method: 'PUT' },
 ] as const;
 const writes = (calls: Call[]) => calls.filter(({ method }) => method !== 'GET');
+
+test('Contas consulta primeiro e último dia local inclusive, sem incluir o mês seguinte', async () => {
+  try {
+    for (const [year, month, expected] of [[2024, 1, '2024-02-01&to=2024-02-29'], [2026, 11, '2026-12-01&to=2026-12-31']] as const) {
+      setSystemTime(new Date(year, month, 15, 12));
+      await exerciseAccounts(async ({ calls }) => {
+        expect(calls.filter(({ url }) => url.startsWith('/api/transactions?from='))).toEqual([
+          { method: 'GET', url: `/api/transactions?from=${expected}` },
+        ]);
+      });
+    }
+  } finally {
+    setSystemTime();
+  }
+});
+
+test.each(['create', 'edit'] as const)('Extrato %s limpa categoria ao trocar para tipo incompatível', (mode) => {
+  const draft = { type: 'EXPENSE', amount: '50', description: 'Teste', date: '2026-02-10', notes: '', categoryId: 'expense' };
+  const updates: unknown[] = [];
+  const tree = withPtIntlDispatcher(() => AccountTransactionFields({ mode, value: draft, categories: [{ id: 'expense', name: 'Sintética', type: 'EXPENSE' }], onChange: (value) => updates.push(value) }));
+  required(tree as Element, (node) => node.props.value === 'EXPENSE' && typeof node.props.onValueChange === 'function').props.onValueChange('INCOME');
+  expect(updates).toEqual([{ ...draft, type: 'INCOME', categoryId: '' }]);
+});
+
+test('Extrato: editar notas omite vínculo legado; limpar e reassociar são mudanças explícitas', async () => {
+  const legacy = { ...qaTransaction, categoryId: 'expense', category: { ...qaTransaction.category, id: 'expense', name: 'Despesa antiga' } };
+  await exerciseAccounts(async ({ render, calls, answerWrite }) => {
+    await openDetail(render);
+    const edit = () => required(render(), nameIs('Editar transação Transação sintética')).props.onClick({ currentTarget: null });
+    const dialog = () => required(render(), dialogTitleIs('Editar Transação'));
+    const select = () => required(dialog(), (node) => node.props.onValueChange && !!find(node.props.children, byId('edit-tx-category')));
+    const send = async () => { required(dialog(), buttonNamed('Salvar')).props.onClick(); await settle(); };
+    answerWrite(async () => new Response(null, { status: 204 }));
+    edit();
+    required(dialog(), byId('edit-tx-notes')).props.onChange({ target: { value: 'Somente notas' } });
+    await send();
+    expect(writes(calls).at(-1)?.body).toMatchObject({ id: 'tx-a', notes: 'Somente notas', type: 'INCOME' });
+    expect(writes(calls).at(-1)?.body).not.toHaveProperty('categoryId');
+    edit();
+    select().props.onValueChange('__none__');
+    await send();
+    expect(writes(calls).at(-1)?.body).toHaveProperty('categoryId', null);
+    edit();
+    select().props.onValueChange('income');
+    await send();
+    expect(writes(calls).at(-1)?.body).toHaveProperty('categoryId', 'income');
+  }, qaAccounts, legacy);
+});
 
 test('Contas usa a mesma folha de campos para criar e editar, com as duas variantes', async () => {
   await exerciseAccounts(async ({ render }) => {
@@ -357,8 +405,7 @@ for (const { mode, id, title, opener, submit, method } of variants) {
       expect(find(select('category'), (node) => node.props.value === (editing ? 'expense' : 'income'))).toBeUndefined();
       select('type').props.onValueChange(editing ? 'EXPENSE' : 'INCOME');
       expect(find(select('category'), (node) => node.props.value === (editing ? 'expense' : 'income'))).toBeDefined();
-      expect(select('category').props.value).toBe(editing ? 'income' : ''); // Trocar tipo não limpa o rascunho.
-      if (editing) select('category').props.onValueChange('__none__');
+      expect(select('category').props.value).toBe(editing ? '__none__' : '');
       change('description', '  ');
       await send();
       change('description', '  Rascunho QA  ');

@@ -96,7 +96,8 @@
       "ariaLabel": "Filtrar parcelas por situação",
       "ALL": "Todas",
       "PENDING": "Pendentes",
-      "PAID": "Pagas"
+      "PAID": "Pagas",
+      "OVERDUE": "Em atraso"
     },
     "label": "Parcela {number} de {total}",
     "dueDate": "Vencimento: {date}",

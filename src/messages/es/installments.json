@@ -96,7 +96,8 @@
       "ariaLabel": "Filtrar cuotas por estado",
       "ALL": "Todas",
       "PENDING": "Pendientes",
-      "PAID": "Pagadas"
+      "PAID": "Pagadas",
+      "OVERDUE": "Vencidas"
     },
     "label": "Cuota {number} de {total}",
     "dueDate": "Vencimiento: {date}",

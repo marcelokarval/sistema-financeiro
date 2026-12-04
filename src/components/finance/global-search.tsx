@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { createTranslator } from 'next-intl';
 import {
   ArrowLeftRight,
@@ -233,7 +233,7 @@ export function buildSearchResults(
       id: c.id,
       type: 'cards',
       label: `${c.name || t('fallbacks.cardDefault')} · •••• ${c.lastFourDigits || '0000'}`,
-      secondary: `${typeLabel} · ${c.brand || ''} · ${t('labels.statement', { amount: currencyFmt(c.currentBalance || 0, locale) })}`,
+      secondary: [typeLabel, c.brand, c.type === 'CREDIT' && t('labels.statement', { amount: currencyFmt(c.currentBalance || 0, locale) })].filter(Boolean).join(' · '),
       icon: CreditCard,
     });
   }
@@ -304,15 +304,8 @@ export function buildSearchResults(
 export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
   const locale = useSafeLocale();
   const t = useSafeTranslations('shell.globalSearch');
-  const sharedTranslator = useSafeTranslations('shared') as unknown as {
-    (key: string): string;
-    has?: (key: string) => boolean;
-  };
-  const closeLabel = sharedTranslator.has?.('dialogCloseLabel')
-    ? sharedTranslator('dialogCloseLabel')
-    : 'Fechar formulário';
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [rawData, setRawData] = useState<Record<string, any[]>>({});
   const [activeIndex, setActiveIndex] = useState(0);
@@ -343,16 +336,16 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
     }
   }, []);
 
-  useEffect(() => {
-    if (isOpen) {
-      setQuery('');
-      setActiveIndex(0);
-      void fetchAll();
-      return () => {
-        abortControllerRef.current?.abort();
-      };
+  // Fecha a disponibilidade antes de pintar uma nova abertura com dados antigos.
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      setLoading(true);
+      return;
     }
-    abortControllerRef.current?.abort();
+    setQuery('');
+    setActiveIndex(0);
+    void fetchAll();
+    return () => abortControllerRef.current?.abort();
   }, [isOpen, fetchAll]);
 
   useEffect(() => {
@@ -362,8 +355,8 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
   }, [isOpen]);
 
   const flatResults = useMemo<SearchResult[]>(
-    () => buildSearchResults(rawData, query, { locale, t }),
-    [rawData, query, locale, t],
+    () => isOpen && !loading ? buildSearchResults(rawData, query, { locale, t }) : [],
+    [isOpen, loading, rawData, query, locale, t],
   );
 
   const groupedResults = useMemo<SearchGroup[]>(() => {
@@ -389,6 +382,8 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
     (e: React.KeyboardEvent) => handleSearchKeyDown(e, { results: flatResults, activeIndex, setActiveIndex, onSelect, onClose }),
     [flatResults, activeIndex, onSelect, onClose],
   );
+
+  const activeResult = flatResults[activeIndex];
 
   useEffect(() => {
     if (listRef.current) {
@@ -418,7 +413,7 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
                     type="button"
                     size="icon"
                     variant="ghost"
-                    aria-label={closeLabel}
+                    aria-label={t('closeSearch')}
                     className="absolute right-0 top-0"
                   >
                     <X aria-hidden="true" />
@@ -442,6 +437,10 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
                 />
               </div>
             </header>
+
+            <div role="status" aria-atomic="true" className="sr-only">
+              {activeResult ? t('activeResult', { name: activeResult.label, position: activeIndex + 1, count: flatResults.length }) : ''}
+            </div>
 
             <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:max-h-[48dvh]">
               <div ref={listRef}>

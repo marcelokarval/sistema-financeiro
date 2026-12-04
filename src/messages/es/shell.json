@@ -28,6 +28,7 @@
     "expandNavigation": "Expandir navegación",
     "collapseNavigation": "Contraer navegación",
     "more": "Más",
+    "closeMore": "Cerrar menú Más",
     "moreDestinations": "Más destinos",
     "moreDescription": "Elige un área de FinanceApp.",
     "currentPageSuffix": "(página actual)",
@@ -59,7 +60,7 @@
   "quickActions": {
     "label": "Acciones rápidas",
     "newTransaction": "Nueva Transacción",
-    "newPurchase": "Nueva Compra",
+    "goToPurchases": "Ir a Compras",
     "newGoal": "Nueva Meta",
     "exportData": "Exportar Datos"
   },
@@ -70,6 +71,8 @@
   "globalSearch": {
     "title": "Búsqueda Global",
     "description": "Transacciones, compras, cuentas, tarjetas, categorías, inversiones, cuotas y consorcios",
+    "closeSearch": "Cerrar búsqueda",
+    "activeResult": "Resultado {position} de {count}: {name}",
     "inputAriaLabel": "Buscar en finanzas",
     "placeholder": "Escribe un término de búsqueda…",
     "loadError": "No se pudieron cargar todos los datos de búsqueda.",

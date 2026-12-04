@@ -19,8 +19,152 @@ import { QuickActions } from './quick-actions';
 import * as pageModule from '@/app/page';
 import { getServerSnapshot } from '@/hooks/use-realtime';
 import { renderWithIntl } from '@/test-utils/intl';
+import { getMessagesForLocale } from '@/i18n/messages';
+import { AppIntlBridgeContext } from '@/i18n/provider';
 
 const noop = () => {};
+
+function nodes(tree: React.ReactNode): React.ReactElement<Record<string, unknown>>[] {
+  if (Array.isArray(tree)) return tree.flatMap(nodes);
+  if (!React.isValidElement<Record<string, unknown>>(tree)) return [];
+  return [tree, ...nodes(tree.props.children as React.ReactNode)];
+}
+
+const searchControls = [
+  ['pt', 'Fechar busca', 'Resultado 2 de 2: Beta', 'Buscar em tudo', 'Fechar menu Mais', 'Ir para Compras'],
+  ['es', 'Cerrar búsqueda', 'Resultado 2 de 2: Beta', 'Buscar en todo', 'Cerrar menú Más', 'Ir a Compras'],
+  ['en', 'Close search', 'Result 2 of 2: Beta', 'Search everything', 'Close More menu', 'Go to Purchases'],
+] as const;
+
+function renderControl(locale: typeof searchControls[number][0], create: () => React.ReactNode, initial: unknown[] = [], lifecycle?: { refs: { current: unknown }[]; effects: (() => void | (() => void))[] }) {
+  const react = (React as unknown as { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown } }).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  const previous = react.H;
+  let i = 0, refIndex = 0;
+  react.H = {
+    useContext: (context: React.Context<unknown>) => context === AppIntlBridgeContext
+      ? { locale, messages: getMessagesForLocale(locale) }
+      : (context as unknown as { _currentValue?: unknown })._currentValue,
+    useState: (fallback: unknown) => {
+      const index = i++;
+      if (!(index in initial)) initial[index] = fallback;
+      return [initial[index], (value: unknown) => { initial[index] = typeof value === 'function' ? value(initial[index]) : value; }];
+    },
+    useEffect: noop, useDebugValue: noop,
+    useLayoutEffect: (effect: () => void | (() => void)) => lifecycle?.effects.push(effect),
+    useRef: (current: unknown) => lifecycle ? (lifecycle.refs[refIndex++] ??= { current }) : { current },
+    useCallback: (cb: unknown) => cb, useMemo: (cb: () => unknown) => cb(),
+    useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
+  };
+  try { return nodes(create()); } finally { react.H = previous; }
+}
+
+test.each(searchControls)('Busca %s anuncia seleção por seta antes de Enter, não captura Tab e tem X específico', (locale, close, announcement) => {
+  const selected: string[] = [];
+  const states = ['a', false, false, { accounts: [{ id: 'a', name: 'Alfa', type: 'BANK', balance: 0 }, { id: 'b', name: 'Beta', type: 'BANK', balance: 0 }] }, 0];
+  const render = () => renderControl(locale, () => globalSearchModule.GlobalSearch({ isOpen: true, onClose: noop, onSelect: (_type, id) => selected.push(id) }), states);
+  const press = (key: string) => {
+    let prevented = false;
+    (render().find(({ props }) => props.value === 'a')?.props.onKeyDown as (event: unknown) => void)({ key, preventDefault: () => { prevented = true; } });
+    return prevented;
+  };
+  expect(press('ArrowDown')).toBe(true);
+  expect(selected).toEqual([]);
+  const tree = render();
+  expect(tree.find(({ props }) => props.role === 'status')?.props.children).toBe(announcement);
+  expect(tree.filter(({ props }) => props['aria-label'] === close)).toHaveLength(1);
+  expect(press('Tab')).toBe(false);
+  expect(press('Enter')).toBe(true);
+  expect(selected).toEqual(['b']);
+});
+
+test('Busca reaberta sincroniza itens, contagem, anúncio e teclado com a recarga', async () => {
+  const selected: string[] = [];
+  const states: unknown[] = [];
+  const lifecycle: NonNullable<Parameters<typeof renderControl>[3]> = { refs: [], effects: [] };
+  const originalFetch = globalThis.fetch;
+  let open = true;
+  let pending: Promise<Response> | undefined;
+  const mounted: { cleanup?: () => void } = {};
+  const render = () => renderControl('pt', () => globalSearchModule.GlobalSearch({ isOpen: open, onClose: noop, onSelect: (_type, id) => selected.push(id) }), states, lifecycle);
+  const transition = (next: boolean) => {
+    mounted.cleanup?.();
+    open = next;
+    lifecycle.effects.length = 0;
+    render();
+    mounted.cleanup = lifecycle.effects[0]?.() || undefined;
+    return render();
+  };
+  const press = (tree: ReturnType<typeof render>, key: string) => {
+    let prevented = false;
+    const handler = tree.find(({ props }) => props['aria-label'] === 'Buscar nas finanças')?.props.onKeyDown as (event: unknown) => void;
+    handler({ key, preventDefault: () => { prevented = true; } });
+    return prevented;
+  };
+  const list = (tree: ReturnType<typeof render>) => tree.find(({ type }) => type === SearchResults)?.props;
+  const announcement = (tree: ReturnType<typeof render>) => tree.find(({ props }) => props.role === 'status')?.props.children;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    globalThis.fetch = (async (url: string) => url !== '/api/accounts' ? Response.json([]) : pending ?? Response.json([{ id: 'old', name: 'Conta antiga', type: 'BANK' }])) as typeof fetch;
+    transition(true);
+    await settle();
+    expect(announcement(render())).toBe('Resultado 1 de 1: Conta antiga');
+    transition(false);
+    let finish!: (response: Response) => void;
+    pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const waiting = transition(true);
+    expect(press(waiting, 'Enter')).toBe(false);
+    expect(press(waiting, 'Tab')).toBe(false);
+    expect(selected).toEqual([]);
+    expect(announcement(waiting)).toBe('');
+    expect(waiting.some(({ type }) => type === 'footer')).toBe(false);
+    expect(list(waiting)).toMatchObject({ loading: true, groups: [] });
+    finish(Response.json([{ id: 'new-a', name: 'Alfa', type: 'BANK' }, { id: 'new-b', name: 'Beta', type: 'BANK' }]));
+    await settle();
+    expect(press(render(), 'ArrowDown')).toBe(true);
+    expect(announcement(render())).toBe('Resultado 2 de 2: Beta');
+    expect(list(render())).toMatchObject({ loading: false, groups: [{ key: 'accounts', results: [{ id: 'new-a' }, { id: 'new-b' }] }] });
+    expect(render().some(({ type }) => type === 'footer')).toBe(true);
+    expect(press(render(), 'Tab')).toBe(false);
+    expect(press(render(), 'Enter')).toBe(true);
+    expect(selected).toEqual(['new-b']);
+  } finally {
+    mounted.cleanup?.();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test.each(searchControls)('Busca %s não anuncia fatura para débito e mantém crédito', (locale) => {
+  const cards = ['DEBIT', 'CREDIT'].map((type) => ({ id: type, name: 'Teste', type, brand: 'VISA', currentBalance: 42 }));
+  const [debit, credit] = globalSearchModule.buildSearchResults({ cards }, 'teste', { locale });
+  expect(debit.secondary).toMatch(/VISA$/);
+  expect(credit.secondary).toMatch(/VISA · .+42/);
+});
+
+test.each(searchControls)('Shell %s: único X nomeado e ação de compras só navega', (locale, _close, _announcement, _search, moreClose, purchases) => {
+  const nav = renderControl(locale, MobileNav, [true]);
+  expect(nav.filter(({ props }) => props['aria-label'] === moreClose)).toHaveLength(1);
+  expect(nav.some(({ props }) => typeof props.className === 'string' && props.className.includes('bottom-0 z-50'))).toBe(true);
+  const events: string[] = [];
+  const menu = renderControl(locale, () => QuickActions({ onNavigate: (view) => events.push(view) }));
+  const action = menu.find(({ props }) => Array.isArray(props.children) && props.children.includes(purchases));
+  expect(action).toBeDefined();
+  (action?.props.onSelect as () => void)();
+  expect(events).toEqual(['purchases']);
+});
+
+test.each([
+  ['pt', 'Avisos do aplicativo', 'Fechar aviso'], ['es', 'Avisos de la aplicación', 'Cerrar aviso'], ['en', 'App alerts', 'Close alert'],
+] as const)('Sonner %s recebe nomes localizados de região e botão de fechar', async (locale, region, close) => {
+  // O layout server injeta o mesmo componente sob o provider, sem tocar no Sonner gerado.
+  const { FinanceToaster } = await import('./finance-toaster');
+  const [toaster] = renderControl(locale, FinanceToaster);
+  expect(toaster.props).toMatchObject({ containerAriaLabel: region, closeButton: true, toastOptions: { closeButtonAriaLabel: close } });
+});
+
+test('Notificações PT nomeia a ação de marcar todas como lidas', () => {
+  const panel = renderControl('pt', () => NotificationPanel({ isOpen: true, onClose: noop }), [[{ id: 'n', kind: 'income', date: '2026-01-01' }], false, false, null]);
+  expect(panel.some(({ props }) => Array.isArray(props.children) && props.children.includes('Marcar todas como lidas'))).toBe(true);
+});
 
 describe('navegação e shell transversal Quiet Financial OS', () => {
   test('Sidebar renderiza grupos, indicador SSE e botão Recarregar nos modos expandido e colapsado', () => {
@@ -119,7 +263,7 @@ describe('navegação e shell transversal Quiet Financial OS', () => {
     expect(html).toContain('Cartões');
     expect(html).toContain('Acompanhe cartões e faturas');
     expect(html).toContain('Tempo real indisponível');
-    expect(html).toContain('aria-label="Abrir busca global"');
+    expect(html).toContain('aria-label="Buscar em tudo"');
     expect(html).toContain('aria-haspopup="dialog"');
     expect(html).toContain('aria-label="Usar tema escuro"');
     expect(html).toContain('aria-label="Abrir assistente financeiro IA"');
@@ -534,7 +678,7 @@ describe('internacionalização do shell em pt, es e en', () => {
       'en',
     );
     expect(enHeader).toContain('Track cards and statements');
-    expect(enHeader).toContain('aria-label="Open global search"');
+    expect(enHeader).toContain('aria-label="Search everything"');
     expect(enHeader).toContain('aria-label="New entry"');
     expect(enHeader).toContain('data-language-switcher="compact"');
     expect(enHeader).toContain('src="/locale-flags/en.svg"');
@@ -629,14 +773,15 @@ describe('internacionalização do shell em pt, es e en', () => {
         locale,
       );
       expect(html).toContain(`aria-label="${expectedNewEntry[locale]}"`);
+      expect(html).toContain(`aria-label="${searchControls.find(([key]) => key === locale)?.[3]}"`);
       expect(html).toContain('class="hidden sm:inline"');
     }
 
-    // #8 GlobalSearch usa showCloseButton={false} + DialogClose localizado via shared.dialogCloseLabel
+    // #8 GlobalSearch mantém um único DialogClose localizado pelo catálogo da busca
     const globalSearchSrc = readFileSync(new URL('./global-search.tsx', import.meta.url), 'utf8');
     expect(globalSearchSrc).toContain('showCloseButton={false}');
     expect(globalSearchSrc).toContain('<DialogClose asChild>');
-    expect(globalSearchSrc).toContain("sharedTranslator.has?.('dialogCloseLabel')");
+    expect(globalSearchSrc).toContain("aria-label={t('closeSearch')}");
 
     // #9 buildSearchResults encontra registros acentuados via consulta sem acento
     const buildSearchResults = (globalSearchModule as {

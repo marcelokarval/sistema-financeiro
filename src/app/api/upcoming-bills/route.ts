@@ -64,10 +64,11 @@ export async function GET(request?: NextRequest) {
         orderBy: { dueDay: 'asc' },
       }),
 
-      // 4. Active recurring transactions with nextDate within 30 days
+      // 4. Active recurring expenses with nextDate within 30 days
       db.recurringTransaction.findMany({
         where: {
           isActive: true,
+          type: 'EXPENSE',
           nextDate: { lte: in30Days },
         },
         include: { category: true, card: true, account: true },

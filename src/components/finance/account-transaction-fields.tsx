@@ -29,7 +29,9 @@ export function AccountTransactionFields({ mode, value, onChange, categories }: 
   const t = createFallbackTranslator(useSafeTranslations('accounts'), PT_OPERATIONS_MESSAGES.accounts);
   const editing = mode === 'edit';
   const prefix = editing ? 'edit-tx' : 'tx';
-  const selectedCategory = editing ? value.categoryId || NO_CATEGORY : value.categoryId;
+  const compatibleCategories = categories.filter((category) => category.type === value.type);
+  const selectedCategory = editing && !value.categoryId ? NO_CATEGORY
+    : compatibleCategories.some((category) => category.id === value.categoryId) ? value.categoryId : '';
   const change = (field: keyof AccountTransactionForm, next: string) => onChange({ ...value, [field]: next });
 
   const changeCategory = (next: string) => change('categoryId', editing && next === NO_CATEGORY ? '' : next);
@@ -42,7 +44,9 @@ export function AccountTransactionFields({ mode, value, onChange, categories }: 
           value={value.type}
           onValueChange={(type) => {
             if (isTransfer && type !== 'TRANSFER') return;
-            change('type', type);
+            const categoryId = categories.some((category) => category.id === value.categoryId && category.type === type)
+              ? value.categoryId : '';
+            onChange({ ...value, type, categoryId });
           }}
           disabled={isTransfer}
         >
@@ -97,7 +101,7 @@ export function AccountTransactionFields({ mode, value, onChange, categories }: 
           <SelectTrigger id={`${prefix}-category`}><SelectValue placeholder={t('transactionFields.categoryPlaceholder')} /></SelectTrigger>
           <SelectContent>
             {editing && <SelectItem value={NO_CATEGORY}>{t('transactionFields.noCategory')}</SelectItem>}
-            {categories.filter((category) => category.type === value.type).map((category) => (
+            {compatibleCategories.map((category) => (
               <SelectItem key={category.id} value={category.id}>{category.name}</SelectItem>
             ))}
           </SelectContent>

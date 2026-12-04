@@ -583,7 +583,7 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies) {
 
       await runScenario('busca-tab-e-escape', async () => {
         await mountShell();
-        const searchBtn = btn('Abrir busca global');
+        const searchBtn = btn('Buscar em tudo');
         await tabUntil(searchBtn, 20);
         await page.keyboard.press('Enter');
         const dialog = page.getByRole('dialog', { name: 'Busca Global', exact: true });
@@ -593,7 +593,7 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies) {
         await page.keyboard.press('Escape');
         await waitPortalClosed('dialog');
         const focusAfterBtn = await focusInfo();
-        ensure(focusAfterBtn.connected && focusAfterBtn.name === 'Abrir busca global', `Escape não devolveu foco à origem: ${JSON.stringify(focusAfterBtn)}`);
+        ensure(focusAfterBtn.connected && focusAfterBtn.name === 'Buscar em tudo', `Escape não devolveu foco à origem: ${JSON.stringify(focusAfterBtn)}`);
 
         await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
         await page.keyboard.press('Control+k');
@@ -601,7 +601,7 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies) {
         await page.keyboard.press('Escape');
         await waitPortalClosed('dialog');
         const focusAfterBody = await focusInfo();
-        ensure(focusAfterBody.connected && focusAfterBody.name === 'Abrir busca global', `Fallback de body falhou: ${JSON.stringify(focusAfterBody)}`);
+        ensure(focusAfterBody.connected && focusAfterBody.name === 'Buscar em tudo', `Fallback de body falhou: ${JSON.stringify(focusAfterBody)}`);
         return { focusAfterBtn, focusAfterBody };
       });
 

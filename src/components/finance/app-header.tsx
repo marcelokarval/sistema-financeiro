@@ -92,7 +92,7 @@ export function AppHeader({
           ref={searchButtonRef}
           variant="ghost"
           className="size-9 px-0 text-muted-foreground lg:w-auto lg:gap-2 lg:border lg:border-border lg:px-3"
-          aria-label={t('openSearch')}
+          aria-label={t('searchButton')}
           aria-keyshortcuts="Control+K Meta+K"
           aria-haspopup="dialog"
           onClick={(event) => onOpenSearch(event.currentTarget)}

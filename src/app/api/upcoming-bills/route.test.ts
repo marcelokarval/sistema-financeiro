@@ -95,8 +95,8 @@ describe("GET /api/upcoming-bills - vencimento de cartão, domingo e fatura zera
   });
 
   test("em consulta no domingo, summary.thisWeek encerra no próprio domingo às 23:59:59.999 e exclui segunda-feira", async () => {
-    // 2026-11-22 é domingo
-    setSystemTime(new Date("2026-11-22T12:00:00Z"));
+    // Fixar domingo ao meio-dia civil no fuso do cenário.
+    setSystemTime(new Date(2026, 10, 22, 12));
 
     await localDb.recurringTransaction.createMany({
       data: [
@@ -128,6 +128,20 @@ describe("GET /api/upcoming-bills - vencimento de cartão, domingo e fatura zera
     expect(data.bills).toHaveLength(2);
     expect(data.summary.thisWeek.count).toBe(1);
     expect(data.summary.thisWeek.amount).toBe(200);
+  });
+
+  test("próximos vencimentos soma despesas recorrentes sem incluir o salário", async () => {
+    setSystemTime(new Date(2026, 10, 10, 12));
+    await localDb.recurringTransaction.createMany({ data: [
+      { id: "salary", description: "Salário", type: "INCOME", amount: 1500, frequency: "MONTHLY", nextDate: new Date(2026, 10, 11) },
+      { id: "internet", description: "Internet", type: "EXPENSE", amount: 100, frequency: "MONTHLY", nextDate: new Date(2026, 10, 11) },
+    ] });
+    const response = await GET();
+    expect(response.status).toBe(200);
+    const { bills, summary } = await response.json();
+    expect(bills.map((bill: { id: string }) => bill.id)).toEqual(["internet"]);
+    expect(summary).toMatchObject({ totalAmount: 100, thisWeek: { amount: 100, count: 1 }, thisMonth: { amount: 100, count: 1 } });
+    expect(await localDb.recurringTransaction.count()).toBe(2);
   });
 
   test("localiza títulos e fontes de contas em pt (default), es e en", async () => {

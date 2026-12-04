@@ -34,6 +34,7 @@ describe("POST, PUT e DELETE /api/transactions - validação e reconciliação d
 
   beforeEach(async () => {
     await localDb.transaction.deleteMany();
+    await localDb.category.deleteMany();
     await localDb.account.deleteMany();
     await localDb.account.create({
       data: { id: "acc-1", name: "Conta Corrente", balance: 900 },
@@ -66,6 +67,117 @@ describe("POST, PUT e DELETE /api/transactions - validação e reconciliação d
     const acc = await localDb.account.findUniqueOrThrow({ where: { id: "acc-1" } });
     expect(acc.balance).toBe(1000);
     expect(await localDb.transaction.findUnique({ where: { id: "tx-1" } })).toBeNull();
+  });
+
+  test("POST/PUT validam categoria pelo tipo efetivo antes de alterar registro e saldo", async () => {
+    await localDb.category.createMany({ data: [
+      { id: "e", name: "Despesa sintética", type: "EXPENSE" },
+      { id: "i", name: "Receita sintética", type: "INCOME" },
+    ] });
+    await localDb.transaction.update({ where: { id: "tx-1" }, data: { categoryId: "e" } });
+    const call = (method: "POST" | "PUT", payload: object, locale = "pt") => (method === "POST" ? POST : PUT)(new NextRequest(`http://fixture.invalid/api/transactions?locale=${locale}`, { method, body: JSON.stringify(payload) }));
+    const snapshot = () => localDb.transaction.findUniqueOrThrow({ where: { id: "tx-1" } });
+    const original = await snapshot();
+    const entry = { type: "INCOME", categoryId: "e", amount: 25, description: "Sintética", accountId: "acc-1" };
+    const errors: string[] = [];
+    for (const locale of ["pt", "es", "en"]) {
+      const response = await call("POST", entry, locale);
+      expect(response.status).toBe(400);
+      errors.push((await response.json()).error);
+    }
+    expect(new Set(errors).size).toBe(3);
+    expect((await call("PUT", { id: "tx-1", categoryId: "i" })).status).toBe(400);
+    expect((await call("PUT", { id: "tx-1", type: "INCOME" })).status).toBe(400);
+    expect(await snapshot()).toEqual(original);
+    expect(await localDb.transaction.count()).toBe(1);
+    expect((await localDb.account.findUniqueOrThrow({ where: { id: "acc-1" } })).balance).toBe(900);
+    expect((await call("PUT", { id: "tx-1", notes: "Edição compatível" })).status).toBe(200);
+    expect((await snapshot()).categoryId).toBe("e");
+    expect((await call("PUT", { id: "tx-1", type: "INCOME", categoryId: null })).status).toBe(200);
+    expect((await snapshot()).categoryId).toBeNull();
+    expect((await call("PUT", { id: "tx-1", categoryId: "i" })).status).toBe(200);
+    expect((await call("POST", { ...entry, categoryId: "i" })).status).toBe(201);
+
+    // Dado histórico incoerente: PUT sem categoria não faz uma reassociação.
+    await localDb.transaction.update({ where: { id: "tx-1" }, data: { categoryId: "e" } });
+    const balance = async () => (await localDb.account.findUniqueOrThrow({ where: { id: "acc-1" } })).balance;
+    const before = await balance();
+    expect((await call("PUT", { id: "tx-1", type: "INCOME", notes: "Só notas" })).status).toBe(200);
+    expect(await snapshot()).toMatchObject({ type: "INCOME", categoryId: "e", notes: "Só notas" });
+    expect(await balance()).toBe(before);
+  });
+
+  const put = (fields: object) => PUT(new NextRequest("http://fixture.invalid/api/transactions", {
+    method: "PUT", body: JSON.stringify({ id: "tx-1", ...fields }),
+  }));
+  const account = (id = "acc-1") => localDb.account.findUniqueOrThrow({ where: { id } });
+  const readTransaction = async () => {
+    const response = await GET(new NextRequest("http://fixture.invalid/api/transactions"));
+    expect(response.status).toBe(200);
+    return (await response.json()).find((row: { id: string }) => row.id === "tx-1");
+  };
+
+  test("PUT só de notas preserva saldo exato e não toca na conta nem no vínculo legado", async () => {
+    await localDb.category.create({ data: { id: "legacy", name: "Receita antiga", type: "INCOME" } });
+    await localDb.transaction.update({ where: { id: "tx-1" }, data: { amount: 0.20, categoryId: "legacy" } });
+    await localDb.account.update({ where: { id: "acc-1" }, data: { balance: 0.10, updatedAt: new Date("2025-01-01T00:00:00Z") } });
+    const before = await account();
+
+    const response = await put({ notes: "Só notas" });
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    const stored = await account();
+    expect(payload.account.balance).toBe(stored.balance);
+    expect(stored).toEqual(before);
+    expect(payload).toMatchObject({ notes: "Só notas", categoryId: "legacy", category: { id: "legacy" } });
+    expect(payload).toEqual(await readTransaction());
+  });
+
+  test("PUT com tipo, valor e conta iguais não movimenta saldo; null limpa somente a categoria", async () => {
+    await localDb.category.create({ data: { id: "expense", name: "Despesa", type: "EXPENSE" } });
+    await localDb.transaction.update({ where: { id: "tx-1" }, data: { categoryId: "expense" } });
+    await localDb.account.update({ where: { id: "acc-1" }, data: { updatedAt: new Date("2025-01-01T00:00:00Z") } });
+    const before = await account();
+    const response = await put({ type: "EXPENSE", amount: 100, accountId: "acc-1", categoryId: null });
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload).toMatchObject({ categoryId: null, category: null, account: { balance: 900 } });
+    expect(payload).toEqual(await readTransaction());
+    expect(await account()).toEqual(before);
+  });
+
+  test.each([
+    ["valor", { amount: 80 }, 920, "acc-1", 920, 500],
+    ["tipo", { type: "INCOME", categoryId: null }, 1100, "acc-1", 1100, 500],
+    ["conta", { accountId: "acc-2" }, 400, "acc-2", 1000, 400],
+  ] as const)("PUT de %s retorna saldo final e confere as duas contas", async (_name, fields, final, id, source, destination) => {
+    await localDb.account.create({ data: { id: "acc-2", name: "Conta destino", balance: 500 } });
+    await localDb.category.create({ data: { id: "expense", name: "Despesa", type: "EXPENSE" } });
+    await localDb.transaction.update({ where: { id: "tx-1" }, data: { categoryId: "expense" } });
+    const response = await put(fields);
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload.account).toMatchObject({ id, balance: final });
+    expect(payload.categoryId).toBe(_name === "tipo" ? null : "expense");
+    expect(payload).toEqual(await readTransaction());
+    expect((await account()).balance).toBe(source);
+    expect((await account("acc-2")).balance).toBe(destination);
+  });
+
+  test("PUT inválido ou abortado no SQLite não grava o lançamento nem os saldos", async () => {
+    await localDb.account.create({ data: { id: "acc-2", name: "Conta destino", balance: 500 } });
+    await localDb.category.create({ data: { id: "expense", name: "Despesa", type: "EXPENSE" } });
+    await localDb.transaction.update({ where: { id: "tx-1" }, data: { categoryId: "expense" } });
+    const before = [await readTransaction(), await account(), await account("acc-2")];
+    expect((await put({ accountId: "acc-2", type: "INCOME", amount: 80 })).status).toBe(400);
+    expect([await readTransaction(), await account(), await account("acc-2")]).toEqual(before);
+    await localDb.$executeRawUnsafe(`CREATE TRIGGER "fail_edit" BEFORE UPDATE ON "Transaction" WHEN NEW.notes = 'Falha simulada' BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
+    try {
+      expect((await put({ accountId: "acc-2", type: "INCOME", amount: 80, categoryId: null, notes: "Falha simulada" })).status).toBe(500);
+      expect([await readTransaction(), await account(), await account("acc-2")]).toEqual(before);
+    } finally {
+      await localDb.$executeRawUnsafe(`DROP TRIGGER "fail_edit"`);
+    }
   });
 
   test("PUT rejeita amount <= 0, description vazia e type inválido com 400 sem alterar saldo", async () => {

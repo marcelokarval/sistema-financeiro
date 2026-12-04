@@ -28,6 +28,7 @@
     "expandNavigation": "Expand navigation",
     "collapseNavigation": "Collapse navigation",
     "more": "More",
+    "closeMore": "Close More menu",
     "moreDestinations": "More destinations",
     "moreDescription": "Choose a FinanceApp area.",
     "currentPageSuffix": "(current page)",
@@ -59,7 +60,7 @@
   "quickActions": {
     "label": "Quick actions",
     "newTransaction": "New Transaction",
-    "newPurchase": "New Purchase",
+    "goToPurchases": "Go to Purchases",
     "newGoal": "New Goal",
     "exportData": "Export Data"
   },
@@ -70,6 +71,8 @@
   "globalSearch": {
     "title": "Global Search",
     "description": "Transactions, purchases, accounts, cards, categories, investments, installments, and consortiums",
+    "closeSearch": "Close search",
+    "activeResult": "Result {position} of {count}: {name}",
     "inputAriaLabel": "Search finances",
     "placeholder": "Type a search term…",
     "loadError": "Could not load all search data.",

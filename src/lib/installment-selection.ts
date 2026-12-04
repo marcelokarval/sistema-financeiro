@@ -7,6 +7,7 @@ const installmentSchema = z.object({
   dueDate: z.string(),
   paidDate: z.string().nullable(),
   amount: z.number(),
+  isOverdue: z.boolean().optional(),
   status: z.enum(["PAID", "PENDING", "OVERDUE"]),
 });
 
@@ -21,6 +22,7 @@ const planSchema = z.object({
   interestRate: z.number(),
   startDate: z.string(),
   status: z.string(),
+  metrics: z.object({ paidAmount: z.number(), remainingAmount: z.number(), overdueCount: z.number() }).optional(),
   cardId: z.string().nullable(),
   categoryId: z.string().nullable(),
   card: z.object({ id: z.string(), name: z.string(), lastFourDigits: z.string().nullable() }).nullable().optional(),

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import { Plus, Pencil, Trash2, Wallet, Landmark, Smartphone, ArrowLeft, ArrowLeftRight, ChevronRight, X } from 'lucide-react';
+import { endOfMonth, format, startOfMonth } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -323,12 +324,8 @@ export function AccountsView({ onLaunchClose, refreshCounter }: { onLaunchClose:
     const query = ++latestMonthlyQuery.current;
     try {
       const now = new Date();
-      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
-        .toISOString()
-        .split('T')[0];
-      const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1)
-        .toISOString()
-        .split('T')[0];
+      const monthStart = format(startOfMonth(now), 'yyyy-MM-dd');
+      const monthEnd = format(endOfMonth(now), 'yyyy-MM-dd');
 
       const res = await fetch(
         `/api/transactions?from=${monthStart}&to=${monthEnd}`
@@ -539,7 +536,10 @@ export function AccountsView({ onLaunchClose, refreshCounter }: { onLaunchClose:
           amount: parsedAmount,
           description: editTxForm.description.trim(),
           date: editTxForm.date,
-          categoryId: editTxForm.categoryId || null,
+          // Omitir o vínculo não editado também preserva associações legadas incompatíveis.
+          ...(editTxForm.categoryId !== (editingTransaction.category?.id ?? editingTransaction.categoryId ?? '') && {
+            categoryId: editTxForm.categoryId || null,
+          }),
           notes: editTxForm.notes,
           accountId: selectedAccount.id,
         }),
