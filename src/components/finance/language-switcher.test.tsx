@@ -41,7 +41,7 @@ describe('LanguageSwitcher acessível e Quiet Financial OS', () => {
   test('renderiza fallback em pt fora de AppIntlProvider nos modos compact e full', () => {
     const compactHtml = renderToStaticMarkup(<LanguageSwitcher variant="compact" />);
     expect(compactHtml).toContain('data-language-switcher="compact"');
-    expect(compactHtml).toContain('aria-label="Selecionar idioma"');
+    expect(compactHtml).toContain('aria-label="Selecionar idioma: Português (PT)"');
     expect(compactHtml).toContain('PT');
     expect(compactHtml).toContain('src="/locale-flags/pt.svg"');
     expect(compactHtml).toContain('alt=""');
@@ -49,7 +49,7 @@ describe('LanguageSwitcher acessível e Quiet Financial OS', () => {
 
     const fullHtml = renderToStaticMarkup(<LanguageSwitcher variant="full" />);
     expect(fullHtml).toContain('data-language-switcher="full"');
-    expect(fullHtml).toContain('aria-label="Selecionar idioma"');
+    expect(fullHtml).toContain('aria-label="Selecionar idioma: Português (PT)"');
     expect(fullHtml).toContain('Português');
     expect(fullHtml).toContain('PT');
   });
@@ -63,12 +63,12 @@ describe('LanguageSwitcher acessível e Quiet Financial OS', () => {
 
     for (const item of cases) {
       const compact = renderWithIntl(<LanguageSwitcher variant="compact" />, item.locale);
-      expect(compact).toContain(`aria-label="${item.label}"`);
+      expect(compact).toContain(`aria-label="${item.label}: ${item.autonym} (${item.shortCode})"`);
       expect(compact).toContain(item.shortCode);
       expect(compact).toContain(`src="/locale-flags/${item.locale}.svg"`);
 
       const full = renderWithIntl(<LanguageSwitcher variant="full" />, item.locale);
-      expect(full).toContain(`aria-label="${item.label}"`);
+      expect(full).toContain(`aria-label="${item.label}: ${item.autonym} (${item.shortCode})"`);
       expect(full).toContain(item.autonym);
       expect(full).toContain(item.shortCode);
     }

@@ -96,7 +96,8 @@
       "ariaLabel": "Filter installments by status",
       "ALL": "All",
       "PENDING": "Pending",
-      "PAID": "Paid"
+      "PAID": "Paid",
+      "OVERDUE": "Overdue"
     },
     "label": "Installment {number} of {total}",
     "dueDate": "Due: {date}",

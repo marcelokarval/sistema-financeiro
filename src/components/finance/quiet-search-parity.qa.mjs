@@ -218,12 +218,21 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies, varia
 
   const require = (condition, message) => { if (!condition) throw new Error(message); };
   const btn = (name, within = page) => within.getByRole('button', { name, exact: true });
+  const searchButtonName = variant === 'baseline' ? 'Abrir busca global' : 'Buscar em tudo';
+  const markAllReadName = variant === 'baseline' ? 'Ler tudo' : 'Marcar todas como lidas';
+  const searchButton = () => btn(searchButtonName);
+
+  async function searchFallback(origin) {
+    const connected = await searchButton().evaluate((button) => button.isConnected && document.activeElement === button);
+    require(connected, `Fallback de ${origin} não focou o botão “${searchButtonName}”`);
+    return { destination: 'global-search-trigger', connected };
+  }
   const heading = (level, name) => page.getByRole('heading', { level, name, exact: true });
 
   async function mountFresh() {
     await page.goto(url);
     await page.evaluate((skin) => window.qa.mount(skin), theme);
-    await btn('Abrir busca global').waitFor();
+    await searchButton().waitFor();
     await page.waitForFunction((skin) => document.documentElement.classList.contains(skin), theme);
     const witness = await page.evaluate(() => {
       const mobileNav = document.querySelector('nav[aria-label="Navegação móvel"]');
@@ -251,7 +260,7 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies, varia
   }
 
   async function openSearchAndPick(term, groupTitle, buttonTextMatcher) {
-    await btn('Abrir busca global').click();
+    await searchButton().click();
     const searchDialog = page.getByRole('dialog', { name: 'Busca Global', exact: true });
     await searchDialog.waitFor();
     const input = searchDialog.getByLabel('Buscar nas finanças', { exact: true });
@@ -385,15 +394,19 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies, varia
 
       if (variant === 'candidate') {
         await mountFresh();
-        await btn('Abrir busca global').click();
+        await searchButton().click();
         const searchDialog = page.getByRole('dialog', { name: 'Busca Global', exact: true });
         await searchDialog.waitFor();
-        require((await btn('Fechar formulário', searchDialog).count()) === 1, 'Busca Global sem botão Fechar formulário (#8)');
+        require((await btn('Fechar busca', searchDialog).count()) === 1, 'Busca Global sem botão Fechar busca (#8)');
         require((await btn('Close', searchDialog).count()) === 0, 'Busca Global expôs Close em inglês (#8)');
         const input = searchDialog.getByLabel('Buscar nas finanças', { exact: true });
         await input.fill('salario sintetico');
         await searchDialog.locator('button[data-result-index]').filter({ hasText: 'Salário sintético' }).first().waitFor();
-        await btn('Fechar formulário', searchDialog).click();
+        await input.press('ArrowDown');
+        await searchDialog.locator('[role="status"][aria-atomic="true"]').filter({ hasText: /Resultado \d+ de \d+: Salário sintético/ }).waitFor({ state: 'attached' });
+        await input.press('Tab');
+        require(await searchDialog.locator('button[data-result-index]').first().evaluate((node) => node === document.activeElement), 'Tab saiu da ordem natural da busca');
+        await btn('Fechar busca', searchDialog).click();
         await waitSearchClosed();
       }
     }
@@ -424,9 +437,8 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies, varia
       await page.getByRole('dialog', { name: 'Busca Global', exact: true }).waitFor();
       await page.keyboard.press('Escape');
       await waitSearchClosed();
-      const bodyFallback = await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? null);
-      require(bodyFallback === 'Abrir busca global', `Fallback de body falhou: ${bodyFallback}`);
-      results.push({ name: 'busca-escape-origem-body', focusLabel: bodyFallback, violations: [] });
+      const bodyFallback = await searchFallback('body');
+      results.push({ name: 'busca-escape-origem-body', focus: bodyFallback, violations: [] });
 
       // Origem ausente (null)
       await mountFresh();
@@ -438,9 +450,8 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies, varia
       await page.getByRole('dialog', { name: 'Busca Global', exact: true }).waitFor();
       await page.keyboard.press('Escape');
       await waitSearchClosed();
-      const absentFallback = await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? null);
-      require(absentFallback === 'Abrir busca global', `Fallback de origem ausente falhou: ${absentFallback}`);
-      results.push({ name: 'busca-escape-origem-ausente', focusLabel: absentFallback, violations: [] });
+      const absentFallback = await searchFallback('origem ausente');
+      results.push({ name: 'busca-escape-origem-ausente', focus: absentFallback, violations: [] });
 
       // Origem desconectada
       await mountFresh();
@@ -456,9 +467,8 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies, varia
       await page.evaluate(() => { document.getElementById('qa-temp-origin')?.remove(); });
       await page.keyboard.press('Escape');
       await waitSearchClosed();
-      const disconnectedFallback = await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? null);
-      require(disconnectedFallback === 'Abrir busca global', `Fallback de origem desconectada falhou: ${disconnectedFallback}`);
-      results.push({ name: 'busca-escape-origem-desconectada', focusLabel: disconnectedFallback, violations: [] });
+      const disconnectedFallback = await searchFallback('origem desconectada');
+      results.push({ name: 'busca-escape-origem-desconectada', focus: disconnectedFallback, violations: [] });
 
       // Notificações: sem role=dialog, erro com Tentar novamente, sucesso e Escape
       await mountFresh();
@@ -474,7 +484,7 @@ async function runCases(page, html, width, theme, phase, localeFlagBodies, varia
       await notifPanel.getByText('Não foi possível carregar as notificações.', { exact: true }).waitFor();
       await btn('Tentar novamente', notifPanel).click();
       await notifPanel.getByText('Salário sintético', { exact: true }).waitFor();
-      const readAllBtn = btn('Ler tudo', notifPanel);
+      const readAllBtn = btn(markAllReadName, notifPanel);
       await readAllBtn.waitFor();
       await readAllBtn.focus();
       await page.keyboard.press('Escape');
@@ -675,6 +685,8 @@ try {
     'src/components/finance/notification-panel.tsx',
     'src/components/finance/ai-advisor.tsx',
     'src/components/finance/advisor-composer.tsx',
+    'src/messages/pt/shell.json',
+    'src/messages/pt/notifications.json',
   ]) {
     candidateHashes[rel] = digest(await readFile(join(root, rel)));
   }

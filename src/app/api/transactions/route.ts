@@ -28,6 +28,7 @@ class TransactionDomainError extends Error {
 async function validateTransactionRefs(
   tx: Prisma.TransactionClient,
   refs: { accountId?: unknown; categoryId?: unknown; cardId?: unknown },
+  type: string,
   accountMissingStatus: number,
   locale: SupportedLocale
 ): Promise<void> {
@@ -49,6 +50,13 @@ async function validateTransactionRefs(
       throw new TransactionDomainError(
         "FOREIGN_KEY_ERROR",
         translateApiMessage(locale, "crud.transactions.invalidCategory"),
+        400
+      );
+    }
+    if (category.type !== type) {
+      throw new TransactionDomainError(
+        "VALIDATION_ERROR",
+        translateApiMessage(locale, "crud.transactions.incompatibleCategory"),
         400
       );
     }
@@ -213,6 +221,7 @@ export async function POST(request: NextRequest) {
       await validateTransactionRefs(
         tx,
         { accountId, categoryId, cardId },
+        type,
         404,
         locale
       );
@@ -358,33 +367,54 @@ export async function PUT(request: NextRequest) {
         );
       }
 
+      const newType = type ?? existing.type;
+      const categoryToValidate = categoryId === undefined && newType !== existing.type ? existing.categoryId : categoryId;
       await validateTransactionRefs(
         tx,
-        { accountId, categoryId, cardId },
+        { accountId, categoryId: categoryToValidate, cardId },
+        newType,
         400,
         locale
       );
 
       const newAmount = parsedPutAmount !== undefined ? parsedPutAmount : existing.amount;
-      const newType = type || existing.type;
       const newAccountId = accountId !== undefined ? accountId || null : existing.accountId;
 
-      // Revert the old balance change if account is involved
-      if (existing.accountId && existing.amount) {
-        if (existing.type === "INCOME") {
-          await tx.account.update({
-            where: { id: existing.accountId },
-            data: { balance: { decrement: existing.amount } },
-          });
-        } else if (existing.type === "EXPENSE") {
-          await tx.account.update({
-            where: { id: existing.accountId },
-            data: { balance: { increment: existing.amount } },
-          });
+      const affectsBalance = newType !== existing.type || newAmount !== existing.amount || newAccountId !== existing.accountId;
+      if (affectsBalance) {
+        // Revert the old balance change if account is involved
+        if (existing.accountId && existing.amount) {
+          if (existing.type === "INCOME") {
+            await tx.account.update({
+              where: { id: existing.accountId },
+              data: { balance: { decrement: existing.amount } },
+            });
+          } else if (existing.type === "EXPENSE") {
+            await tx.account.update({
+              where: { id: existing.accountId },
+              data: { balance: { increment: existing.amount } },
+            });
+          }
+        }
+
+        // Apply the new balance change if account is involved
+        if (newAccountId) {
+          if (newType === "INCOME") {
+            await tx.account.update({
+              where: { id: newAccountId },
+              data: { balance: { increment: newAmount } },
+            });
+          } else if (newType === "EXPENSE") {
+            await tx.account.update({
+              where: { id: newAccountId },
+              data: { balance: { decrement: newAmount } },
+            });
+          }
         }
       }
 
-      const updated = await tx.transaction.update({
+      // Load the included account only after both sides of the reconciliation.
+      return tx.transaction.update({
         where: { id },
         data: {
           ...(type !== undefined && { type }),
@@ -402,23 +432,6 @@ export async function PUT(request: NextRequest) {
           card: true,
         },
       });
-
-      // Apply the new balance change if account is involved
-      if (newAccountId) {
-        if (newType === "INCOME") {
-          await tx.account.update({
-            where: { id: newAccountId },
-            data: { balance: { increment: newAmount } },
-          });
-        } else if (newType === "EXPENSE") {
-          await tx.account.update({
-            where: { id: newAccountId },
-            data: { balance: { decrement: newAmount } },
-          });
-        }
-      }
-
-      return updated;
     });
 
     return NextResponse.json(transaction);

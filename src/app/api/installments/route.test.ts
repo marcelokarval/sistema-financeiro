@@ -51,7 +51,7 @@ describe.skipIf(!enabled)("GET /api/installments com SQLite descartável", () =>
     expect(collection.map((plan: { id: string }) => plan.id)).toEqual(["plan-b", "plan-a"]);
     expect(collection[1]).toMatchObject({ status: "ACTIVE", _count: { installments: 2 }, card: null, category: null });
     expect(collection[1]).not.toHaveProperty("installments");
-    expect(await (await GET(request("?status=OVERDUE"))).json()).toEqual([collection[0]]);
+    expect(await (await GET(request("?status=ACTIVE"))).json()).toEqual([collection[1]]);
   });
 
   test("retorna só o plano pedido e seus filhos em ordem numérica, mesmo com status na URL", async () => {

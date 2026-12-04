@@ -110,7 +110,7 @@ export function LanguageSwitcher({
             type="button"
             variant="outline"
             data-language-switcher="full"
-            aria-label={t('label')}
+            aria-label={t('triggerLabel', { language: currentMeta.autonym, code: currentMeta.shortCode })}
             aria-busy={isPending || undefined}
             title={t('currentLanguage', { language: currentMeta.autonym })}
             className={cn('h-10 w-full justify-between gap-2 px-3', className)}
@@ -130,7 +130,7 @@ export function LanguageSwitcher({
             variant="ghost"
             size="sm"
             data-language-switcher="compact"
-            aria-label={t('label')}
+            aria-label={t('triggerLabel', { language: currentMeta.autonym, code: currentMeta.shortCode })}
             aria-busy={isPending || undefined}
             title={t('currentLanguage', { language: currentMeta.autonym })}
             className={cn('h-9 gap-1.5 px-2 text-muted-foreground hover:text-foreground', className)}

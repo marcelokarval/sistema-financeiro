@@ -1,0 +1,113 @@
+{
+  "candidate": "f8ad8867e0077b097e21f28479972d553f540308fbc60cfb625e952e18579daf",
+  "tasks": [
+    {
+      "id": "1.1",
+      "plan": "1.1",
+      "red": {
+        "command": "bun --no-env-file test src/app/api/upcoming-bills/route.test.ts",
+        "outcome": "expected_failure",
+        "details": "A lista incluía salário. Na terceira rodada, a fixture de domingo em Pacific/Kiritimati obteve 2 em vez de 1 porque 12:00Z era segunda-feira local."
+      },
+      "green": {
+        "command": "bun --no-env-file test src/app/api/upcoming-bills/route.test.ts",
+        "outcome": "passed",
+        "details": "4 testes verdes; lista e resumo 100. Domingo civil fixado na fixture, sem alterar regra semanal nem asserções; passou em UTC, America/Bahia e Pacific/Kiritimati. O parecer independente da terceira rodada aceitou o ajuste no digest, conforme relato da coordenação."
+      }
+    },
+    {
+      "id": "1.2",
+      "plan": "1.2",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-investments-installments.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Plano legado sem atraso foi mostrado como Atrasado."
+      },
+      "green": {
+        "command": "bun --no-env-file test src/components/finance/quiet-investments-installments.test.tsx",
+        "outcome": "passed",
+        "details": "Carteira e detalhe mostram Ativo com 0 atrasos; filtro inclui plano com atraso real e preserva outros estados. Execução independente comunicada pela coordenação: bun --no-env-file run test:sqlite, 6/6 execuções, 60/60 testes, 438 expectativas, exit 0 (não atesta workflow GitHub Actions)."
+      }
+    },
+    {
+      "id": "1.3",
+      "plan": "1.3",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-accounts-cards.test.tsx src/app/api/transactions/route.test.ts",
+        "outcome": "expected_failure",
+        "details": "Mês civil em Kiritimati deslocado"
+      },
+      "green": {
+        "command": "bun --no-env-file test src/components/finance/quiet-accounts-cards.test.tsx src/app/api/transactions/route.test.ts",
+        "outcome": "passed",
+        "details": "46 por fuso."
+      }
+    },
+    {
+      "id": "1.4",
+      "plan": "1.4",
+      "red": {
+        "command": "TZ=<fuso> bun --no-env-file test src/app/api/installments/portfolio.test.ts",
+        "outcome": "expected_failure",
+        "details": "RED: Bahia falhou com espaços e ISO à meia-noite (2026 e 2024); Kiritimati falhou com espaços; UTC passou."
+      },
+      "green": {
+        "command": "TZ=<fuso> bun --no-env-file test src/app/api/installments/portfolio.test.ts",
+        "outcome": "passed",
+        "details": "POST e GET com resultado formatado na matriz UTC, America/Bahia e Pacific/Kiritimati: civil pura e aparada, ISO à meia-noite, instante genuíno e bissexto."
+      }
+    },
+    {
+      "id": "1.5",
+      "plan": "1.5",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-accounts-cards.test.tsx src/app/api/transactions/route.test.ts",
+        "outcome": "expected_failure",
+        "details": "Editor, ao salvar só notas, reenviava categoria antiga incompatível. PUT só de notas também devolvia saldo 0,30 em vez de 0,10; falhavam null sem mudança financeira e as três edições financeiras."
+      },
+      "green": {
+        "command": "bun --no-env-file test src/components/finance/quiet-accounts-cards.test.tsx src/app/api/transactions/route.test.ts",
+        "outcome": "passed",
+        "details": "Payload omite vínculo legado não editado, PUT o preserva sem alterar saldo; mudar tipo com associação incompatível recebe 400, null limpa e categoria compatível reassocia. PUT e GET coincidem para notas, null, valor, tipo e troca de conta; ambas as contas conferidas. Sem escrita quando não muda tipo, conta ou valor. Rejeição e aborto de escrita não mudam lançamento nem saldos. O parecer independente da terceira rodada aceitou a correção no digest, conforme relato da coordenação."
+      }
+    },
+    {
+      "id": "1.6",
+      "plan": "1.6",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-navigation.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Enter durante a carga selecionava Conta antiga apesar de lista oculta."
+      },
+      "green": {
+        "command": "bun --no-env-file test src/components/finance/quiet-navigation.test.tsx",
+        "outcome": "passed",
+        "details": "Após reabrir com promessa pendente não há seleção, contagem, itens ou anúncio. Após resolver, seta, Enter e ausência de interceptação de Tab conferidos no harness. Complemento de navegador da revisão independente, relatado pela coordenação: Firefox r1553, 102/102 em PT (17 cenários pareados × 3 larguras × 2 temas) e quatro fluxos focados (candidato PT/ES/EN; baseline PT). Sem seleção antiga na recarga; Enter abre Conta Reserva, foco retorna ao acionador."
+      }
+    },
+    {
+      "id": "1.7",
+      "plan": "1.7",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-navigation.test.tsx src/components/finance/language-switcher.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Faltavam legenda/autônimo/sigla/nomes localizados e integração Sonner; notificações mostrava Ler tudo"
+      },
+      "green": {
+        "command": "bun --no-env-file test src/components/finance/quiet-navigation.test.tsx src/components/finance/language-switcher.test.tsx",
+        "outcome": "passed",
+        "details": "Rótulos e dispatch de Compras PT/ES/EN no harness; ação de notificações em PT. O parecer final da revisão independente cobriu parte de 1.7 em DOM real, nos recortes relatados no relatório; o harness cobre os controles PT/ES/EN."
+      }
+    }
+  ],
+  "structural": {
+    "command": "openspec validate corrigir-valores-datas-e-controles --strict; bridge_guard.py candidate; git diff --check",
+    "result": "pass"
+  },
+  "review": {
+    "reviewer": "Parecer final da revisão independente, encaminhado e aceito pela coordenação para todos os critérios escritos 1.1–1.7 no candidato original ba80194a2b09499dc4af0b15228ae56c4756fab5b89ac21646a3eda6812bb7b0, confrontados com as quatro specs, o plano e as provas registradas. O digest atual vincula esse registro histórico aos mesmos bytes e modos de produto; não registra nova execução nem novo parecer. O parecer anterior está descrito em verify.md. Fora do veredito: Chrome 0/102 e fala real não executada; ver Cobertura e limites em verify.md.",
+    "status": "pass",
+    "candidate": "f8ad8867e0077b097e21f28479972d553f540308fbc60cfb625e952e18579daf"
+  },
+  "unresolved": []
+}

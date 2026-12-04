@@ -60,7 +60,7 @@ test('Parcelas identifica a tela e anuncia carregamento sem mostrar totais fict�
 
 const investment = { id: 'inv-1', name: 'CDB sintético', type: 'CDB', investedAmount: 1200, currentBalance: 1350, yieldRate: 0, brokerage: 'Corretora de teste' };
 const first = { id: 'p1-1', installmentPlanId: 'p1', number: 1, amount: 450, status: 'PAID' as const, dueDate: '2026-05-01T12:00:00Z', paidDate: '2026-05-01T12:00:00Z' };
-const second = { ...first, id: 'p1-2', number: 2, dueDate: '2026-06-01T12:00:00Z', status: 'OVERDUE' as const, paidDate: null };
+const second = { ...first, id: 'p1-2', number: 2, dueDate: '2026-06-01T12:00:00Z', status: 'OVERDUE' as const, isOverdue: true, paidDate: null };
 const plan = { id: 'p1', description: 'Plano sintético', type: 'FINANCING', totalAmount: 900, installmentCount: 2, monthlyValue: 450, paidInstallments: 1, interestRate: 0, startDate: first.dueDate, status: 'ACTIVE', cardId: null, categoryId: null, installments: [first, second] };
 const noop = () => {};
 
@@ -374,6 +374,29 @@ test('InstallmentDeleteConfirmation usa FinanceConfirmationDialogShell com pend�
   action.props.onClick({ preventDefault: () => { prevented++; } });
   expect(prevented).toBe(1);
   expect(confirmed).toBe(1);
+});
+
+test('Parcelas: estado histórico não pinta plano em dia como vencido na carteira e no detalhe', async () => {
+  const current = {
+    ...plan, status: 'OVERDUE', metrics: { overdueCount: 0, paidAmount: 450, remainingAmount: 450 },
+    installments: [first, { ...second, isOverdue: false, dueDate: '2099-06-01T12:00:00Z' }],
+  };
+  const late = { ...plan, id: 'late', metrics: { overdueCount: 1, paidAmount: 450, remainingAmount: 450 } };
+  const paid = { ...plan, id: 'paid', status: 'COMPLETED', metrics: { overdueCount: 0, paidAmount: 900, remainingAmount: 0 } };
+  const list = [current, late, paid].map(({ installments: _rows, ...item }) => item);
+  await exerciseInstallments(async (_method, url) => Response.json(url.includes('?id=') ? current : list), async (render) => {
+    const portfolio = () => findElement(render(), (e) => e.type === installments.InstallmentPortfolio)!;
+    const row = (id: string) => renderToStaticMarkup(portfolio()).match(new RegExp(`<button[^>]+id="plan-row-${id}"[\\s\\S]+?</button>`))?.[0];
+    expect(row('p1')).toContain('Financiamento · Ativo');
+    expect(row('late')).toContain('Financiamento · Atrasado');
+    expect(row('paid')).toContain('Financiamento · Concluído');
+    portfolio().props.onFilter('OVERDUE');
+    expect(portfolio().props.records.map((item: { id: string }) => item.id)).toEqual(['late']);
+    portfolio().props.onFilter('ALL');
+    portfolio().props.onOpen(current);
+    await settle();
+    expect(renderToStaticMarkup(render())).toContain('Financiamento · Ativo');
+  });
 });
 
 test('Parcelas: plano confirmado mantém Excluir focável e bloqueado durante erro na releitura e oculta detalhe antigo', async () => {
@@ -691,7 +714,7 @@ test('#16, #17 e #18: Parcelas valida criação, Investimentos/Parcelas adotam m
     installmentCount: 3,
     installments: [
       { id: 'e1', installmentPlanId: plan.id, number: 1, amount: 500, status: 'PAID' as const, dueDate: '2026-04-01', paidDate: '2026-04-01' },
-      { id: 'e2', installmentPlanId: plan.id, number: 2, amount: 500, status: 'OVERDUE' as const, dueDate: '2026-05-01', paidDate: null },
+      { id: 'e2', installmentPlanId: plan.id, number: 2, amount: 500, status: 'PENDING' as const, isOverdue: true, dueDate: '2026-05-01', paidDate: null },
       { id: 'e3', installmentPlanId: plan.id, number: 3, amount: 500, status: 'PENDING' as const, dueDate: '2026-06-01', paidDate: null },
       { id: 'foreign', installmentPlanId: 'other-plan', number: 99, amount: 500, status: 'PENDING' as const, dueDate: '2026-07-01', paidDate: null },
     ],
@@ -738,6 +761,13 @@ test('#16, #17 e #18: Parcelas valida criação, Investimentos/Parcelas adotam m
   expect(pendingHtml.indexOf('Parcela 2 de 3')).toBeLessThan(pendingHtml.indexOf('Parcela 3 de 3'));
   // Parcela alheia não recebe botão Pagar
   expect(pendingHtml).not.toContain('Pagar parcela 99 de 3');
+
+  findBtn(tree, 'Em atraso').props.onClick();
+  tree = renderEntries();
+  const overdueHtml = renderToStaticMarkup(tree);
+  expect(overdueHtml).toContain('Parcela 2 de 3');
+  expect(overdueHtml).not.toContain('Parcela 1 de 3');
+  expect(overdueHtml).not.toContain('Parcela 3 de 3');
 
   // Filtro Pagas exibe apenas 1; acionar Ir para próxima pendente volta para Todas
   findBtn(tree, 'Pagas').props.onClick();

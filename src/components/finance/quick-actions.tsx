@@ -7,7 +7,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useSafeTranslations } from '@/i18n/provider';
 import { useAppStore, type ViewType } from '@/lib/store';
 
-type QuickActionKey = 'newTransaction' | 'newPurchase' | 'newGoal' | 'exportData';
+type QuickActionKey = 'newTransaction' | 'goToPurchases' | 'newGoal' | 'exportData';
 
 type QuickAction = { labelKey: QuickActionKey; icon: LucideIcon } & (
   | { view: ViewType; action?: never }
@@ -16,7 +16,7 @@ type QuickAction = { labelKey: QuickActionKey; icon: LucideIcon } & (
 
 const actions: QuickAction[] = [
   { labelKey: 'newTransaction', icon: Plus, view: 'accounts' },
-  { labelKey: 'newPurchase', icon: ShoppingBag, view: 'purchases' },
+  { labelKey: 'goToPurchases', icon: ShoppingBag, view: 'purchases' },
   { labelKey: 'newGoal', icon: Target, action: 'goal' },
   { labelKey: 'exportData', icon: Download, action: 'export' },
 ];

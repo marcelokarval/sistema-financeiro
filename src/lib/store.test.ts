@@ -73,13 +73,13 @@ describe('shell Quiet Financial OS', () => {
     const actions = await Bun.file(new URL('../components/finance/quick-actions.tsx', import.meta.url)).text();
     const ptShell = JSON.parse(await Bun.file(new URL('../messages/pt/shell.json', import.meta.url)).text());
     expect(actions).toMatch(/labelKey: 'newTransaction'[^}]*view: 'accounts'/);
-    expect(actions).toMatch(/labelKey: 'newPurchase'[^}]*view: 'purchases'/);
+    expect(actions).toMatch(/labelKey: 'goToPurchases'[^}]*view: 'purchases'/);
     expect(actions).toMatch(/labelKey: 'newGoal'[^}]*action: 'goal'/);
     expect(actions).toMatch(/labelKey: 'exportData'[^}]*action: 'export'/);
     expect(ptShell.quickActions).toMatchObject({
       label: 'Ações rápidas',
       newTransaction: 'Nova Transação',
-      newPurchase: 'Nova Compra',
+      goToPurchases: 'Ir para Compras',
       newGoal: 'Nova Meta',
       exportData: 'Exportar Dados',
     });

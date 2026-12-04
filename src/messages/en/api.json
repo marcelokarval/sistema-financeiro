@@ -416,6 +416,7 @@
       "invalidDate": "Invalid transaction date",
       "accountNotFound": "Account not found",
       "invalidCategory": "Invalid category.",
+      "incompatibleCategory": "This category does not match the transaction type.",
       "invalidCard": "Invalid card.",
       "notFound": "Transaction not found",
       "deleted": "Transaction deleted"

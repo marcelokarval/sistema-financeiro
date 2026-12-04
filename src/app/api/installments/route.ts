@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { addMonths } from "date-fns";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import {
@@ -95,10 +96,30 @@ async function validateInstallmentRelations(
   return null;
 }
 
+const openStatuses = ["PENDING", "OVERDUE"];
+const emptyMetrics = { paidAmount: 0, remainingAmount: 0, overdueCount: 0 };
+
+function overdueCutoff(now: Date) {
+  const [year, month, day] = [now.getFullYear(), now.getMonth(), now.getDate()];
+  return { localStart: new Date(year, month, day), utcCivilToday: new Date(Date.UTC(year, month, day)) };
+}
+
+function scheduledDueDate(start: Date, monthOffset: number, civil: boolean): Date {
+  if (!civil) return addMonths(start, monthOffset);
+  const due = new Date(start);
+  const baseDay = due.getUTCDate();
+  due.setUTCMonth(due.getUTCMonth() + monthOffset + 1, 0);
+  due.setUTCDate(Math.min(baseDay, due.getUTCDate()));
+  return due;
+}
+
 // GET /api/installments - Listar planos ou consultar o detalhe pelo ID
 export async function GET(request: NextRequest) {
   const locale = resolveRequestLocale(request);
   const explicitLocale = hasExplicitLocaleSignal(request);
+
+  const { localStart, utcCivilToday } = overdueCutoff(new Date());
+  const overdueWhere = { status: { in: openStatuses }, dueDate: { lt: localStart, not: utcCivilToday } };
 
   try {
     const { searchParams } = new URL(request.url);
@@ -121,30 +142,61 @@ export async function GET(request: NextRequest) {
         );
       }
 
-      return NextResponse.json(plan);
+      const metrics = { ...emptyMetrics };
+      const installments = plan.installments.map((row) => {
+        const open = openStatuses.includes(row.status);
+        // Existing date-only inputs are stored as midnight UTC; preserve their civil day.
+        const isOverdue = open && row.dueDate < localStart && row.dueDate.getTime() !== utcCivilToday.getTime();
+        if (row.status === "PAID") metrics.paidAmount += row.amount;
+        if (open) metrics.remainingAmount += row.amount;
+        if (isOverdue) metrics.overdueCount++;
+        return { ...row, isOverdue };
+      });
+      return NextResponse.json({ ...plan, installments, metrics });
     }
 
     const status = searchParams.get("status");
 
-    const where = status ? { status } : {};
+    const where: Prisma.InstallmentPlanWhereInput = status === "OVERDUE"
+      ? { installments: { some: overdueWhere } }
+      : status ? { status } : {};
 
-    const plans = await db.installmentPlan.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      include: {
-        _count: {
-          select: { installments: true },
+    const [plans, amounts, overdue] = await db.$transaction(async (tx) => {
+      const plans = await tx.installmentPlan.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        include: {
+          _count: { select: { installments: true } },
+          card: { select: { id: true, name: true, lastFourDigits: true } },
+          category: { select: { id: true, name: true, color: true } },
         },
-        card: {
-          select: { id: true, name: true, lastFourDigits: true },
-        },
-        category: {
-          select: { id: true, name: true, color: true },
-        },
-      },
+      });
+      const amounts = await tx.installment.groupBy({
+        by: ["installmentPlanId", "status"],
+        orderBy: { installmentPlanId: "asc" },
+        where: { status: { in: ["PAID", ...openStatuses] }, installmentPlan: where },
+        _sum: { amount: true },
+      });
+      const overdue = await tx.installment.groupBy({
+        by: ["installmentPlanId"],
+        orderBy: { installmentPlanId: "asc" },
+        where: { ...overdueWhere, installmentPlan: where },
+        _count: { _all: true },
+      });
+      return [plans, amounts, overdue] as const;
     });
-
-    return NextResponse.json(plans);
+    const metrics = new Map(plans.map(({ id }) => [id, { ...emptyMetrics }]));
+    for (const row of amounts) {
+      const metric = metrics.get(row.installmentPlanId);
+      if (!metric) continue;
+      if (row.status === "PAID") metric.paidAmount = row._sum.amount ?? 0;
+      else metric.remainingAmount += row._sum.amount ?? 0;
+    }
+    for (const row of overdue) {
+      const metric = metrics.get(row.installmentPlanId);
+      if (metric) metric.overdueCount = row._count._all;
+    }
+    return NextResponse.json(plans.map((plan) => ({ ...plan, metrics: metrics.get(plan.id) })));
   } catch (error) {
     console.error("Erro ao buscar planos de parcelamento:", error);
     return apiErrorResponse(
@@ -241,8 +293,11 @@ export async function POST(request: NextRequest) {
           400
         );
       }
-      planStartDate = new Date(startDate);
+      planStartDate = new Date(startDate.trim());
     }
+
+    // Datas puramente civis são persistidas à meia-noite UTC, como interpretado por dateFmt.
+    const civilSchedule = planStartDate.getTime() % 86_400_000 === 0;
 
     const resolvedType =
       type === undefined || type === null || type === "" ? "FINANCING" : type;
@@ -303,8 +358,7 @@ export async function POST(request: NextRequest) {
       // Gerar parcelas individuais
       const installmentsData: Prisma.InstallmentCreateManyInput[] = [];
       for (let i = 1; i <= parsedInstallmentCount; i++) {
-        const dueDate = new Date(planStartDate);
-        dueDate.setMonth(dueDate.getMonth() + (i - 1));
+        const dueDate = scheduledDueDate(planStartDate, i - 1, civilSchedule);
 
         installmentsData.push({
           number: i,

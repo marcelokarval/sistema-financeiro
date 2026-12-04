@@ -44,6 +44,12 @@ interface CategoryOption {
   color: string;
 }
 
+function planDisplayStatus(plan: InstallmentPlan): string {
+  if (plan.status !== 'ACTIVE' && plan.status !== 'OVERDUE') return plan.status;
+  const overdueCount = plan.metrics?.overdueCount ?? plan.installments?.filter((row) => row.isOverdue).length ?? 0;
+  return overdueCount > 0 ? 'OVERDUE' : 'ACTIVE';
+}
+
 // ── Component ──────────────────────────────────────────────────────
 export function InstallmentsView() {
   const t = useSafeTranslations('installments');
@@ -168,11 +174,9 @@ export function InstallmentsView() {
   // ── Computed summary ─────────────────────────────────────────────
   const summary = useMemo(() => {
     const totalFinanced = plans.reduce((s, p) => s + (p.totalAmount || 0), 0);
-    const totalPaid = plans.reduce((s, p) => s + (p.paidInstallments || 0) * (p.monthlyValue || 0), 0);
-    const remaining = Math.max(0, totalFinanced - totalPaid);
-    const overdueCount = plans.reduce((s, p) => {
-      return s + (p.installments?.filter((i) => i.status === 'OVERDUE').length || 0);
-    }, 0);
+    const totalPaid = plans.reduce((s, p) => s + (p.metrics?.paidAmount ?? 0), 0);
+    const remaining = plans.reduce((s, p) => s + (p.metrics?.remainingAmount ?? 0), 0);
+    const overdueCount = plans.reduce((s, p) => s + (p.metrics?.overdueCount ?? 0), 0);
     return { totalFinanced, totalPaid, remaining, overdueCount };
   }, [plans]);
 
@@ -180,11 +184,11 @@ export function InstallmentsView() {
   const filteredPlans = useMemo(() => {
     switch (activeTab) {
       case 'ACTIVE':
-        return plans.filter((p) => p.status === 'ACTIVE');
+        return plans.filter((p) => p.status === 'ACTIVE' || planDisplayStatus(p) === 'ACTIVE');
       case 'COMPLETED':
         return plans.filter((p) => p.status === 'COMPLETED');
       case 'OVERDUE':
-        return plans.filter((p) => p.status === 'OVERDUE' || (p.installments?.some((i) => i.status === 'OVERDUE') ?? false));
+        return plans.filter((p) => (p.metrics?.overdueCount ?? 0) > 0);
       default:
         return plans;
     }
@@ -387,12 +391,12 @@ export function InstallmentsView() {
   // ── Plan Detail View ─────────────────────────────────────────────
   if (selection) {
     const config = selectedPlan && (INSTALLMENT_PLAN_TYPE_META[selectedPlan.type] || INSTALLMENT_PLAN_TYPE_META.FINANCING);
-    const statusKey = selectedPlan ? INSTALLMENT_PLAN_STATUS_KEYS[selectedPlan.status] : undefined;
+    const statusKey = selectedPlan ? INSTALLMENT_PLAN_STATUS_KEYS[planDisplayStatus(selectedPlan)] : undefined;
     const progressPct = selectedPlan && selectedPlan.installmentCount > 0
       ? Math.round((selectedPlan.paidInstallments / selectedPlan.installmentCount) * 100)
       : 0;
-    const paidAmount = (selectedPlan?.paidInstallments || 0) * (selectedPlan?.monthlyValue || 0);
-    const remainingAmount = Math.max(0, (selectedPlan?.totalAmount || 0) - paidAmount);
+    const paidAmount = selectedPlan?.metrics?.paidAmount ?? selectedPlan?.installments.reduce((sum, row) => sum + (row.status === 'PAID' ? row.amount : 0), 0) ?? 0;
+    const remainingAmount = selectedPlan?.metrics?.remainingAmount ?? selectedPlan?.installments.reduce((sum, row) => sum + (row.status === 'PENDING' || row.status === 'OVERDUE' ? row.amount : 0), 0) ?? 0;
     const nextInstallment = selectedPlan?.installments?.find((i) => i.status === 'PENDING' || i.status === 'OVERDUE');
     return (
       <section key={selection.id} className="min-w-0 space-y-5" aria-labelledby="plan-detail-title">
@@ -556,10 +560,10 @@ export function InstallmentPortfolio({ summary, count, records, filter, loadErro
           <ul className="divide-y rounded-lg border bg-card">
             {records.map((plan) => {
               const config = INSTALLMENT_PLAN_TYPE_META[plan.type] || INSTALLMENT_PLAN_TYPE_META.FINANCING;
-              const statusKey = INSTALLMENT_PLAN_STATUS_KEYS[plan.status];
+              const statusKey = INSTALLMENT_PLAN_STATUS_KEYS[planDisplayStatus(plan)];
               const progressPct = plan.installmentCount > 0 ? Math.round((plan.paidInstallments / plan.installmentCount) * 100) : 0;
               const nextInstallment = plan.installments?.find((i) => i.status === 'PENDING' || i.status === 'OVERDUE');
-              const overdueInstallments = plan.installments?.filter((i) => i.status === 'OVERDUE').length || 0;
+              const overdueInstallments = plan.metrics?.overdueCount ?? 0;
               return (
                 <li key={plan.id} className="min-w-0 p-2">
                   <button type="button" id={`plan-row-${plan.id}`} aria-label={t('actions.openAriaLabel', { description: plan.description })} onClick={() => onOpen(plan)}
@@ -579,7 +583,7 @@ export function InstallmentPortfolio({ summary, count, records, filter, loadErro
                     <span className="min-w-0 text-xs text-muted-foreground">
                       <span className="block font-mono tabular-nums">{t('portfolio.paidOf', { paid: plan.paidInstallments, total: plan.installmentCount, percent: progressPct })}</span>
                       {overdueInstallments > 0 && <span className="block text-destructive">{t('portfolio.overdueCount', { count: overdueInstallments })}</span>}
-                      {nextInstallment && plan.status === 'ACTIVE' && <span className="block">{t('portfolio.nextDue', { date: dateFmt(nextInstallment.dueDate, locale) })}</span>}
+                      {nextInstallment && (plan.status === 'ACTIVE' || planDisplayStatus(plan) === 'ACTIVE') && <span className="block">{t('portfolio.nextDue', { date: dateFmt(nextInstallment.dueDate, locale) })}</span>}
                     </span>
                   </button>
                 </li>
@@ -592,7 +596,7 @@ export function InstallmentPortfolio({ summary, count, records, filter, loadErro
   );
 }
 
-type InstallmentEntryFilter = 'ALL' | 'PENDING' | 'PAID';
+type InstallmentEntryFilter = 'ALL' | 'PENDING' | 'PAID' | 'OVERDUE';
 
 export function InstallmentEntries({ plan, paying, onPay }: { plan: InstallmentPlan; paying: string | null; onPay: (id: string) => void }) {
   const t = useSafeTranslations('installments');
@@ -606,6 +610,9 @@ export function InstallmentEntries({ plan, paying, onPay }: { plan: InstallmentP
   const filteredInstallments = useMemo(() => {
     if (entryFilter === 'PENDING') {
       return allInstallments.filter((inst) => inst.status === 'PENDING' || inst.status === 'OVERDUE');
+    }
+    if (entryFilter === 'OVERDUE') {
+      return allInstallments.filter((inst) => inst.isOverdue);
     }
     if (entryFilter === 'PAID') {
       return allInstallments.filter((inst) => inst.status === 'PAID');
@@ -643,7 +650,7 @@ export function InstallmentEntries({ plan, paying, onPay }: { plan: InstallmentP
 
   const jumpToNextPending = () => {
     if (!firstOpenInstallment) return;
-    if (entryFilter === 'PAID') {
+    if (entryFilter === 'PAID' || entryFilter === 'OVERDUE') {
       pendingJumpIdRef.current = firstOpenInstallment.id;
       setEntryFilter('ALL');
       return;
@@ -661,7 +668,7 @@ export function InstallmentEntries({ plan, paying, onPay }: { plan: InstallmentP
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div role="group" aria-label={t('entries.filters.ariaLabel')} className="flex flex-wrap gap-2">
-              {(['ALL', 'PENDING', 'PAID'] as const).map((status) => (
+              {(['ALL', 'PENDING', 'PAID', 'OVERDUE'] as const).map((status) => (
                 <Button
                   key={status}
                   type="button"
@@ -689,7 +696,8 @@ export function InstallmentEntries({ plan, paying, onPay }: { plan: InstallmentP
           ) : (
             <ul className="divide-y rounded-lg border bg-card">
               {filteredInstallments.map((inst) => {
-                const config = INSTALLMENT_ENTRY_STATUS_META[inst.status] || INSTALLMENT_ENTRY_STATUS_META.PENDING;
+                const status = inst.status === 'PAID' ? 'PAID' : inst.isOverdue ? 'OVERDUE' : 'PENDING';
+                const config = INSTALLMENT_ENTRY_STATUS_META[status];
                 const isPaying = paying === inst.id;
                 const label = t('entries.label', { number: inst.number, total: plan.installmentCount });
                 return (
