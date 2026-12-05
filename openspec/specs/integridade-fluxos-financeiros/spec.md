@@ -18,7 +18,7 @@ O detalhe e as ações sobre parcelas MUST permanecer vinculados ao consórcio s
 - **THEN** nenhuma gravação da parcela anterior é emitida por aquela confirmação
 
 ### Requirement: Consulta de detalhe em Parcelas
-O GET com `id` MUST entregar o plano correspondente com suas parcelas, sem alterar o GET de coleção.
+O `GET /api/installments` com `id` MUST entregar o plano correspondente com suas parcelas em ordem numérica. Essa consulta de detalhe não substitui a consulta de coleção sem `id`.
 
 #### Scenario: Plano existente ou ausente
 - **WHEN** o detalhe é consultado com um ID que existe ou não existe
@@ -122,3 +122,32 @@ O hook `useRealtime` em `src/hooks/use-realtime.ts` MUST limitar reconexões aut
 #### Scenario: Serviço WebSocket indisponível em execução standalone
 - **WHEN** `useRealtime` tenta conectar com o serviço `:3004` indisponível
 - **THEN** o socket realiza no máximo `3` tentativas com atraso exponencial (`2000ms` a `30000ms`), desconecta ao atingir `reconnect_failed` sem lançar erros ou spam no console, e permite nova tentativa via `reconnect()`
+
+### Requirement: Apurar parcelas reais e atrasos civis
+Carteira e detalhe MUST somar parcelas pagas e abertas separadamente, sem alterar o principal. Só parcelas abertas com vencimento anterior ao dia civil local de hoje contam como atraso no filtro e na contagem. A coleção MUST manter a ordem e retornar as métricas por plano sem carregar todos os filhos. O detalhe MUST devolver as mesmas métricas e sinalizar o atraso por parcela.
+
+#### Scenario: Vencimento civil de hoje armazenado à meia-noite UTC
+- **WHEN** a data civil do vencimento de uma parcela aberta é hoje, mesmo que a meia-noite UTC anteceda o início local do dia
+- **THEN** nem a coleção nem o detalhe contam a parcela como atrasada
+
+#### Scenario: Apurar parcelas reais e atrasos civis no caso representativo
+- **WHEN** Um plano tem principal 1000 e nove parcelas de 120 pagas, outra de 120 aberta
+- **THEN** o pago é 1080 e o aberto é 120; após a décima baixa o aberto é zero. Parcela paga, de hoje ou futura não conta como atraso mesmo com estado histórico divergente. Na carteira e no detalhe, o rótulo de atraso de planos ativos ou historicamente atrasados MUST coincidir com a existência de parcelas atrasadas; os outros estados continuam preservados.
+
+### Requirement: Limitar o vencimento mensal sem perder o dia-base
+Ao gerar novas parcelas, o sistema MUST limitar o dia de vencimento ao último do mês-alvo a partir do dia-base original, sem editar parcelas históricas. A entrada MUST ser aparada; data civil e ISO à meia-noite UTC usam calendário UTC, como na apresentação. Outros instantes usam o calendário/horário local na geração.
+
+#### Scenario: Limitar o vencimento mensal sem perder o dia-base no caso representativo
+- **WHEN** Um plano de três parcelas começa em 31/01/2026
+- **THEN** a agenda é 31/01, 28/02 e 31/03
+
+### Requirement: Validar tipo efetivo da categoria no extrato
+O extrato MUST limpar a categoria incompatível ao alterar o tipo. POST e PUT de transações MUST validar nova associação ou mudança de tipo dentro da transação antes de alterar saldos; omissão em edição sem mudança de tipo preserva a associação, inclusive legada incompatível; a interface MUST omitir a categoria quando não for editada, sem exibir a incompatível como opção válida. Limpar explicitamente com `null` ou escolher categoria compatível é válido.
+
+#### Scenario: Validar tipo efetivo da categoria no extrato no caso representativo
+- **WHEN** Uma despesa categorizada muda para receita
+- **THEN** a seleção incompatível some no formulário e a API rejeita associação incompatível, incluindo categoria herdada quando o tipo muda no PUT, sem alterar registro ou saldo
+
+#### Scenario: Atualizar lançamento sem devolver saldo intermediário
+- **WHEN** o PUT altera somente notas ou categoria, ou repete tipo, conta e valor efetivos
+- **THEN** preserva o saldo sem atualização na conta. Quando tipo, conta ou valor muda, a reconciliação MUST ocorrer na mesma transação que atualiza o lançamento; a conta incluída na resposta MUST refletir o saldo final. Se a gravação falhar, nenhuma conta ou lançamento é alterado.

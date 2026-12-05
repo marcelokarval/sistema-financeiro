@@ -25,3 +25,10 @@
 ## Pendências do pedido mais amplo
 
 - **Chrome 0/102** e **fala real por leitor de tela não executada**. O teste no Firefox comprova DOM, teclado e foco nos recortes documentados, não a fala nem a matriz em Chrome. Se essas provas forem retomadas, a coordenação deve encaminhá-las a executor autorizado com o preflight aplicável. Elas permanecem fora do veredito limitado a esta mudança.
+
+## Fechamento documental após a integração do PR #15
+
+- O trecho anterior é o registro da etapa original. Sua versão integral permanece no Git no commit 13e292ed4a6044dd9388df74118442991fd46f02, no caminho original openspec/changes/corrigir-valores-datas-e-controles/retrospective.md (SHA-256 de6e19bb5e1d013ac37a3e90be3855fa35437e345063d9e32c9a8c449bbea789). Os apontadores dos relatórios originais constam na [verificação de fechamento](verify.md).
+- A mudança do HEAD alterou o digest do guard sem alterar as 49 entradas cobertas. O parecer independente do fechamento, resumido na verificação deste archive, confirmou a equivalência e aprovou o diff documental das quatro specs (sete requisitos e oito cenários dos deltas). A evidência RED/GREEN dos sete IDs foi reaproveitada como histórica, sem nova execução; o parecer novo é separado do parecer da implementação.
+- Antes deste complemento, bridge_guard.py candidate e verify retornaram status ok e exit 0 para 4d9620cbb3f42b418f2469721580c554c7bbef3777a2949ceaf61c789bf88507 com a base ancestral e o HEAD integrado descritos no relatório. O guard prova a estrutura e o vínculo dos registros, não a execução dos testes. Este complemento ficou fora do digest. O verify retornou novamente status ok e exit 0 ainda na pasta ativa, após a retrospectiva e antes da movimentação; não foi executado sobre o archive.
+- O archive local autorizado não reaplica deltas: as quatro specs vigentes já os incorporam. Não houve reexecução de testes de produto, SQLite ou navegador. A fala real de leitor de tela permanece não verificada e fora do veredito documental.
