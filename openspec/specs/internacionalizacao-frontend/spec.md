@@ -68,3 +68,10 @@ Todas as exibições de taxas de juros, rendimento, variação e participação 
 #### Scenario: Taxas e percentuais decimais alternam separador conforme o locale
 - **WHEN** planos com taxa de juros (`1.5`), caixinhas com rendimento (`12.5`), projeções, relatórios ou estatísticas exibem percentuais decimais em `pt`, `es` e `en`
 - **THEN** os números renderizam com vírgula em `pt` e `es` (`1,5%`, `12,5% a.a.`) e com ponto em `en` (`1.5%`, `12.5% p.a.`); o gate AST permanece sem ocorrências de `raw-conditional-class-name` e com baseline vazio
+
+### Requirement: Nomear controles e navegação no idioma ativo
+O gatilho de busca MUST incluir a legenda visível no nome acessível; o seletor de idioma MUST incluir autônimo e sigla. O painel Mais MUST ter um único X localizado; Sonner MUST localizar região e X. A ação que só navega a Compras MUST identificá-lo, e o comando de notificações MUST dizer Marcar todas como lidas em português.
+
+#### Scenario: Nomear controles e navegação no idioma ativo no caso representativo
+- **WHEN** A pessoa usa os controles de navegação em PT, ES ou EN
+- **THEN** nomes acessíveis, rótulos e a ação correspondem ao idioma e ao comportamento, preservando Lucide e a identidade da interface

@@ -45,7 +45,7 @@ O redesign MUST preservar os nove destinos, widgets e ações existentes, sem al
 
 #### Scenario: Seleção de resultado na busca global
 - **WHEN** o usuário ativa um resultado na busca global (`GlobalSearch`) por clique ou `Enter`, ou fecha a busca por `Escape`
-- **THEN** conforme a **Alternativa A** confirmada pelo responsável de produto, o aplicativo navega ao destino correspondente e abre o detalhe ou expande o registro quando o ID existir (`Contas`, `Transações` com `accountId` válido, `Cartões`, `Compras`, `Investimentos`, `Parcelas` e `Consórcios`), mantendo `Categorias` apenas como navegação ao destino; se o ID (ou `accountId`) não existir na coleção carregada, limpa a seleção na store sem abrir nem expandir outro registro; e ao fechar por `Escape`, devolve o foco ao controle de origem conectado e distinto de `document.body`, ou ao botão `Abrir busca global` como fallback.
+- **THEN** conforme a **Alternativa A** confirmada pelo responsável de produto, o aplicativo navega ao destino correspondente e abre o detalhe ou expande o registro quando o ID existir (`Contas`, `Transações` com `accountId` válido, `Cartões`, `Compras`, `Investimentos`, `Parcelas` e `Consórcios`), mantendo `Categorias` apenas como navegação ao destino; se o ID (ou `accountId`) não existir na coleção carregada, limpa a seleção na store sem abrir nem expandir outro registro; e ao fechar por `Escape`, devolve o foco ao controle de origem conectado e distinto de `document.body`, ou ao gatilho da busca (“Buscar em tudo” em português) como fallback.
 
 #### Scenario: Editar Caixinha com opcionais vazios
 - **WHEN** a edição envia descrição, contribuição ou rendimento explicitamente vazios
@@ -121,3 +121,10 @@ O sistema MUST disponibilizar o componente `LanguageSwitcher` no `AppHeader` (mo
 #### Scenario: Acessibilidade, bandeiras decorativas e conformidade visual
 - **WHEN** o `LanguageSwitcher` é inspecionado por leitor de tela, teclado e gate `arch:check` em tema claro ou escuro
 - **THEN** o gatilho possui nome acessível, as opções são navegáveis por teclado com `Enter`/`Space`/setas/`Escape`, cada `<img />` de `/locale-flags/{pt,es,en}.svg` usa `alt=""` e `aria-hidden="true"`, e o código usa `cn()` sem `framer-motion` nem `raw-conditional-class-name`.
+
+### Requirement: Apresentar contexto e anunciar o resultado ativo da busca
+Nos resultados de cartões da Busca Global, somente cartões do tipo CREDIT MUST mostrar fatura, e setas no campo MUST anunciar nome e posição do resultado ativo antes de Enter sem interceptar Tab. Durante carga, inclusive reabertura, lista, contagem, anúncio e seleção MUST compartilhar a mesma disponibilidade; Enter não pode ativar resultado oculto. O X MUST usar um nome localizado específico para fechar a busca.
+
+#### Scenario: Apresentar contexto e anunciar o resultado ativo da busca no caso representativo
+- **WHEN** A busca apresenta vários resultados e há cartões de débito e crédito
+- **THEN** o débito não anuncia fatura, crédito mantém; setas atualizam o anúncio com resultado e posição e Tab continua na ordem dos controles

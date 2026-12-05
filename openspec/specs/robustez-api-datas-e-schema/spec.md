@@ -93,3 +93,17 @@ As rotas CRUD `accounts`, `cards`, `categories`, `purchases`, `installments`, `c
 #### Scenario: Schema Prisma válido com índices e relações SetNull
 - **WHEN** `prisma validate`, `bun run db:generate` e a geração de DDL em banco SQLite descartável são executados
 - **THEN** todas as validações concluem sem erro, os índices esperados e as FKs `ON DELETE SET NULL` constam no DDL gerado e `db/custom.db` permanece inalterado
+
+### Requirement: Excluir receitas somente de próximos vencimentos
+No GET /api/upcoming-bills, o recorte de recorrências MUST incluir somente despesas ativas, sem excluir as demais fontes de vencimentos. Esse filtro MUST NOT alterar as consultas de previsão, processamento ou cadastro de recorrências.
+
+#### Scenario: Excluir receitas somente de próximos vencimentos no caso representativo
+- **WHEN** Salário 1500 e internet 100 no mesmo recorte
+- **THEN** a lista e os totais relevantes retornam somente internet e 100
+
+### Requirement: Consultar o mês civil completo em Contas
+Para os totais mensais, Contas MUST consultar o GET /api/transactions com limites inclusivos: from recebe o primeiro dia civil local do mês corrente e to recebe o último, ambos no formato YYYY-MM-DD.
+
+#### Scenario: Consultar o mês civil completo em Contas no caso representativo
+- **WHEN** O mês consultado é fevereiro de 2024
+- **THEN** a consulta inclui 01/02 a 29/02 inclusive, não inclui 01/03 e não converte datas para UTC antes de gerar as chaves
