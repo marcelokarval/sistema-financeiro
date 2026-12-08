@@ -1,0 +1,29 @@
+{
+  "candidate": "cf73e90d7f4e38ffde4043459b0e8e8014a8844fbd268b7f2d12c5d5310f1721",
+  "tasks": [
+    {
+      "id": "1.1",
+      "plan": "1.1",
+      "red": {
+        "command": "bun --no-env-file test ./src/components/finance/conditional-classes.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Na base, 1 reprovação estrutural esperada: seis ocorrências reais contra zero; seis casos de marcação renderizada passaram."
+      },
+      "green": {
+        "command": "bun --no-env-file test ./src/components/finance/conditional-classes.test.tsx; bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "7 casos focados verdes na primeira rodada; mesma árvore de código na rodada documental, com check completo repetido: 661 unitários e 72 testes de scripts passaram; gate em 79 arquivos, 0 ocorrências, 25 avisos não bloqueantes e 0 erros."
+      }
+    }
+  ],
+  "structural": {
+    "command": "openspec validate padronizar-classes-condicionais-frontend --strict; openspec validate --specs --strict; bridge_guard.py preflight e candidate; git diff --check; confronto de deltas e links",
+    "result": "pass"
+  },
+  "review": {
+    "reviewer": "Revisão independente do candidato histórico; parecer transmitido pela coordenação",
+    "status": "pass",
+    "candidate": "cf73e90d7f4e38ffde4043459b0e8e8014a8844fbd268b7f2d12c5d5310f1721"
+  },
+  "unresolved": []
+}
