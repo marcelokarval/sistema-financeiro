@@ -16,6 +16,7 @@ describe("POST /api/savings/deposit - validação e atomicidade", () => {
     localDb = new PrismaClient({ datasources: { db: { url: `file:${dbPath}` } } });
 
     const ddl = [
+      `CREATE TABLE "AchievementMilestone" ("id" TEXT NOT NULL PRIMARY KEY, "unlockedAt" DATETIME)`,
       `CREATE TABLE "Account" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "type" TEXT NOT NULL DEFAULT 'CASH', "balance" REAL NOT NULL DEFAULT 0, "color" TEXT NOT NULL DEFAULT '#6366f1', "icon" TEXT NOT NULL DEFAULT 'wallet', "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "SavingsGoal" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "description" TEXT NOT NULL DEFAULT '', "type" TEXT NOT NULL DEFAULT 'SAVINGS', "targetAmount" REAL NOT NULL, "currentAmount" REAL NOT NULL DEFAULT 0, "monthlyContribution" REAL NOT NULL DEFAULT 0, "yieldRate" REAL NOT NULL DEFAULT 0, "startDate" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "targetDate" DATETIME, "accountId" TEXT REFERENCES "Account"("id") ON DELETE SET NULL, "isCompleted" BOOLEAN NOT NULL DEFAULT false, "color" TEXT NOT NULL DEFAULT '#22c55e', "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
     ];
@@ -28,6 +29,7 @@ describe("POST /api/savings/deposit - validação e atomicidade", () => {
   });
 
   beforeEach(async () => {
+    await localDb.achievementMilestone.deleteMany();
     await localDb.savingsGoal.deleteMany();
     await localDb.account.deleteMany();
     await localDb.account.create({
@@ -88,7 +90,7 @@ describe("POST /api/savings/deposit - validação e atomicidade", () => {
     expect(res.status).toBe(404);
   });
 
-  test("aplica depósitos concorrentes atomicamente sem lost update e marca isCompleted ao atingir targetAmount", async () => {
+  test("aplica depósitos concorrentes atomicamente e retorna a transição sem alterar a marca legada", async () => {
     await localDb.savingsGoal.update({
       where: { id: "goal-1" },
       data: { targetAmount: 110, currentAmount: 10 },
@@ -130,10 +132,10 @@ describe("POST /api/savings/deposit - validação e atomicidade", () => {
     expect(bodyA.account).toMatchObject({ id: "acc-1", name: "Conta Reserva" });
     expect(bodyB.depositAmount).toBe(50);
     expect(bodyB.depositDescription).toBe("Depósito");
-    expect(bodyA.goalCompleted || bodyB.goalCompleted).toBe(true);
+    expect([bodyA.goalCompleted, bodyB.goalCompleted].sort()).toEqual([false, true]);
 
     const finalGoal = await localDb.savingsGoal.findUniqueOrThrow({ where: { id: "goal-1" } });
     expect(finalGoal.currentAmount).toBe(110);
-    expect(finalGoal.isCompleted).toBe(true);
+    expect(finalGoal.isCompleted).toBe(false);
   });
 });

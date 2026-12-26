@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { toLocalCivilDateKey } from '@/lib/api-validation';
+import { bahiaToday } from '@/lib/recurring-calendar';
+import {
+  civilMonthEdge, monthKeysBetween, readTransactionSnapshot, recurringFinancialDay,
+  recurringMonthRange, transactionDayWhere, transactionMonthKey, transactionOrigin, unionPeriodKeys,
+} from '@/lib/transaction-day';
 import {
   apiErrorResponse,
   formatServerMonthLabel,
@@ -7,6 +13,13 @@ import {
   toMonthKey,
   translateApiMessage,
 } from '@/lib/server-i18n';
+
+interface DailySpend {
+  monthKey: string;
+  origin: 'local' | 'recurring' | 'combined';
+  daysElapsed: number;
+  avgDailySpend: number;
+}
 
 export async function GET(request?: Request | NextRequest) {
   const locale = resolveRequestLocale(request);
@@ -22,11 +35,19 @@ export async function GET(request?: Request | NextRequest) {
     // Date range for the requested months
     const startDate = new Date(currentYear, currentMonth - (months - 1), 1);
     const endDate = new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999);
+    const localDay = toLocalCivilDateKey(now);
+    const recurringDay = bahiaToday(now);
+    const localMonth = localDay.slice(0, 7);
+    const recurringMonth = recurringDay.slice(0, 7);
+    const localKeys = monthKeysBetween(toMonthKey(startDate), localMonth);
+    const recurringKeys = monthKeysBetween(civilMonthEdge(recurringMonth, 1 - months).slice(0, 7), recurringMonth);
+    const legacy = { gte: startDate, lte: endDate };
+    const where = transactionDayWhere({ civil: recurringMonthRange(recurringMonth, 1 - months), legacy });
 
     // Fetch all transactions and purchases in range
-    const [allTransactions, allPurchases, allCategories] = await Promise.all([
-      db.transaction.findMany({
-        where: { date: { gte: startDate, lte: endDate } },
+    const [allTransactions, allPurchases, allCategories] = await readTransactionSnapshot(db, {}, tx => Promise.all([
+      tx.transaction.findMany({
+        where,
         select: {
           id: true,
           type: true,
@@ -34,11 +55,12 @@ export async function GET(request?: Request | NextRequest) {
           date: true,
           description: true,
           categoryId: true,
+          recurringOrigin: transactionOrigin,
         },
         orderBy: { date: 'desc' },
       }),
-      db.purchase.findMany({
-        where: { date: { gte: startDate, lte: endDate } },
+      tx.purchase.findMany({
+        where: { date: legacy },
         select: {
           id: true,
           totalAmount: true,
@@ -48,51 +70,33 @@ export async function GET(request?: Request | NextRequest) {
         },
         orderBy: { date: 'desc' },
       }),
-      db.category.findMany({
+      tx.category.findMany({
         where: { isActive: true },
         select: { id: true, name: true, color: true },
       }),
-    ]);
+    ]));
 
     const categoryMap = new Map(allCategories.map((c) => [c.id, c]));
 
-    // Build monthly comparison data
-    const monthlyData: {
-      month: string;
-      monthKey: string;
-      income: number;
-      expense: number;
-      net: number;
-      transactionCount: number;
-      purchaseCount: number;
-      avgDailySpend: number;
-      savingsRate: number;
-      daysInMonth: number;
-      daysElapsed: number;
-    }[] = [];
-    for (let i = months - 1; i >= 0; i--) {
-      const monthStart = new Date(currentYear, currentMonth - i, 1);
-      const monthEnd = new Date(currentYear, currentMonth - i + 1, 0, 23, 59, 59, 999);
-      const daysInMonth = new Date(currentYear, currentMonth - i + 1, 0).getDate();
-      const daysElapsed = i === 0 ? now.getDate() : daysInMonth;
-
-      const label = formatServerMonthLabel(monthStart, locale);
-
-      // Filter transactions for this month
-      const monthTxns = allTransactions.filter(
-        (t) => t.date >= monthStart && t.date <= monthEnd
-      );
-      const monthPurchases = allPurchases.filter(
-        (p) => p.date >= monthStart && p.date <= monthEnd
-      );
+    const transactionBuckets = Map.groupBy(allTransactions, transactionMonthKey);
+    const purchaseBuckets = Map.groupBy(allPurchases, p => toMonthKey(p.date));
+    const references = [
+      { origin: 'local' as const, cutoff: localDay, keys: localKeys },
+      { origin: 'recurring' as const, cutoff: recurringDay, keys: recurringKeys },
+    ].sort((a, b) => a.cutoff.localeCompare(b.cutoff));
+    const monthlyData = unionPeriodKeys(localKeys, recurringKeys).map(monthKey => {
+      const daysInMonth = Number(civilMonthEdge(monthKey, 0, 'end').slice(8));
+      const daysElapsed = monthKey === localMonth ? now.getDate() : daysInMonth;
+      const label = formatServerMonthLabel(new Date(`${monthKey}-01`), locale, { month: 'short', year: '2-digit', timeZone: 'UTC' });
+      const monthTxns = transactionBuckets.get(monthKey) ?? [];
+      const monthPurchases = purchaseBuckets.get(monthKey) ?? [];
 
       const income = monthTxns
         .filter((t) => t.type === 'INCOME')
         .reduce((sum, t) => sum + t.amount, 0);
 
-      const txnExpense = monthTxns
-        .filter((t) => t.type === 'EXPENSE')
-        .reduce((sum, t) => sum + t.amount, 0);
+      const expenses = monthTxns.filter(t => t.type === 'EXPENSE');
+      const txnExpense = expenses.reduce((sum, t) => sum + t.amount, 0);
 
       const purchaseExpense = monthPurchases.reduce(
         (sum, p) => sum + p.totalAmount, 0
@@ -102,23 +106,31 @@ export async function GET(request?: Request | NextRequest) {
       const net = income - expense;
       const transactionCount = monthTxns.length;
       const purchaseCount = monthPurchases.length;
-      const avgDailySpend = daysElapsed > 0 ? expense / daysElapsed : 0;
       const savingsRate = income > 0 ? ((income - expense) / income) * 100 : 0;
+      const recurringExpense = expenses.filter(t => t.recurringOrigin !== null).reduce((sum, t) => sum + t.amount, 0);
+      const dailySpend: DailySpend[] = localDay === recurringDay
+        ? [{ monthKey, origin: 'combined', daysElapsed, avgDailySpend: expense / daysElapsed }]
+        : references.filter(ref => ref.keys.includes(monthKey)).map(ref => {
+            const periodDays = ref.cutoff.slice(0, 7) === monthKey ? Number(ref.cutoff.slice(8)) : daysInMonth;
+            const originExpense = ref.origin === 'recurring' ? recurringExpense : expense - recurringExpense;
+            return { monthKey, origin: ref.origin, daysElapsed: periodDays, avgDailySpend: originExpense / periodDays };
+          });
 
-      monthlyData.push({
+      return {
         month: label,
-        monthKey: toMonthKey(monthStart),
+        monthKey,
         income,
         expense,
         net,
         transactionCount,
         purchaseCount,
-        avgDailySpend,
+        avgDailySpend: dailySpend.length === 1 ? dailySpend[0].avgDailySpend : null,
+        dailySpend,
         savingsRate,
         daysInMonth,
         daysElapsed,
-      });
-    }
+      };
+    });
 
     // Top expense category across the entire period
     const categoryExpenses = new Map<string, { name: string; color: string; total: number; count: number }>();
@@ -148,8 +160,10 @@ export async function GET(request?: Request | NextRequest) {
     const topCategories = sortedCategories.slice(0, 3);
 
     // Average daily spend (current month)
-    const currentMonthData = monthlyData[monthlyData.length - 1];
-    const avgDailySpend = currentMonthData?.avgDailySpend || 0;
+    const dailySpend = monthlyData.flatMap(month => month.dailySpend.filter(spend => (
+      spend.origin === 'recurring' ? spend.monthKey === recurringMonth : spend.monthKey === localMonth
+    )));
+    const avgDailySpend = dailySpend.length === 1 ? dailySpend[0].avgDailySpend : null;
 
     // Highest expense transaction
     const expenseTransactions = allTransactions.filter((t) => t.type === 'EXPENSE');
@@ -158,6 +172,7 @@ export async function GET(request?: Request | NextRequest) {
       description: p.merchant,
       amount: p.totalAmount,
       date: p.date,
+      civilDay: null,
     }));
 
     const allExpenses = [
@@ -166,6 +181,7 @@ export async function GET(request?: Request | NextRequest) {
         description: t.description,
         amount: t.amount,
         date: t.date,
+        civilDay: recurringFinancialDay(t.recurringOrigin),
       })),
       ...expensePurchases,
     ].sort((a, b) => b.amount - a.amount);
@@ -176,7 +192,11 @@ export async function GET(request?: Request | NextRequest) {
     const incomeTransactions = allTransactions
       .filter((t) => t.type === 'INCOME')
       .sort((a, b) => a.amount - b.amount);
-    const lowestIncome = incomeTransactions[0] || null;
+    const lowest = incomeTransactions[0];
+    const lowestIncome = lowest ? {
+      id: lowest.id, description: lowest.description, amount: lowest.amount, date: lowest.date,
+      categoryId: lowest.categoryId, type: lowest.type, civilDay: recurringFinancialDay(lowest.recurringOrigin),
+    } : null;
 
     // Savings rate trend (per month)
     const savingsRateTrend = monthlyData.map((m) => ({
@@ -196,6 +216,7 @@ export async function GET(request?: Request | NextRequest) {
       topExpenseCategory,
       topCategories,
       avgDailySpend,
+      dailySpend,
       highestExpense,
       lowestIncome,
       savingsRateTrend,

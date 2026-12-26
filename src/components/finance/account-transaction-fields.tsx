@@ -22,44 +22,38 @@ type AccountTransactionFieldsProps = {
   categories: readonly { id: string; name: string; type: string }[];
 };
 
-// O sentinela do Select de edição não faz parte do rascunho nem do payload.
+// O sentinela do Select não faz parte do rascunho nem do payload.
 const NO_CATEGORY = '__none__';
 
 export function AccountTransactionFields({ mode, value, onChange, categories }: AccountTransactionFieldsProps) {
   const t = createFallbackTranslator(useSafeTranslations('accounts'), PT_OPERATIONS_MESSAGES.accounts);
+  const shared = useSafeTranslations('shared');
   const editing = mode === 'edit';
   const prefix = editing ? 'edit-tx' : 'tx';
   const compatibleCategories = categories.filter((category) => category.type === value.type);
-  const selectedCategory = editing && !value.categoryId ? NO_CATEGORY
+  const selectedCategory = !value.categoryId ? NO_CATEGORY
     : compatibleCategories.some((category) => category.id === value.categoryId) ? value.categoryId : '';
   const change = (field: keyof AccountTransactionForm, next: string) => onChange({ ...value, [field]: next });
 
-  const changeCategory = (next: string) => change('categoryId', editing && next === NO_CATEGORY ? '' : next);
-  const isTransfer = value.type === 'TRANSFER';
+  const changeCategory = (next: string) => change('categoryId', next === NO_CATEGORY ? '' : next);
+  if (value.type === 'TRANSFER') return <p>{t('statement.protected')}</p>;
   return (
-    <div className="space-y-4">
+    <div className="quiet-filter-fields [&>div]:grid [&>div]:min-w-0 [&>div]:gap-2 [&_button]:w-full">
       <div>
         <Label htmlFor={`${prefix}-type`}>{t('transactionFields.typeLabel')}</Label>
         <Select
           value={value.type}
           onValueChange={(type) => {
-            if (isTransfer && type !== 'TRANSFER') return;
+            if (type !== 'EXPENSE' && type !== 'INCOME') return;
             const categoryId = categories.some((category) => category.id === value.categoryId && category.type === type)
               ? value.categoryId : '';
             onChange({ ...value, type, categoryId });
           }}
-          disabled={isTransfer}
         >
           <SelectTrigger id={`${prefix}-type`}><SelectValue /></SelectTrigger>
           <SelectContent>
-            {isTransfer ? (
-              <SelectItem value="TRANSFER">{t('transactionFields.transfer')}</SelectItem>
-            ) : (
-              <>
-                <SelectItem value="EXPENSE">{t('transactionFields.expense')}</SelectItem>
-                <SelectItem value="INCOME">{t('transactionFields.income')}</SelectItem>
-              </>
-            )}
+            <SelectItem value="EXPENSE">{t('transactionFields.expense')}</SelectItem>
+            <SelectItem value="INCOME">{t('transactionFields.income')}</SelectItem>
           </SelectContent>
         </Select>
       </div>
@@ -76,8 +70,7 @@ export function AccountTransactionFields({ mode, value, onChange, categories }: 
         <Label htmlFor={`${prefix}-amount`}>{t('transactionFields.amountLabel')}</Label>
         <Input
           id={`${prefix}-amount`}
-          type="number"
-          step="0.01"
+          inputMode="decimal"
           value={value.amount}
           onChange={(event) => change('amount', event.target.value)}
           placeholder={t('transactionFields.amountPlaceholder')}
@@ -100,12 +93,13 @@ export function AccountTransactionFields({ mode, value, onChange, categories }: 
         >
           <SelectTrigger id={`${prefix}-category`}><SelectValue placeholder={t('transactionFields.categoryPlaceholder')} /></SelectTrigger>
           <SelectContent>
-            {editing && <SelectItem value={NO_CATEGORY}>{t('transactionFields.noCategory')}</SelectItem>}
+            <SelectItem value={NO_CATEGORY}>{shared('noneOption')}</SelectItem>
             {compatibleCategories.map((category) => (
               <SelectItem key={category.id} value={category.id}>{category.name}</SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {value.categoryId && !selectedCategory && <p className="text-xs text-muted-foreground">{t('statement.legacy')}</p>}
       </div>
       <div>
         <Label htmlFor={`${prefix}-notes`}>{t('transactionFields.notesLabel')}</Label>

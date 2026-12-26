@@ -1,5 +1,8 @@
 {
   "navigation": {
+    "skip": "Skip to content",
+    "tools": "Tools",
+    "preferences": "Preferences",
     "groups": {
       "overview": "Overview",
       "activity": "Activity",
@@ -43,12 +46,14 @@
     "useLightTheme": "Use light theme",
     "useDarkTheme": "Use dark theme",
     "openAdvisor": "Open AI financial assistant",
-    "notifications": "Notifications",
-    "newEntry": "New entry",
+    "notifications": "Recent activity",
+    "hideValues": "Hide amounts",
+    "showValues": "Show amounts",
+    "newEntry": "New transaction",
     "viewContext": {
       "dashboard": "Overview of your finances",
       "accounts": "Manage your accounts and balances",
-      "cards": "Track cards and statements",
+      "cards": "Reported balances and purchase history",
       "purchases": "Detailed purchase tracking",
       "categories": "Organize income and expenses",
       "investments": "Contributions, dividends, and returns",
@@ -57,7 +62,29 @@
       "savings": "Savings goals and pockets"
     }
   },
+  "preferences": {
+    "description": "Adjust the appearance and privacy of FinanceApp.",
+    "theme": "Theme",
+    "dark": "Dark",
+    "light": "Light",
+    "density": "Desktop density",
+    "compact": "Compact",
+    "comfortable": "Comfortable",
+    "privacy": "Privacy",
+    "close": "Close preferences",
+    "done": "Done"
+  },
   "quickActions": {
+    "shortcuts": "Shortcuts",
+    "calendar": "Calendar",
+    "recurring": "Recurring transactions",
+    "reports": "Reports",
+    "receipts": "Receipts",
+    "projection": "Projections",
+    "advisor": "AI financial assistant",
+    "transactionCsv": "All transactions as CSV",
+    "preferences": "Preferences",
+    "privacy": "Privacy",
     "label": "Quick actions",
     "newTransaction": "New Transaction",
     "goToPurchases": "Go to Purchases",
@@ -69,13 +96,14 @@
     "close": "Close financial assistant"
   },
   "globalSearch": {
-    "title": "Global Search",
-    "description": "Transactions, purchases, accounts, cards, categories, investments, installments, and consortiums",
+    "title": "Search everything",
+    "description": "Nine destinations, transactions and recurring transactions. Type to search records.",
     "closeSearch": "Close search",
     "activeResult": "Result {position} of {count}: {name}",
     "inputAriaLabel": "Search finances",
     "placeholder": "Type a search term…",
-    "loadError": "Could not load all search data.",
+    "loadError": "Unavailable sources:",
+    "selectionMissing": "The selected result is no longer available. Choose another result.",
     "retry": "Try again",
     "loading": "Searching data...",
     "noResults": "No results found",
@@ -85,6 +113,9 @@
     "navigateHint": "Navigate",
     "selectHint": "Select",
     "groups": {
+      "destinations": "Destinations",
+      "savings": "Savings",
+      "recurring": "Recurring transactions",
       "transactions": "Transactions",
       "purchases": "Purchases",
       "accounts": "Accounts",
@@ -102,7 +133,7 @@
     },
     "labels": {
       "transfer": "Transfer",
-      "statement": "Statement: {amount}",
+      "statement": "Reported balance: {amount}",
       "perMonth": "{amount}/mo",
       "groupQuota": "Group {group} · Quota {quota}"
     },

@@ -5,6 +5,7 @@ import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { AIAdvisor } from '@/components/finance/ai-advisor';
 import { GlobalSearch, type SearchResultType } from '@/components/finance/global-search';
+import { QuietSensitive } from '@/components/shared/quiet-feedback';
 import { useSafeTranslations } from '@/i18n/provider';
 
 export interface AppOverlaysProps {
@@ -15,6 +16,7 @@ export interface AppOverlaysProps {
   onAdvisorDialogClose: () => void;
   showSearch: boolean;
   onCloseSearch: () => void;
+  onRestoreSearchFocus?: () => void;
   onSelectSearch: (type: SearchResultType, id: string, meta?: { accountId?: string }) => void;
 }
 
@@ -27,6 +29,7 @@ export function AppOverlays({
   onAdvisorDialogClose,
   showSearch,
   onCloseSearch,
+  onRestoreSearchFocus,
   onSelectSearch,
 }: AppOverlaysProps) {
   const t = useSafeTranslations('shell.advisorDialog');
@@ -53,19 +56,21 @@ export function AppOverlays({
             <Button
               variant="ghost"
               size="icon"
+              className="size-11"
               aria-label={t('close')}
               onClick={onCloseAdvisor}
             >
               <X aria-hidden="true" />
             </Button>
           </div>
-          {(advisorOpened || aiAssistantVisible) && <AIAdvisor />}
+          {(advisorOpened || aiAssistantVisible) && <QuietSensitive fallback={null}><AIAdvisor /></QuietSensitive>}
         </div>
       </dialog>
 
       <GlobalSearch
         isOpen={showSearch}
         onClose={onCloseSearch}
+        onRestoreFocus={onRestoreSearchFocus}
         onSelect={onSelectSearch}
       />
     </>

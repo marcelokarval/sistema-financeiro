@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
 
 describe("POST /api/advisor - contexto sem emojis de status", () => {
   let tempDir: string;
@@ -28,6 +29,7 @@ describe("POST /api/advisor - contexto sem emojis de status", () => {
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     mock.module("z-ai-web-dev-sdk", () => ({
       default: {
@@ -123,6 +125,21 @@ describe("POST /api/advisor - contexto sem emojis de status", () => {
     expect(res.status).toBe(200);
     expect(capturedSystemPrompt).toContain("[Transferência] Envio para poupança");
     expect(capturedSystemPrompt).not.toContain("[Despesa] Envio para poupança");
+  });
+
+  test('F1 contexto do assistente exclui débito legado e crédito inativo', async () => {
+    await localDb.card.createMany({ data: [
+      { name: 'Crédito ativo', lastFourDigits: '1111', creditLimit: 300, currentBalance: 258 },
+      { name: 'Legado', lastFourDigits: '2222', type: 'DEBIT', creditLimit: 1000, currentBalance: 987.65 },
+      { name: 'Inativo', lastFourDigits: '3333', isActive: false, creditLimit: 70, currentBalance: 70 },
+    ] });
+    const response = await POST(new NextRequest('http://localhost/api/advisor', {
+      method: 'POST', body: JSON.stringify({ message: 'Analise os cartões' }),
+    }));
+    expect(response.status).toBe(200);
+    expect(capturedSystemPrompt).toContain('Crédito ativo');
+    expect(capturedSystemPrompt).not.toMatch(/Legado|Inativo/);
+    expect(capturedSystemPrompt).toContain('86% de uso');
   });
 
   test("omite lastFourDigits do prompt enviado ao LLM", async () => {

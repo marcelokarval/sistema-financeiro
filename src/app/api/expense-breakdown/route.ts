@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { bahiaToday } from '@/lib/recurring-calendar';
+import { monthKeysBetween, readTransactionSnapshot, recurringMonthRange, transactionDayWhere, transactionMonthKey, transactionOrigin, unionPeriodKeys } from '@/lib/transaction-day';
 import {
   apiErrorResponse,
   formatServerMonthLabel,
@@ -23,23 +25,25 @@ export async function GET(request?: Request | NextRequest) {
     // Date range for the requested months
     const startDate = new Date(currentYear, currentMonth - (months - 1), 1);
     const endDate = new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999);
+    const recurringMonth = bahiaToday(now).slice(0, 7);
+    const civil = recurringMonthRange(recurringMonth, 1 - months);
+    const range = transactionDayWhere({ civil, legacy: { gte: startDate, lte: endDate } });
+    const scope = { type: 'EXPENSE' };
 
     // Fetch all transactions (EXPENSE), purchases, and categories in range
-    const [expenseTransactions, allPurchases, allCategories] = await Promise.all([
-      db.transaction.findMany({
-        where: {
-          type: 'EXPENSE',
-          date: { gte: startDate, lte: endDate },
-        },
+    const [expenseTransactions, allPurchases, allCategories] = await readTransactionSnapshot(db, scope, tx => Promise.all([
+      tx.transaction.findMany({
+        where: { AND: [scope, range] },
         select: {
           id: true,
           amount: true,
           date: true,
           categoryId: true,
+          recurringOrigin: transactionOrigin,
         },
         orderBy: { date: 'desc' },
       }),
-      db.purchase.findMany({
+      tx.purchase.findMany({
         where: { date: { gte: startDate, lte: endDate } },
         select: {
           id: true,
@@ -49,11 +53,11 @@ export async function GET(request?: Request | NextRequest) {
         },
         orderBy: { date: 'desc' },
       }),
-      db.category.findMany({
+      tx.category.findMany({
         where: { isActive: true },
         select: { id: true, name: true, color: true },
       }),
-    ]);
+    ]));
 
     const categoryMap = new Map(allCategories.map((c) => [c.id, c]));
 
@@ -94,7 +98,7 @@ export async function GET(request?: Request | NextRequest) {
       entry.total += t.amount;
       entry.transactionCount += 1;
 
-      const monthKey = toMonthKey(t.date);
+      const monthKey = transactionMonthKey(t);
       entry.monthlyTotals.set(monthKey, (entry.monthlyTotals.get(monthKey) || 0) + t.amount);
     }
 
@@ -151,18 +155,10 @@ export async function GET(request?: Request | NextRequest) {
       monthKey: string;
       total: number;
     }[] = [];
-    for (let i = months - 1; i >= 0; i--) {
-      const monthStart = new Date(currentYear, currentMonth - i, 1);
-      const monthKey = toMonthKey(monthStart);
-      const label = formatServerMonthLabel(monthStart, locale);
-
-      let monthExpense = 0;
-      for (const t of expenseTransactions) {
-        if (toMonthKey(t.date) === monthKey) monthExpense += t.amount;
-      }
-      for (const p of allPurchases) {
-        if (toMonthKey(p.date) === monthKey) monthExpense += p.totalAmount;
-      }
+    const monthKeys = unionPeriodKeys(monthKeysBetween(toMonthKey(startDate), toMonthKey(endDate)), monthKeysBetween(civil.gte.slice(0, 7), recurringMonth));
+    for (const monthKey of monthKeys) {
+      const label = formatServerMonthLabel(new Date(`${monthKey}-01`), locale, { month: 'short', year: '2-digit', timeZone: 'UTC' });
+      const monthExpense = sortedCategories.reduce((sum, category) => sum + (category.monthlyTotals.get(monthKey) ?? 0), 0);
 
       monthlyData.push({
         month: label,

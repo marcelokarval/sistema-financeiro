@@ -1,580 +1,557 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo, useRef, type MouseEvent } from 'react';
-import {
-  PiggyBank,
-  Plus,
-  Pencil,
-  Trash2,
-  CheckCircle2,
-  MoreHorizontal,
-  ArrowDownToLine,
-  RefreshCw,
-} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ChevronRight, MoreHorizontal, Pencil, PiggyBank, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { FinanceConfirmationDialogShell, FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
+import { FinanceMetric } from '@/components/shared/finance-metric';
 import { FinanceProgress } from '@/components/shared/finance-progress';
+import { QuietFeedback, useDialogListFeedback, useQuietAction, useQuietPrivacy } from '@/components/shared/quiet-feedback';
+import { QuietFilters } from '@/components/shared/quiet-filters';
+import { QuietAmount, QuietHeading, QuietStrip, QuietTable } from '@/components/shared/quiet-layout';
 import { EmptyState } from '@/components/shared/ui-helpers';
-import { currencyFmt, dateFmt, pct, rateFmt } from '@/lib/helpers';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
-import { useAppStore } from '@/lib/store';
-import { SAVINGS_FILTER_TABS, SAVINGS_TYPE_KEYS } from './portfolio-i18n';
+import { currencyFmt, dateFmt, numberFmt, rateFmt } from '@/lib/helpers';
+import { savingsGoalDisplayPercent, savingsGoalRemaining } from '@/lib/savings-goal-state';
+import { maskQuietText, parseQuietAmount, privateFilterSearch } from '@/lib/quiet-format';
+import { normalizeSearchText } from '@/lib/search-normalize';
+import { useAppStore, type QuietTarget } from '@/lib/store';
+import { useQuietListReadback } from '@/hooks/use-quiet-list-readback';
+import { SAVINGS_EDITOR_TYPES, SAVINGS_FILTER_TABS, SAVINGS_GOAL_COLORS, SAVINGS_TYPE_KEYS } from './portfolio-i18n';
+import { referenceName, SavingsContributionDialog, type SavingsContributionDraft, type SavingsContributionTarget } from './savings-contribution-dialog';
 import { SavingsGoalEditor, type SavingsGoalDraft } from './savings-goal-editor';
-import { SavingsContributionDialog, type SavingsContributionDraft } from './savings-contribution-dialog';
+import { useQuietHistoryState, useQuietReturnSelection } from './sidebar';
 
-// ── Interfaces ─────────────────────────────────────────────────────
-
-interface SavingsGoal {
-  id: string;
-  name: string;
+interface SavingsGoal extends SavingsContributionTarget {
   type: string;
   description: string | null;
   targetAmount: number;
-  currentAmount: number;
   monthlyContribution: number | null;
   yieldRate: number | null;
   targetDate: string | null;
-  accountId: string | null;
   color: string;
   isCompleted: boolean;
   createdAt: string;
-  account?: { id: string; name: string } | null;
 }
 
-interface Account {
-  id: string;
-  name: string;
+interface Account { id: string; name: string }
+type Origin = HTMLButtonElement | null;
+type Opening = {
+  kind: 'detail' | 'edit' | 'deposit' | 'delete' | 'create'; id?: string; locale: string;
+  initial?: SavingsGoalDraft;
+};
+type GoalRow = SavingsGoal & { priority?: number };
+const emptyFilters = { search: '', type: '', status: '', due: '', sort: '' };
+const emptyDeposit: SavingsContributionDraft = { amount: '', description: '' };
+const emptyGoal: SavingsGoalDraft = {
+  name: '', type: 'SAVINGS', description: '', targetAmount: '', currentAmount: '0',
+  monthlyContribution: '', yieldRate: '', targetDate: '', accountId: 'none',
+  color: SAVINGS_GOAL_COLORS[0].value, priority: '',
+};
+const complete = (goal: SavingsGoal) => goal.isCompleted;
+const left = (goal: SavingsGoal) => Math.max(0, goal.targetAmount - goal.currentAmount);
+const decimal = (amount: number, locale: string) => numberFmt(amount, locale, { useGrouping: false, maximumFractionDigits: 2 });
+const optionalAmount = (value: string, locale: string) => value.trim() ? parseQuietAmount(value, locale) : null;
+
+function editableValues(form: SavingsGoalDraft, locale: string) {
+  return {
+    name: form.name.trim(), type: form.type, description: form.description.trim() || null,
+    targetAmount: parseQuietAmount(form.targetAmount, locale),
+    monthlyContribution: optionalAmount(form.monthlyContribution, locale),
+    yieldRate: optionalAmount(form.yieldRate, locale), color: form.color,
+    targetDate: form.targetDate || null, accountId: form.accountId === 'none' ? null : form.accountId,
+  };
 }
 
-
-// ── Form Types ─────────────────────────────────────────────────────
-
-const emptyGoalForm: SavingsGoalDraft = {
-  name: '',
-  type: 'SAVINGS',
-  description: '',
-  targetAmount: '',
-  currentAmount: '0',
-  monthlyContribution: '',
-  yieldRate: '',
-  targetDate: '',
-  accountId: 'none',
-  color: '#10b981',
-};
-
-const emptyDepositForm: SavingsContributionDraft = {
-  amount: '',
-  description: '',
-};
-
-type FocusTarget = Pick<HTMLElement, 'isConnected' | 'focus'>;
-
-/** Restaura o foco para o controle sobrevivente quando a meta removida sai da lista e o foco caiu em body ou nó desconectado. */
 export function restoreSavingsFocusAfterDeletion(
-  deletedId: string,
-  goals: readonly Pick<SavingsGoal, 'id'>[],
-  activeElement: Pick<HTMLElement, 'isConnected'> | null,
-  body: object,
-  fallback: FocusTarget | null,
+  deletedId: string, goals: readonly Pick<SavingsGoal, 'id'>[],
+  activeElement: Pick<HTMLElement, 'isConnected'> | null, body: object,
+  fallback: Pick<HTMLElement, 'isConnected' | 'focus'> | null,
 ): boolean {
-  if (goals.some((goal) => goal.id === deletedId)) return false;
+  if (goals.some(goal => goal.id === deletedId)) return false;
   if (activeElement !== body && activeElement?.isConnected) return false;
   if (!fallback?.isConnected) return false;
   fallback.focus();
   return true;
 }
 
-// ── Component ──────────────────────────────────────────────────────
+function GoalFilter({ label, keyName, value, options, onChange }: {
+  label: string; keyName: string; value: string; options: readonly (readonly string[])[]; onChange: (value: string) => void;
+}) {
+  return <label className="grid min-w-0 gap-2 text-sm font-medium">{label}
+    <select className="w-full rounded-lg border px-3" name={keyName} value={value}
+      onChange={event => onChange(event.currentTarget.value)}>
+      {options.map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+    </select>
+  </label>;
+}
 
-export function SavingsView() {
+function useGoalLabels() {
   const t = useSafeTranslations('savings');
+  const { showValues } = useQuietPrivacy();
   const locale = useSafeLocale();
-  const [goals, setGoals] = useState<SavingsGoal[]>([]);
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [typeFilter, setTypeFilter] = useState('ALL');
-
-  // Dialogs
-  const [showGoalDialog, setShowGoalDialog] = useState(false);
-  const [showDepositDialog, setShowDepositDialog] = useState(false);
-  const [showDeleteDialog, setShowDeleteDialog] = useState<string | null>(null);
-  const [editingGoal, setEditingGoal] = useState<SavingsGoal | null>(null);
-  const [depositingGoal, setDepositingGoal] = useState<SavingsGoal | null>(null);
-
-  // Forms
-  const [goalForm, setGoalForm] = useState<SavingsGoalDraft>(emptyGoalForm);
-  const [depositForm, setDepositForm] = useState<SavingsContributionDraft>(emptyDepositForm);
-  const [submitting, setSubmitting] = useState(false);
-  const createButton = useRef<HTMLButtonElement>(null);
-  const pendingDeletionFocus = useRef(new Set<string>());
-
-  const handleGoalFieldChange = (field: keyof SavingsGoalDraft, value: string) => {
-    setGoalForm((prev) => ({ ...prev, [field]: value }));
+  const safe = (value: string) => showValues ? value : maskQuietText(value);
+  return {
+    t, locale, showValues, safe,
+    account: (goal: SavingsGoal) => safe(referenceName(goal, t('contribution.linkedAccountFallback'), t('contribution.accountNone'))),
+    due: (goal: SavingsGoal) => goal.targetDate ? dateFmt(goal.targetDate, locale) : t('filters.none'),
+    status: (goal: SavingsGoal) => complete(goal) ? t('row.completed') : t('row.inProgress'),
+    type: (goal: SavingsGoal) => SAVINGS_TYPE_KEYS[goal.type] ? t(SAVINGS_TYPE_KEYS[goal.type]) : safe(goal.type),
   };
+}
 
-  const handleDepositFieldChange = (field: keyof SavingsContributionDraft, value: string) => {
-    setDepositForm((prev) => ({ ...prev, [field]: value }));
-  };
+function GoalProgress({ goal }: { goal: SavingsGoal }) {
+  const { t, locale } = useGoalLabels();
+  const percent = savingsGoalDisplayPercent(goal);
+  const formatted = numberFmt(percent, locale, { maximumFractionDigits: 1 });
+  return <div className="space-y-1.5">
+    <FinanceProgress label={t('row.progressLabel')} ariaLabel={t('row.progressAriaLabel', { name: goal.name })}
+      value={percent} showHeader={false} valueText={t('row.progressValueText', {
+        percent: formatted, current: currencyFmt(goal.currentAmount, locale), target: currencyFmt(goal.targetAmount, locale),
+      })} />
+    <p className="flex flex-wrap justify-end gap-x-1 text-xs text-muted-foreground min-[900px]:justify-start">
+      <span>{t('row.ofTarget', { percent: `${formatted}%` })}</span>
+      <QuietAmount value={goal.targetAmount} className="whitespace-nowrap" />
+    </p>
+  </div>;
+}
 
-  // ── Data Fetching ────────────────────────────────────────────────
+function GoalRemaining({ goal, className }: { goal: SavingsGoal; className?: string }) {
+  const { t, locale, showValues } = useGoalLabels();
+  const { amount, subcent } = savingsGoalRemaining(goal.currentAmount, goal.targetAmount);
+  if (showValues && subcent) return <span className={className}>{t('row.subcentRemaining', { amount: currencyFmt(0.01, locale) })}</span>;
+  return <QuietAmount value={amount} className={className} />;
+}
 
-  const fetchGoals = useCallback(async () => {
-    setLoadError(false);
-    try {
-      const res = await fetch('/api/savings');
-      if (!res.ok) {
-        setLoadError(true);
-        return;
-      }
-      setGoals(await res.json());
-    } catch (e) {
-      console.error('Erro ao carregar metas de poupança', e);
-      setLoadError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const fetchAccounts = useCallback(async () => {
-    try {
-      const res = await fetch('/api/accounts');
-      if (res.ok) setAccounts(await res.json());
-    } catch (e) {
-      console.error('Erro ao carregar contas', e);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchGoals();
-    fetchAccounts();
-    if (useAppStore.getState().newGoalRequested) {
-      useAppStore.getState().clearNewGoalRequest();
-      setEditingGoal(null);
-      setGoalForm(emptyGoalForm);
-      setShowGoalDialog(true);
-    }
-    const unsubscribe = useAppStore.subscribe((state) => {
-      if (state.newGoalRequested) {
-        useAppStore.getState().clearNewGoalRequest();
-        setEditingGoal(null);
-        setGoalForm(emptyGoalForm);
-        setShowGoalDialog(true);
-      }
-    });
-    return unsubscribe;
-  }, [fetchGoals, fetchAccounts]);
-
-  useEffect(() => {
-    if (pendingDeletionFocus.current.size === 0) return;
-    for (const id of [...pendingDeletionFocus.current]) {
-      if (goals.some((goal) => goal.id === id)) continue;
-      pendingDeletionFocus.current.delete(id);
-      restoreSavingsFocusAfterDeletion(
-        id,
-        goals,
-        document.activeElement,
-        document.body,
-        createButton.current ?? document.getElementById('savings-create'),
-      );
-    }
-  }, [goals]);
-
-  // ── Computed Data ────────────────────────────────────────────────
-
-  const filteredGoals = useMemo(() => {
-    if (typeFilter === 'ALL') return goals;
-    return goals.filter((g) => g.type === typeFilter);
-  }, [goals, typeFilter]);
-
-  const summary = useMemo(() => {
-    const totalAccumulated = goals.reduce((sum, g) => sum + g.currentAmount, 0);
-    const totalTargets = goals.reduce((sum, g) => sum + g.targetAmount, 0);
-    const completedCount = goals.filter(
-      (g) => g.isCompleted || g.currentAmount >= g.targetAmount
-    ).length;
-    const monthlyTotal = goals.reduce(
-      (sum, g) => sum + (g.monthlyContribution || 0),
-      0
-    );
-    return { totalAccumulated, totalTargets, completedCount, monthlyTotal };
-  }, [goals]);
-
-  // ── Goal Actions ─────────────────────────────────────────────────
-
-  const openCreateGoal = () => {
-    setEditingGoal(null);
-    setGoalForm(emptyGoalForm);
-    setShowGoalDialog(true);
-  };
-
-  const openEditGoal = (goal: SavingsGoal) => {
-    setEditingGoal(goal);
-    setGoalForm({
-      name: goal.name,
-      type: goal.type,
-      description: goal.description || '',
-      targetAmount: String(goal.targetAmount),
-      currentAmount: String(goal.currentAmount),
-      monthlyContribution: goal.monthlyContribution ? String(goal.monthlyContribution) : '',
-      yieldRate: goal.yieldRate ? String(goal.yieldRate) : '',
-      targetDate: goal.targetDate ? goal.targetDate.split('T')[0] : '',
-      accountId: goal.accountId || 'none',
-      color: goal.color,
-    });
-    setShowGoalDialog(true);
-  };
-
-  const handleSaveGoal = async () => {
-    if (!goalForm.name.trim()) {
-      toast.error(t('errors.nameRequired'));
-      return;
-    }
-    const target = parseFloat(goalForm.targetAmount);
-    if (!target || target <= 0) {
-      toast.error(t('errors.targetPositive'));
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const payload = {
-        name: goalForm.name.trim(),
-        type: goalForm.type,
-        description: goalForm.description.trim() || null,
-        targetAmount: target,
-        currentAmount: parseFloat(goalForm.currentAmount) || 0,
-        monthlyContribution: goalForm.monthlyContribution
-          ? parseFloat(goalForm.monthlyContribution)
-          : null,
-        yieldRate: goalForm.yieldRate ? parseFloat(goalForm.yieldRate) : null,
-        targetDate: goalForm.targetDate || null,
-        accountId: goalForm.accountId !== 'none' ? goalForm.accountId : null,
-        color: goalForm.color,
-        ...(editingGoal && { id: editingGoal.id }),
-      };
-
-      const method = editingGoal ? 'PUT' : 'POST';
-      const res = await fetch('/api/savings', {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      if (!res.ok) {
-        const err = await res.json();
-        toast.error(err.error || t('errors.saveGoal'));
-        return;
-      }
-
-      toast.success(editingGoal ? t('toast.goalUpdated') : t('toast.goalCreated'));
-      setShowGoalDialog(false);
-      fetchGoals();
-    } catch {
-      toast.error(t('errors.connection'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDeleteGoal = async (id: string) => {
-    try {
-      const res = await fetch('/api/savings', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-      if (res.ok) {
-        toast.success(t('toast.goalDeleted'));
-        pendingDeletionFocus.current.add(id);
-        setShowDeleteDialog(null);
-        fetchGoals();
-      } else {
-        toast.error(t('errors.deleteGoal'));
-      }
-    } catch {
-      toast.error(t('errors.connection'));
-    }
-  };
-
-  // ── Deposit Actions ──────────────────────────────────────────────
-
-  const openDepositDialog = (goal: SavingsGoal) => {
-    setDepositingGoal(goal);
-    setDepositForm(emptyDepositForm);
-    setShowDepositDialog(true);
-  };
-
-  const handleDeposit = async () => {
-    if (!depositingGoal) return;
-    const amount = parseFloat(depositForm.amount);
-    if (!amount || amount <= 0) {
-      toast.error(t('errors.depositAmountInvalid'));
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await fetch('/api/savings/deposit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          savingsGoalId: depositingGoal.id,
-          amount,
-          description: depositForm.description.trim() || undefined,
-        }),
-      });
-
-      if (!res.ok) {
-        const err = await res.json();
-        toast.error(err.error || t('errors.depositError'));
-        return;
-      }
-
-      toast.success(t('toast.depositSuccess', { amount: currencyFmt(amount, locale) }));
-      setShowDepositDialog(false);
-      setDepositingGoal(null);
-      fetchGoals();
-    } catch {
-      toast.error(t('errors.connection'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const dialogOrigin = useRef<HTMLButtonElement | null>(null);
-  const captureDialogFocus = (event: MouseEvent<HTMLButtonElement>) => {
-    dialogOrigin.current = event.currentTarget;
-  };
-  const restoreDialogFocus = (event: Event) => {
-    const target = dialogOrigin.current?.isConnected
-      ? dialogOrigin.current
-      : createButton.current ?? document.getElementById("savings-create");
-    if (target) {
-      event.preventDefault();
-      target.focus();
-    }
-  };
-
-  if (loading) {
-    return (
-      <section className="space-y-4" aria-busy="true">
-        <p role="status" className="text-sm text-muted-foreground">{t('loading')}</p>
-        <Skeleton className="motion-reduce:animate-none h-24 rounded-xl" />
-        <Skeleton className="motion-reduce:animate-none h-36 rounded-xl" />
-      </section>
-    );
-  }
-
-  const activeTypeLabel = SAVINGS_TYPE_KEYS[typeFilter] ? t(SAVINGS_TYPE_KEYS[typeFilter]) : typeFilter;
-
-  return (
-    <section aria-labelledby="savings-title" className="min-w-0 space-y-6">
-      <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-        <div>
-          <h2 id="savings-title" className="text-2xl font-semibold tracking-tight">{t('title')}</h2>
-          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
-        </div>
-        <Button id="savings-create" ref={createButton} className="min-h-11 self-start sm:self-auto" onClick={(event) => { captureDialogFocus(event); openCreateGoal(); }}>
-          <Plus aria-hidden="true" /> {t('actions.newGoal')}
-        </Button>
-      </header>
-      <dl aria-label={t('summary.ariaLabel')} className="grid grid-cols-2 gap-x-4 gap-y-3 border-y border-border px-2 py-4 sm:grid-cols-4">
-        <SavingsDatum label={t('summary.totalAccumulated')} value={currencyFmt(summary.totalAccumulated, locale)} note={t('summary.percentOfTargets', { percent: pct(summary.totalAccumulated, summary.totalTargets) })} />
-        <SavingsDatum label={t('summary.totalGoals')} value={String(goals.length)} note={t('summary.inProgress', { count: goals.length - summary.completedCount })} />
-        <SavingsDatum label={t('summary.completedGoals')} value={String(summary.completedCount)} note={goals.length > 0 ? t('summary.percentAchieved', { percent: pct(summary.completedCount, goals.length) }) : undefined} />
-        <SavingsDatum label={t('summary.monthlyContribution')} value={currencyFmt(summary.monthlyTotal, locale)} note={t('summary.monthlyPlannedNote')} />
-      </dl>
-      <section aria-labelledby="savings-records-title" className="space-y-3">
-        <h3 id="savings-records-title" className="text-base font-semibold">{t('list.title')}</h3>
-        <Tabs value={typeFilter} onValueChange={setTypeFilter}>
-          <TabsList aria-label={t('filters.ariaLabel')} className="h-auto max-w-full flex-wrap justify-start gap-1 p-1">
-            {SAVINGS_FILTER_TABS.map((tab) => (
-              <TabsTrigger key={tab.value} value={tab.value} className="min-h-10">{t(tab.labelKey)}</TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-        <p role="status" className="text-xs text-muted-foreground">{t('list.showingCount', { shown: filteredGoals.length, total: goals.length })}</p>
-        {loadError && goals.length === 0 ? (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-4">
-            <p role="alert" className="text-sm text-muted-foreground">{t('list.loadError')}</p>
-            <Button variant="outline" size="sm" className="min-h-9" onClick={() => { setLoading(true); void fetchGoals(); }}>
-              <RefreshCw aria-hidden="true" className="size-3.5" />
-              {t('actions.retry')}
-            </Button>
+export function SavingsGoalTable({ rows, actions }: { rows: GoalRow[]; actions: (goal: GoalRow) => ReactNode }) {
+  const { t, locale, showValues, safe, type, status, due, account } = useGoalLabels();
+  return <QuietTable label={t('list.ariaLabel')} rows={rows} rowKey={goal => goal.id}
+    className="!rounded-t-none [&_th]:!rounded-none [&_td:last-child>.quiet-cell-label]:hidden"
+    columns={[
+      { key: 'goal', label: t('row.target'), render: goal => {
+        const Icon = SAVINGS_EDITOR_TYPES.find(item => item.value === goal.type)?.icon ?? PiggyBank;
+        return <div className="flex items-center gap-3">
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground">
+            <Icon aria-hidden="true" className="size-4" />
+          </span>
+          <div className="min-w-0"><strong className="font-semibold">{safe(goal.name)}</strong>
+            <p className="text-xs text-muted-foreground">{type(goal)} · {due(goal)}</p>
+            {goal.priority && <p className="text-xs text-muted-foreground">{t('filters.priority')} {numberFmt(goal.priority, locale)}</p>}
+            {showValues && !!goal.yieldRate && <p className="text-xs text-muted-foreground">{t('row.rate')} · {t('row.yieldRate', { rate: rateFmt(goal.yieldRate, locale) })}</p>}
           </div>
-        ) : filteredGoals.length === 0 ? (
-          <EmptyState icon={PiggyBank}
-            title={typeFilter !== "ALL" ? t('list.emptyFilteredTitle', { type: activeTypeLabel }) : t('list.emptyAllTitle')}
-            subtitle={typeFilter !== "ALL" ? t('list.emptyFilteredSubtitle') : t('list.emptyAllSubtitle')}
-          />
-        ) : (
-          <ul aria-label={t('list.ariaLabel')} className="divide-y divide-border rounded-xl border border-border bg-card">
-            {filteredGoals.map((goal) => (
-              <SavingsGoalRow key={goal.id} goal={goal}
-                onDeposit={(origin) => { dialogOrigin.current = origin; openDepositDialog(goal); }}
-                onEdit={(origin) => { dialogOrigin.current = origin; openEditGoal(goal); }}
-                onDelete={(origin) => { dialogOrigin.current = origin; setShowDeleteDialog(goal.id); }}
-              />
-            ))}
-          </ul>
-        )}
-      </section>
-
-        {/* ── Create / Edit Goal Dialog ─────────────────────────────── */}
-        <SavingsGoalEditor
-          mode={editingGoal ? 'edit' : 'create'}
-          open={showGoalDialog}
-          submitting={submitting}
-          form={goalForm}
-          accounts={accounts}
-          onFieldChange={handleGoalFieldChange}
-          onOpenChange={setShowGoalDialog}
-          onCloseAutoFocus={restoreDialogFocus}
-          onSubmit={handleSaveGoal}
-        />
-
-        {/* ── Deposit Dialog ────────────────────────────────────────── */}
-        <SavingsContributionDialog
-          open={showDepositDialog}
-          submitting={submitting}
-          goal={depositingGoal}
-          form={depositForm}
-          onFieldChange={handleDepositFieldChange}
-          onOpenChange={setShowDepositDialog}
-          onCloseAutoFocus={restoreDialogFocus}
-          onSubmit={handleDeposit}
-        />
-
-        {/* ── Delete Confirmation Dialog ────────────────────────────── */}
-        <AlertDialog open={!!showDeleteDialog} onOpenChange={() => setShowDeleteDialog(null)}>
-          <AlertDialogContent onCloseAutoFocus={restoreDialogFocus}>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{t('delete.title')}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {t('delete.description')}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t('delete.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                className="bg-destructive text-[var(--ds-destructive-fg)] hover:bg-destructive hover:underline"
-                onClick={() => showDeleteDialog && handleDeleteGoal(showDeleteDialog)}
-              >
-                {t('delete.confirm')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-    </section>
-  );
-}
-function SavingsDatum({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="mt-1 break-words font-mono text-sm font-semibold tabular-nums">{value}</dd>
-      {note && <dd className="text-xs text-muted-foreground">{note}</dd>}
-    </div>
-  );
+        </div>;
+      } },
+      { key: 'account', label: t('editor.accountLabel'), render: account },
+      { key: 'progress', label: t('row.recordedTarget'), render: goal => <div className="space-y-1">
+        <QuietAmount value={goal.currentAmount} className="whitespace-nowrap font-semibold" />
+        {showValues && <GoalProgress goal={goal} />}
+        <p className="text-xs text-muted-foreground">{status(goal)}</p>
+      </div> },
+      { key: 'left', label: t('row.left'), align: 'end', sensitive: true,
+        render: goal => <GoalRemaining goal={goal} className="font-semibold" /> },
+      { key: 'actions', label: t('actions.label'), align: 'end', render: actions },
+    ]} />;
 }
 
-export function SavingsGoalRow({ goal, onDeposit, onEdit, onDelete }: {
-  goal: SavingsGoal;
-  onDeposit: (origin: HTMLButtonElement | null) => void;
-  onEdit: (origin: HTMLButtonElement | null) => void;
-  onDelete: (origin: HTMLButtonElement | null) => void;
+export function SavingsGoalRow({ goal, onOpen, onDeposit, onEdit, onDelete, blocked }: {
+  goal: SavingsGoal; onOpen: (origin: Origin) => void; onDeposit: (origin: Origin) => void;
+  onEdit: (origin: Origin) => void; onDelete: (origin: Origin) => void; blocked?: boolean;
 }) {
   const t = useSafeTranslations('savings');
-  const locale = useSafeLocale();
-  const menuTrigger = useRef<HTMLButtonElement | null>(null);
+  const menu = useRef<HTMLButtonElement>(null);
   const openingDialog = useRef(false);
-  const percent = goal.targetAmount > 0 ? Math.min((goal.currentAmount / goal.targetAmount) * 100, 100) : 0;
-  const remaining = Math.max(goal.targetAmount - goal.currentAmount, 0);
-  const isComplete = goal.isCompleted || goal.currentAmount >= goal.targetAmount;
-  const barValue = Math.max(0, Math.round(percent));
-  const openFromMenu = (action: (origin: HTMLButtonElement | null) => void) => {
+  const fromMenu = (action: (origin: Origin) => void) => {
     openingDialog.current = true;
-    action(menuTrigger.current);
+    action(menu.current);
   };
-  const typeLabel = SAVINGS_TYPE_KEYS[goal.type] ? t(SAVINGS_TYPE_KEYS[goal.type]) : goal.type;
+  const name = useQuietPrivacy().showValues ? goal.name : maskQuietText(goal.name);
+  return <div className="quiet-actions gap-1">
+    <Button variant="link" className="px-1" data-quiet-focus={`goal-${goal.id}`} id={`goal-${goal.id}`}
+      aria-label={t('actions.detailsAria', { name })} onClick={event => onOpen(event.currentTarget)}>
+      {t('actions.details')} <ChevronRight aria-hidden="true" />
+    </Button>
+    {!complete(goal) && <Button variant="secondary" className="px-2" aria-disabled={blocked}
+      data-quiet-focus={`deposit-${goal.id}`} aria-label={t('actions.depositAriaLabel', { name })}
+      onClick={event => { if (!blocked) onDeposit(event.currentTarget); }}>
+      <Plus aria-hidden="true" /> {t('actions.deposit')}
+    </Button>}
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button ref={menu} variant="ghost" size="icon" data-quiet-focus={`more-${goal.id}`}
+          aria-label={t('actions.moreActionsAriaLabel', { name })}>
+          <MoreHorizontal aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" onCloseAutoFocus={event => {
+        if (openingDialog.current) { event.preventDefault(); openingDialog.current = false; }
+      }}>
+        <DropdownMenuItem disabled={blocked} onSelect={() => fromMenu(onEdit)}><Pencil aria-hidden="true" />{t('actions.edit')}</DropdownMenuItem>
+        {!complete(goal) && <DropdownMenuItem disabled={blocked} onSelect={() => fromMenu(onDeposit)}><Plus aria-hidden="true" />{t('actions.deposit')}</DropdownMenuItem>}
+        <DropdownMenuItem disabled={blocked} variant="destructive" onSelect={() => fromMenu(onDelete)}><Trash2 aria-hidden="true" />{t('actions.delete')}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  </div>;
+}
 
-  return (
-    <li className="grid min-w-0 gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-center">
-      <div className="min-w-0 space-y-1.5 break-words">
-        <h4 className="text-sm font-semibold">{goal.name}</h4>
-        <div className="flex flex-wrap gap-2">
-          <Badge variant="outline">{typeLabel}</Badge>
-          {isComplete && <Badge variant="secondary" className="text-[var(--ds-accent-positive)]"><CheckCircle2 aria-hidden="true" /> {t('row.completed')}</Badge>}
-        </div>
-        {goal.description && <p className="text-xs text-muted-foreground">{goal.description}</p>}
-        {goal.account && <p className="text-xs text-muted-foreground">{t('row.linkedAccount', { name: goal.account.name })}</p>}
-        <p className="text-xs text-muted-foreground">
-          {goal.monthlyContribution ? t('row.monthlyContribution', { amount: currencyFmt(goal.monthlyContribution, locale) }) : t('row.noMonthlyContribution')}
-          {goal.targetDate && ` · ${t('row.targetDate', { date: dateFmt(goal.targetDate, locale) })}`}
-          {goal.yieldRate != null && goal.yieldRate > 0 && ` · ${t('row.yieldRate', { rate: rateFmt(goal.yieldRate, locale) })}`}
-        </p>
+export function SavingsView() {
+  const { t, locale, showValues, safe, account, due, status, type } = useGoalLabels();
+  const shared = useSafeTranslations('shared');
+  const { guard } = useQuietPrivacy();
+  const refresh = useAppStore(state => state.refreshVersion);
+  const target = useAppStore(state => state.target);
+  const requested = useAppStore(state => state.newGoalRequested);
+  const [goals, setGoals] = useState<SavingsGoal[] | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accountError, setAccountError] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [missingTarget, setMissingTarget] = useState(false);
+  const [filters, setFilters] = useQuietHistoryState('savings', emptyFilters);
+  const rememberList = useQuietReturnSelection('savings');
+  const [draft, setDraft] = useState(emptyFilters);
+  // A API não persiste prioridade: é uma preferência de ordenação desta entrada do histórico.
+  const [priorities, setPriorities] = useQuietHistoryState<Record<string, number | undefined>>('savings-priority', {});
+  const [opening, setOpening] = useState<Opening | null>(null);
+  const active = useRef<Opening | null>(null);
+  const superseded = useRef<QuietTarget | null>(null);
+  const [form, setForm] = useState(emptyGoal);
+  const [deposit, setDeposit] = useState(emptyDeposit);
+  const [invalid, setInvalid] = useState<keyof SavingsGoalDraft | 'amount'>();
+  const origin = useRef<Origin>(null);
+  const createButton = useRef<Origin>(null);
+  const removed = useRef<string | null>(null);
+  const changedRowFocus = useRef<{ id: string; trigger: Origin } | null>(null);
+  const accountGeneration = useRef(0);
+  const action = useQuietAction();
+  const checking = action.status === 'checking' || action.status === 'uncertain';
+  const pending = action.status === 'pending' || action.status === 'checking';
+  const blocked = pending || checking || action.status === 'readback' || action.status === 'refreshing';
+  const rowBlocked = blocked || loadError;
+  const selected = goals?.find(item => item.id === opening?.id);
+  const validGoals = useRef<SavingsGoal[] | null>(null);
+
+  const { load: read, readback, recovering, feedbackStatus } = useQuietListReadback(action, async isCurrent => {
+    validGoals.current = null;
+    setLoading(true);
+    try {
+      const response = await fetch('/api/savings');
+      const data = response.ok ? await response.json() : null;
+      if (!isCurrent()) return false;
+      if (!Array.isArray(data) || !data.every(item => item && typeof item.id === 'string' && typeof item.name === 'string'
+        && Number.isFinite(item.currentAmount) && Number.isFinite(item.targetAmount))) throw new Error();
+      validGoals.current = data; setGoals(data);
+      setLoadError(false);
+      return true;
+    } catch {
+      if (isCurrent()) { validGoals.current = null; setLoadError(true); }
+      return false;
+    } finally {
+      if (isCurrent()) setLoading(false);
+    }
+  });
+
+  const listFeedback = useDialogListFeedback(loadError, !selected || goals?.filter(g => g.id === opening?.id).length !== 1, loading, read);
+  const readAccounts = useCallback(async () => {
+    const version = ++accountGeneration.current;
+    try {
+      const response = await fetch('/api/accounts');
+      const data = response.ok ? await response.json() : null;
+      if (version !== accountGeneration.current) return;
+      if (!Array.isArray(data)) throw new Error();
+      setAccounts(data);
+      setAccountError(false);
+    } catch {
+      if (version === accountGeneration.current) setAccountError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    const invalidate = () => { accountGeneration.current++; };
+    void read(); void readAccounts();
+    return invalidate;
+  }, [read, readAccounts, refresh]);
+
+  useEffect(() => {
+    if (goals && removed.current && !goals.some(goal => goal.id === removed.current)) {
+      restoreSavingsFocusAfterDeletion(removed.current, goals, document.activeElement, document.body, createButton.current);
+      removed.current = null;
+    }
+    const focus = changedRowFocus.current;
+    if (!goals || !focus) return;
+    changedRowFocus.current = null;
+    if (active.current || focus.trigger?.isConnected || typeof document === 'undefined') return;
+    if (document.activeElement !== document.body && document.activeElement?.isConnected) return;
+    const details = document.getElementById(`goal-${focus.id}`);
+    (details?.isConnected ? details : createButton.current)?.focus();
+  }, [goals]);
+
+  const close = useCallback(() => { active.current = null; setOpening(null); }, []);
+  const open = useCallback((kind: Opening['kind'], button: Origin, goal?: SavingsGoal) => {
+    if (kind !== 'detail' && blocked) return;
+    const start = () => {
+      if (kind === 'deposit') {
+        const live = validGoals.current?.filter(item => item.id === goal?.id);
+        if (live?.length !== 1 || complete(live[0])) return;
+      }
+      if (active.current?.kind === 'detail' && kind !== 'detail') rememberList();
+      const initial = kind === 'edit' && goal ? {
+        name: goal.name, type: goal.type, description: goal.description ?? '', color: goal.color,
+        targetAmount: decimal(goal.targetAmount, locale), currentAmount: decimal(goal.currentAmount, locale),
+        monthlyContribution: goal.monthlyContribution ? decimal(goal.monthlyContribution, locale) : '',
+        yieldRate: goal.yieldRate ? decimal(goal.yieldRate, locale) : '',
+        targetDate: goal.targetDate?.split('T')[0] ?? '', accountId: goal.accountId ?? 'none',
+        priority: String(priorities[goal.id] ?? ''),
+      } : undefined;
+      const next = { kind, id: goal?.id, locale, initial };
+      // Uma escolha feita durante o GET prevalece apenas sobre a intenção já recebida.
+      superseded.current = useAppStore.getState().target;
+      origin.current = button;
+      active.current = next;
+      setOpening(next);
+      setInvalid(undefined);
+      setMissingTarget(false);
+      if (kind !== 'detail') action.reset();
+      if (kind === 'deposit') setDeposit(emptyDeposit);
+      if (kind === 'create') setForm(emptyGoal);
+      if (initial) setForm(initial);
+    };
+    if (kind === 'detail') start(); else guard(start);
+  }, [action, blocked, guard, locale, priorities, rememberList]);
+
+  useEffect(() => {
+    if (requested && !blocked && useAppStore.getState().newGoalRequested) {
+      useAppStore.getState().clearNewGoalRequest();
+      open('create', createButton.current);
+    }
+  }, [requested, blocked, open]);
+
+  useEffect(() => {
+    if (target?.view !== 'savings' || loading || loadError || !goals || pending || useAppStore.getState().target !== target) return;
+    if (superseded.current !== target) {
+      const goal = goals.find(item => item.id === target.id);
+      if (goal) open('detail', typeof document === 'undefined' ? null : document.getElementById(`goal-${goal.id}`) as Origin, goal);
+      else { close(); setMissingTarget(!!target.id); }
+    }
+    superseded.current = null;
+    useAppStore.getState().clearTarget();
+  }, [goals, target, loading, loadError, open, close, pending]);
+
+  const restore = (event: Event) => {
+    event.preventDefault();
+    if (active.current && active.current !== opening) return;
+    // O Radix agenda o retorno após desmontar o portal. Respeite o foco já movido nesse intervalo.
+    if ((opening?.kind === 'deposit' || opening?.kind === 'edit') && typeof document !== 'undefined'
+      && document.activeElement !== document.body && document.activeElement?.isConnected) return;
+    const details = opening?.kind === 'deposit' && typeof document !== 'undefined'
+      ? document.getElementById(`goal-${opening.id}`) : null;
+    const button = origin.current?.isConnected ? origin.current : details ?? createButton.current;
+    button?.focus();
+  };
+
+  const rememberPriority = (id: string) => setPriorities(prev => ({
+    ...prev, [id]: form.priority ? Number(form.priority) : undefined,
+  }));
+
+  const submit = async (method: string, payload: object) => {
+    if (!opening || blocked || (opening.id && loadError) || !useAppStore.getState().showValues) return;
+    // A máscara protege a abertura e o envio, mas não invalida a confirmação já em curso.
+    const isCurrent = () => active.current === opening;
+    const contribution = opening.kind === 'deposit';
+    const url = contribution ? '/api/savings/deposit' : '/api/savings';
+    await action.submit({
+      isCurrent, read: readback,
+      write: async () => {
+        try {
+          const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+          if ((!response.ok || response.status === 202) && isCurrent()) toast.error(shared(
+            response.status >= 400 && response.status < 500 && response.status !== 408 ? 'feedback.rejected' : 'feedback.uncertain'));
+          return response;
+        } catch (error) {
+          if (isCurrent()) toast.error(shared('feedback.uncertain'));
+          throw error;
+        }
+      },
+      onConfirmed(response) {
+        if ((contribution || method === 'PUT') && opening.id) changedRowFocus.current = { id: opening.id, trigger: origin.current };
+        if (method === 'DELETE') {
+          removed.current = opening.id ?? null;
+          origin.current = createButton.current;
+        }
+        if (opening.kind === 'edit' || opening.kind === 'create') {
+          if (opening.id) rememberPriority(opening.id);
+          else if (form.priority) void response.json().then(created => {
+            if (typeof created?.id === 'string') rememberPriority(created.id);
+          }).catch(() => toast.error(t('errors.priority')));
+        }
+        toast.success(t(contribution ? 'toast.depositSuccess' : method === 'DELETE' ? 'toast.goalDeleted'
+          : method === 'POST' ? 'toast.goalCreated' : 'toast.goalUpdated'));
+        close();
+      },
+    });
+  };
+
+  const save = async () => {
+    if (!opening || active.current !== opening || blocked || !useAppStore.getState().showValues
+      || (opening.id && (listFeedback || validGoals.current !== goals))) return;
+    const values = editableValues(form, opening.locale);
+    const { targetAmount, monthlyContribution, yieldRate } = values;
+    const currentAmount = optionalAmount(form.currentAmount, opening.locale);
+    const error = !form.name.trim() ? 'name' : !targetAmount ? 'targetAmount'
+      : !opening.id && form.currentAmount.trim() && currentAmount == null ? 'currentAmount'
+      : form.monthlyContribution.trim() && monthlyContribution == null ? 'monthlyContribution'
+      : form.yieldRate.trim() && yieldRate == null ? 'yieldRate'
+      : form.priority && !/^[1-9]\d?$/.test(form.priority) ? 'priority' : undefined;
+    if (error) {
+      setInvalid(error);
+      document.getElementById(`goal-${({ name: 'name', targetAmount: 'target', currentAmount: 'current',
+        monthlyContribution: 'monthly', yieldRate: 'yield', priority: 'priority' })[error]}`)?.focus();
+      return;
+    }
+    if (opening.kind === 'create') {
+      await submit('POST', { ...values, currentAmount: currentAmount ?? 0 });
+      return;
+    }
+    if (!opening.id || !opening.initial) return;
+    // Compare com a abertura, nunca com a lista atualizada por realtime durante a edição.
+    const original = editableValues(opening.initial, opening.locale);
+    const changes = Object.entries(values).filter(([key, value]) => value !== original[key as keyof typeof original]);
+    if (changes.length) await submit('PUT', { id: opening.id, ...Object.fromEntries(changes) });
+    else {
+      rememberPriority(opening.id);
+      close();
+    }
+  };
+
+  const contribute = async () => {
+    if (!selected || opening?.kind !== 'deposit' || active.current !== opening || loading || loadError
+      || validGoals.current !== goals || complete(selected)) return;
+    const amount = parseQuietAmount(deposit.amount, opening.locale);
+    if (!amount) { setInvalid('amount'); document.getElementById('deposit-amount')?.focus(); return; }
+    await submit('POST', { savingsGoalId: selected.id, amount, description: deposit.description.trim() || undefined });
+  };
+  const check = action.onReadback;
+  useEffect(() => {
+    if (action.status === 'checked' && opening && opening.kind !== 'detail') close();
+  }, [action.status, opening, close]);
+
+  const list = goals ?? [];
+  const query = normalizeSearchText(filters.search.trim());
+  const year = new Date().getFullYear();
+  const rows = list.filter(goal => {
+    if (filters.type && filters.type !== goal.type) return false;
+    if (filters.status && (filters.status === 'done') !== complete(goal)) return false;
+    if (filters.due === 'none' && goal.targetDate) return false;
+    if (filters.due === 'year' && !goal.targetDate?.startsWith(String(year))) return false;
+    if (filters.due === 'next' && !goal.targetDate?.startsWith(String(year + 1))) return false;
+    return !query || normalizeSearchText([goal.name, type(goal), goal.account?.name ?? account(goal), goal.description].join(' ')).includes(query);
+  }).map(goal => ({ ...goal, priority: priorities[goal.id] })).sort((a, b) => {
+    if (filters.sort === 'left') return left(b) - left(a);
+    if (filters.sort === 'amount') return b.currentAmount - a.currentAmount;
+    if (filters.sort === 'name') return a.name.localeCompare(b.name, locale);
+    return (a.priority ?? Infinity) - (b.priority ?? Infinity);
+  });
+  const fields = [
+    { key: 'type', label: t('filters.type'), options: SAVINGS_FILTER_TABS.map(item => [item.value === 'ALL' ? '' : item.value, t(item.labelKey)]) },
+    { key: 'due', label: t('filters.due'), options: [['', t('filters.ALL')], ['year', t('filters.year')], ['next', t('filters.next')], ['none', t('filters.none')]] },
+    { key: 'sort', label: t('filters.sort'), options: [['', t('filters.default')], ['name', t('filters.name')], ['amount', t('filters.amount')], ['priority', t('filters.priority')], ['left', t('row.left')]] },
+  ] as const;
+  const feedback = <QuietFeedback status={feedbackStatus} onReadback={check} lastReading={list.length > 0} />;
+  const dialog = { open: true, onOpenChange: (value: boolean) => {
+    if (value || pending || active.current !== opening) return;
+    if (opening?.kind === 'detail') rememberList();
+    close();
+  }, onCloseAutoFocus: restore };
+  const editor = { ...dialog, submitting: pending, status: action.status, onReadback: check };
+
+  return <section aria-labelledby="savings-title" className="min-w-0">
+    <QuietHeading title={t('title')} id="savings-title" description={t('subtitle')} actions={
+      <Button ref={createButton} id="savings-create" data-quiet-focus="savings-create" aria-disabled={blocked}
+        onClick={event => open('create', event.currentTarget)}><Plus aria-hidden="true" />{t('actions.newGoal')}</Button>
+    } />
+    {(!opening || opening.kind === 'detail' || !showValues) && feedback}
+    {loading && <p role="status" className="text-sm text-muted-foreground">{t('loading')}</p>}
+    {loadError && !blocked && <div role="alert" className="quiet-actions mb-4">
+      {t('list.loadError')} {goals && shared('feedback.lastReading')}
+      <Button variant="outline" onClick={read}>{t('actions.retry')}</Button>
+    </div>}
+    {missingTarget && <p role="status">{t('errors.unavailable')}</p>}
+    {goals && (list.length > 0 || (!loadError && !recovering)) && <>
+      <QuietStrip label={t('summary.ariaLabel')}>
+        <FinanceMetric variant="strip" kind="currency" label={t('summary.totalAccumulated')}
+          value={<QuietAmount value={list.reduce((sum, goal) => sum + goal.currentAmount, 0)} />} caption={t('summary.independent')} />
+        <FinanceMetric variant="strip" kind="count" label={t('summary.completedGoals')}
+          value={`${numberFmt(list.filter(complete).length, locale)} / ${numberFmt(list.length, locale)}`} />
+        <FinanceMetric variant="strip" kind="currency" label={t('summary.monthlyContribution')}
+          value={<QuietAmount value={list.reduce((sum, goal) => sum + (goal.monthlyContribution ?? 0), 0)} />} />
+      </QuietStrip>
+      <QuietFilters label={t('filters.search')}
+        {...privateFilterSearch(filters.search, showValues, search => setFilters(prev => ({ ...prev, search })))}
+        tabs={[{ value: '', label: t('filters.ALL') }, { value: 'active', label: t('row.inProgress') }, { value: 'done', label: t('row.completed') }]}
+        tab={filters.status} onTabChange={status => setFilters(prev => ({ ...prev, status }))}
+        count={loading ? null : rows.length} total={list.length} onClear={() => setFilters(emptyFilters)}
+        chips={fields.filter(field => filters[field.key]).map(({ key, label, options }) => ({
+          key, label: `${label}: ${options.find(([value]) => value === filters[key])?.[1]}`,
+          onRemove: () => setFilters(prev => ({ ...prev, [key]: '' })),
+        }))} onPanelOpen={() => setDraft(filters)} onApply={() => setFilters(draft)}
+        panel={fields.map(({ key, label, options }) => <GoalFilter key={key} keyName={key} label={label}
+          options={options} value={draft[key]} onChange={value => setDraft(prev => ({ ...prev, [key]: value }))} />)} />
+      <div className="rounded-t-[var(--ds-radius-lg)] border border-b-0 bg-card px-(--ds-space) py-4">
+        <h2 className="text-lg font-semibold">{t('list.title')}</h2>
       </div>
-      <div className="min-w-0 space-y-2">
-        <dl className="grid grid-cols-2 gap-3">
-          <SavingsDatum label={t('row.accumulated')} value={currencyFmt(goal.currentAmount, locale)} />
-          <SavingsDatum label={t('row.target')} value={currencyFmt(goal.targetAmount, locale)} />
+      {rows.length ? <SavingsGoalTable rows={rows} actions={goal => <SavingsGoalRow goal={goal} blocked={rowBlocked}
+        onOpen={button => open('detail', button, goal)} onEdit={button => open('edit', button, goal)}
+        onDeposit={button => open('deposit', button, goal)} onDelete={button => open('delete', button, goal)} />} />
+        : <div className="rounded-b-xl border bg-card"><EmptyState icon={PiggyBank}
+          title={list.length ? shared('queryPanel.filtered') : t('list.emptyAllTitle')}
+          subtitle={list.length ? t('list.emptyFilteredSubtitle') : t('list.emptyAllSubtitle')} /></div>}
+    </>}
+    {opening?.kind === 'detail' && <FinanceFormDialogShell {...dialog} title={selected ? safe(selected.name) : t('actions.details')}
+      description={selected ? `${type(selected)} · ${status(selected)}` : t('errors.unavailable')}
+      footer={selected && <>
+        <Button variant="ghost" disabled={rowBlocked} onClick={() => open('delete', origin.current, selected)}>{t('actions.delete')}</Button>
+        <Button variant="outline" disabled={rowBlocked} onClick={() => open('edit', origin.current, selected)}>{t('actions.edit')}</Button>
+        {!complete(selected) && <Button disabled={rowBlocked} onClick={() => open('deposit', origin.current, selected)}><Plus aria-hidden="true" />{t('actions.deposit')}</Button>}
+      </>}>
+      {selected && <div className="space-y-4 text-sm">
+        <dl className="grid gap-3 sm:grid-cols-2">
+          <FinanceMetric variant="compact" kind="currency" label={t('row.accumulated')} value={<QuietAmount value={selected.currentAmount} />} />
+          <FinanceMetric variant="compact" kind="currency" label={t('row.target')} value={<QuietAmount value={selected.targetAmount} />} />
+          <FinanceMetric variant="compact" kind="currency" label={t('row.left')} value={<GoalRemaining goal={selected} />} />
+          <FinanceMetric variant="compact" kind="currency" label={t('summary.monthlyContribution')} value={<QuietAmount value={selected.monthlyContribution ?? 0} />} />
+          <FinanceMetric variant="compact" kind="percent" label={t('row.rate')} value={t('row.yieldRate', { rate: rateFmt(selected.yieldRate ?? 0, locale) })} />
+          <div><dt className="text-muted-foreground">{t('editor.accountLabel')}</dt><dd>{account(selected)}</dd></div>
+          <div><dt className="text-muted-foreground">{t('filters.due')}</dt><dd>{due(selected)}</dd></div>
+          <div><dt className="text-muted-foreground">{t('filters.priority')}</dt><dd>{priorities[selected.id] ?? shared('noneOption')}</dd></div>
         </dl>
-        <FinanceProgress
-          label={t('row.progressLabel')}
-          ariaLabel={t('row.progressAriaLabel', { name: goal.name })}
-          value={barValue}
-          displayValue={`${Math.round(percent)}%`}
-          valueText={t('row.progressValueText', {
-            percent: Math.round(percent),
-            current: currencyFmt(goal.currentAmount, locale),
-            target: currencyFmt(goal.targetAmount, locale),
-          })}
-        />
-        {!isComplete && remaining > 0 && <p className="text-xs text-muted-foreground">{t('row.remaining', { amount: currencyFmt(remaining, locale) })}</p>}
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {!isComplete && (
-          <Button variant="outline" className="min-h-11" aria-label={t('actions.depositAriaLabel', { name: goal.name })} onClick={(event) => onDeposit(event.currentTarget)}>
-            <ArrowDownToLine aria-hidden="true" /> {t('actions.deposit')}
-          </Button>
-        )}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button ref={menuTrigger} variant="outline" size="icon" className="size-11" aria-label={t('actions.moreActionsAriaLabel', { name: goal.name })}>
-              <MoreHorizontal aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" onCloseAutoFocus={(event) => {
-            if (openingDialog.current) { event.preventDefault(); openingDialog.current = false; }
-          }}>
-            <DropdownMenuItem onSelect={() => openFromMenu(onEdit)}><Pencil aria-hidden="true" /> {t('actions.edit')}</DropdownMenuItem>
-            {!isComplete && (
-              <DropdownMenuItem onSelect={() => openFromMenu(onDeposit)}><ArrowDownToLine aria-hidden="true" /> {t('actions.deposit')}</DropdownMenuItem>
-            )}
-            <DropdownMenuItem variant="destructive" onSelect={() => openFromMenu(onDelete)}><Trash2 aria-hidden="true" /> {t('actions.delete')}</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    </li>
-  );
+        {showValues && <GoalProgress goal={selected} />}
+        <p className="rounded-lg bg-secondary p-3">{t('row.effect')}</p>
+        {showValues && selected.description && <p>{selected.description}</p>}
+      </div>}
+    </FinanceFormDialogShell>}
+    {showValues && (opening?.kind === 'edit' || opening?.kind === 'create') && <SavingsGoalEditor {...editor}
+      listFeedback={opening.kind === 'edit' && !blocked && listFeedback}
+      mode={opening.kind} form={form} accounts={accounts} accountError={accountError} retryAccounts={readAccounts}
+      missing={opening.kind === 'edit' && !selected} invalid={invalid !== 'amount' ? invalid : undefined}
+      onFieldChange={(key, value) => { setInvalid(undefined); setForm(prev => ({ ...prev, [key]: value })); }} onSubmit={save} />}
+    {showValues && opening?.kind === 'deposit' && <SavingsContributionDialog {...editor}
+      goal={selected && !complete(selected) ? selected : null} inputLocale={opening.locale}
+      loading={loading} loadError={loadError} retry={read}
+      form={deposit} invalid={invalid === 'amount'} onSubmit={contribute}
+      onFieldChange={(key, value) => { setInvalid(undefined); setDeposit(prev => ({ ...prev, [key]: value })); }} />}
+    {showValues && opening?.kind === 'delete' && <FinanceConfirmationDialogShell {...dialog} pending={pending}
+      rejected={action.status === 'rejected'} title={t('delete.title')}
+      description={selected ? <><strong>{selected.name}</strong> · {t('delete.description')}</> : t('errors.unavailable')}
+      footer={<>
+        {checking && feedback}
+        <AlertDialogCancel disabled={pending}>{t('delete.cancel')}</AlertDialogCancel>
+        {selected && !checking && <AlertDialogAction disabled={rowBlocked}
+          className="bg-destructive text-[var(--ds-destructive-fg)] hover:bg-destructive hover:underline"
+          onClick={event => { event.preventDefault(); return submit('DELETE', { id: selected.id }); }}>
+          {t('delete.confirm')}
+        </AlertDialogAction>}
+      </>} />}
+  </section>;
 }

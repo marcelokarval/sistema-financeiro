@@ -1,494 +1,652 @@
-// Só execute (inclusive bundle/help/version/cleanup) dentro do preflight aprovado de 0004.
-// O supervisor prova isolamento do SO da árvore inteira e descarte do perfil.
-// QUIET_QA_BASELINE_VIEW: arquivo RO do commit abaixo; QUIET_QA_SCRATCH: tmpfs privado.
-import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+// Candidato isolado (.zscripts/quiet-qa.py). Os pares PT permanecem no modo control.
+import { runQuiet } from './quiet-qa-support.mjs';
 
-const baseRef = '25b44535c5068b99044afa03f7ecf318e7a9726f';
-const baseHash = '4319219789363574a83d96e270b22ab60f184851489831421c684466a0d319b8';
-const source = fileURLToPath(import.meta.url);
-const view = join(dirname(source), 'consortiums-view.tsx');
-const root = fileURLToPath(new URL('../../../', import.meta.url));
+const scenarios = [
+  ...['list', 'detail'].flatMap(origin => ['Editar', 'Excluir'].flatMap(action =>
+    ['Escape', 'Cancelar'].map(how => `${origin}/${action}/${how}`))),
+  'criação/inválido/Fechar', 'agenda/filtros/próxima',
+  ...['list', 'detail'].flatMap(origin => [
+    `${origin}/Excluir/early`, `${origin}/Excluir/late`,
+    ...['http', 'invalid-json', 'transport', '422', '202'].map(mode => `${origin}/Editar/${mode}+retry`),
+  ]),
+];
 
-function installFixture(ConsortiumsView, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster, toast) {
-  const collection = '/api/consortiums';
-  const records = ['a', 'b'].map((id) => ({
-    id, description: `Cota ${id.toUpperCase()}`, group: '9', quota: id, administrator: 'Administradora sintética',
-    totalAmount: 900, fundedAmount: 300, monthlyPayment: 300, installmentCount: 3, paidInstallments: 1,
-    startDate: '2026-01-01', nextAssemblyDate: '2026-05-15T00:00:00.000Z', assembliesAttended: 1,
-    status: 'CONTEMPLATED', categoryId: null, category: null, accountId: null, isActive: true,
-  }));
-  const qa = window.qa = { calls: [], unexpected: [], mode: null, pending: {}, readReleased: false, closePoint: null, rootInstance: null, installments: null };
-  let deleted = false;
-  let updated = false;
-  qa.refreshStatus = null;
-  const readRows = () => records.filter(({ id }) => !deleted || id !== 'a');
-  const hold = (key) => new Promise((resolve) => { qa.pending[key] = resolve; });
-  qa.release = (key) => {
-    const resolve = qa.pending[key];
-    if (!resolve) throw new Error(`Sem resposta pendente: ${key}`);
+// IDs compactos: o resumo das 18 células trafega em uma linha. Preservar list/Excluir/late.
+const ids = Object.fromEntries(scenarios.map(name => [name, name
+  .replace('testemunha do tema e viewport', 'tema')
+  .replace('investimentos/', 'I/').replace('consorcios/', 'C/')
+  .replace('criação/', 'nova/').replace('carteira/', 'L/').replace('detalhe/', 'D/')
+  .replace('gravação/', '').replace('http após OK', 'ok-503').replace('transport', 'rede')
+  .replace('Tab-Escape-Cancelar', 'Tab').replace('exclusão/GET imediato', 'del/early').replace('exclusão/GET retido', 'del/late')
+  .replace('Editar/', 'put/').replace('invalid-json', 'bad').replace('+retry', '+')
+]));
+
+// Apenas transporte. As promessas pertencem à requisição, não ao diálogo aberto.
+function transport(domain) {
+  const qa = window.qa = { calls: [], pending: {}, unexpected: [], replies: [], timing: [], attempts: [] };
+  const collection = `/api/${domain}`;
+  const hold = key => new Promise((resolve, reject) => {
+    if (qa.pending[key]) qa.unexpected.push(`duplicada: ${key}`);
+    qa.pending[key] = { resolve, reject };
+  });
+  const consortiums = ['a', 'b'].map(id => ({ id, description: `Cota ${id.toUpperCase()}`, group: '9', quota: id,
+    administrator: 'Administradora sintética', totalAmount: 900, fundedAmount: 300, monthlyPayment: 300,
+    installmentCount: 3, paidInstallments: 1, startDate: '2026-01-01', nextAssemblyDate: '2026-05-15T00:00:00.000Z',
+    assembliesAttended: 1, status: 'CONTEMPLATED', categoryId: null, category: null, accountId: null, isActive: true }));
+  const rows = consortiums;
+  qa.reply = (key, result) => {
+    const { resolve, reject } = qa.pending[key];
     delete qa.pending[key];
-    if (key === 'write') {
-      deleted = true;
-      resolve(new Response(null, { status: 204 }));
-    } else {
-      qa.readReleased = true;
-      resolve(Response.json(readRows()));
-    }
+    qa.replies.push([key, result]);
+    if (result === 'transport') return reject(new Error('Transporte interrompido'));
+    if (result === 'invalid-json') return resolve(new Response('não JSON', { status: 503 }));
+    if (result === 'http' || result === '422') return resolve(Response.json({ error: 'Falha sintética' },
+      { status: result === 'http' ? 503 : 422 }));
+    if (key === 'write') return resolve(new Response(null, { status: result === '202' ? 202 : 204 }));
+    if (result === 'delete') qa.released = true;
+    resolve(Response.json(result === 'delete' ? rows.slice(1) : rows));
   };
+  let initial = true;
   window.fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
-    qa.calls.push({ method, url, body: init?.body ?? null });
+    qa.calls.push({ method, url, ...(init?.body ? { body: init.body } : {}) });
+    if (url === collection && ['POST', 'PUT', 'DELETE'].includes(method)) return hold('write');
     if (method === 'GET') {
+      if (url === '/api/accounts') return Response.json([{ id: 'qa-account', name: 'Conta sintética' }]);
+      if (url === '/api/categories') return Response.json([{ id: 'qa-category', name: 'Categoria sintética', type: 'EXPENSE' }]);
+      if (url === '/api/consortiums/installments?consortiumId=a') return Response.json(qa.installments ?? []);
       if (url === collection) {
-        if (updated) {
+        if (initial) { initial = false; return Response.json(rows); }
+        if (qa.immediate) return Response.json(rows);
+        if (qa.failRead) {
+          qa.failRead = false;
           qa.refreshStatus = 503;
-          return new Response(null, { status: qa.refreshStatus });
+          return new Response(null, { status: 503 });
         }
-        if (deleted && qa.mode === 'late') return hold('read');
-        if (deleted && qa.mode === 'early') {
-          qa.readReleased = true;
-          const rows = readRows();
-          // Entrega o JSON no mesmo turno do DELETE, sem a tarefa de leitura do stream.
-          return { ok: true, json: () => {
-            qa.earlyJsonWhilePortalConnected = qa.deletePortal?.isConnected === true;
-            return Promise.resolve(rows);
-          } };
+        if (qa.early) {
+          qa.released = true;
+          const sample = phase => qa.timing.push({ phase, connected: qa.portal.isConnected,
+            rowA: !!document.querySelector('#investment-row-a, #consortium-open-a') });
+          sample('GET iniciado');
+          const response = Response.json(rows.slice(1));
+          response.json = async () => {
+            sample('corpo do GET decodificado');
+            return rows.slice(1);
+          };
+          return response;
         }
-        return Response.json(readRows());
-      }
-      if (url === `${collection}/installments?consortiumId=a`) {
-        return Response.json(qa.installments ?? []);
-      }
-      if (url === '/api/categories' || url === '/api/accounts') {
-        return Response.json([]);
-      }
-    }
-    if (url === collection && method === 'DELETE' && ['early', 'late'].includes(qa.mode)) return hold('write');
-    if (url === collection && method === 'PUT') {
-      if (qa.mode === 'http') return Response.json({ error: 'Falha sintética' }, { status: 503 });
-      if (qa.mode === 'invalid-json') return new Response('não JSON', { status: 503 });
-      if (qa.mode === 'transport') throw new Error('Falha sintética de transporte');
-      if (qa.mode === 'retry') {
-        updated = true;
-        return new Response(null, { status: 204 });
+        return hold('read');
       }
     }
     qa.unexpected.push(`${method} ${url}`);
-    throw new Error('Fetch fora da fixture de Consórcios');
+    throw new Error(`Requisição inesperada: ${method} ${url}`);
   };
-  qa.mount = (theme) => {
-    toast.dismiss();
-    if (qa.rootInstance) qa.rootInstance.unmount();
-    deleted = false;
-    updated = false;
-    qa.calls = [];
-    qa.unexpected = [];
-    qa.mode = null;
-    qa.pending = {};
-    qa.readReleased = false;
-    qa.closePoint = null;
-    qa.refreshStatus = null;
-    qa.earlyJsonWhilePortalConnected = null;
-    qa.deletePortal = null;
-    qa.installments = null;
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    qa.rootInstance = createRoot(document.getElementById('root'));
-    qa.rootInstance.render(createElement(ThemeProvider,
-      { attribute: 'class', forcedTheme: theme, disableTransitionOnChange: true },
-      createElement(AppIntlProvider, { locale: 'pt', messages: getMessagesForLocale('pt') },
-        createElement(ConsortiumsView), createElement(Toaster))));
-  };
-  qa.focus = (node = document.activeElement) => ({
-    role: node?.getAttribute('role') || (node?.tagName === 'BUTTON' ? 'button' :
-      /^H[1-6]$/.test(node?.tagName) ? 'heading' : node?.tagName === 'BODY' ? 'body' : node?.tagName.toLowerCase() ?? null),
-    name: node === document.body ? '' : (node?.getAttribute('aria-label') ?? node?.textContent ?? '').trim(),
-    connected: !!node?.isConnected,
-    focused: !!node && document.activeElement === node,
-  });
 }
 
-// Serializado para a VM do CLI. As leituras DOM correm dentro da página.
-async function runCases(page, html, width, theme, variant = 'candidate') {
-  const url = 'https://finance-qa.invalid/';
-  const collection = '/api/consortiums';
-  const results = [];
-  const errors = [];
-  const blocked = [];
-  const pageError = (error) => errors.push(error.message);
-  const routeAll = (route) => {
-    const req = route.request();
-    if (req.url() === url && req.method() === 'GET' && req.isNavigationRequest()) {
-      return route.fulfill({ path: html, contentType: 'text/html; charset=utf-8' });
-    }
-    blocked.push(req.url());
-    return route.abort();
+const entry = `
+  import { createRoot } from 'react-dom/client';
+  import { AppIntlProvider } from '@/i18n/provider';
+  import { getMessagesForLocale } from '@/i18n/messages';
+  import { FinanceToaster } from './finance-toaster';
+  import { ThemeProvider } from 'next-themes';
+  import { ConsortiumsView } from './consortiums-view';
+  const {locale, theme} = window.quietCell;
+  window.mount = domain => {
+    (${transport.toString()})(domain);
+    const View = ConsortiumsView;
+    createRoot(document.getElementById('root')).render(
+      <ThemeProvider attribute="class" forcedTheme={theme} disableTransitionOnChange>
+        <AppIntlProvider locale={locale} messages={getMessagesForLocale(locale)}>
+          <main id="fixture" tabIndex={-1} className="h-dvh overflow-y-auto bg-background p-3"><View /><FinanceToaster /></main>
+        </AppIntlProvider>
+      </ThemeProvider>);
   };
-  const invariant = (ok, message) => { if (!ok) throw new Error(message); };
-  const button = (root, name) => root.getByRole('button', { name, exact: true });
-  const heading = (name) => page.getByRole('heading', { name, exact: true });
-  const openA = () => button(page, 'Abrir consórcio Cota A');
-  const openB = () => button(page, 'Abrir consórcio Cota B');
-  const create = () => button(page, 'Novo consórcio');
-  const dialogFor = (action) => page.getByRole(action === 'Editar' ? 'dialog' : 'alertdialog', { name: `${action} Consórcio`, exact: true });
-  const listState = () => page.evaluate(() => ({
-    readReleased: window.qa.readReleased,
-    pendingRead: !!window.qa.pending.read,
-    listMounted: !!document.getElementById('consortium-list-title'),
-    aInList: !!document.getElementById('consortium-open-a'),
-    detailMounted: !!document.getElementById('consortium-detail-title'),
-  }));
-  const requests = () => page.evaluate(() => ({
-    writes: window.qa.calls.filter(({ method }) => method !== 'GET'),
-    reads: window.qa.calls.filter(({ method, url }) => method === 'GET' && url === '/api/consortiums').length,
-    unexpected: window.qa.unexpected,
-  }));
-  async function witnessTheme() {
-    return page.evaluate(() => ({ width: innerWidth, theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
-      background: getComputedStyle(document.body).backgroundColor, overflow: document.documentElement.scrollWidth > innerWidth }));
-  }
-  async function reset(origin, action, retainOrigin = true) {
-    if (results.length) await checkFixture();
-    await page.evaluate((name) => window.qa.mount(name), theme);
-    await page.waitForFunction(() => document.querySelectorAll('[data-sonner-toast]').length === 0);
-    await openA().waitFor();
-    await openB().waitFor();
-    if (origin === 'detail') {
-      await openA().click();
-      await heading('Cota A').waitFor();
-      await page.waitForFunction(() => document.activeElement?.id === 'consortium-detail-title');
-    }
-    const trigger = button(page, origin === 'list' ? `${action} consórcio Cota A` : action);
-    await trigger.focus();
-    const before = await trigger.evaluate((node) => window.qa.focus(node));
-    invariant(before.focused && before.connected && before.role === 'button', `Origem inválida: ${JSON.stringify(before)}`);
-    // Após abrir, Radix oculta a origem na árvore acessível; guarde o nó antes do clique.
-    const originHandle = retainOrigin ? await trigger.elementHandle() : undefined;
-    await trigger.click();
-    const dialog = dialogFor(action);
-    await dialog.waitFor();
-    // O timer do FocusScope roda após o desmonte. A microtask lê depois dos handlers de foco.
-    await dialog.evaluate((portal, isDelete) => {
-      if (isDelete) window.qa.deletePortal = portal;
-      portal.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
-        window.qa.closePoint = {
-          focus: window.qa.focus(), portalConnected: portal.isConnected,
-          aInList: !!document.getElementById('consortium-open-a'),
-          listMounted: !!document.getElementById('consortium-list-title'),
-          bInList: !!document.getElementById('consortium-open-b'),
-          readReleased: window.qa.readReleased, pendingRead: !!window.qa.pending.read,
-          earlyJsonWhilePortalConnected: window.qa.earlyJsonWhilePortalConnected ?? null,
-        };
-      }), { once: true });
-    }, action === 'Excluir');
-    return { dialog, originHandle, before };
-  }
-  async function closed(dialog) {
-    await dialog.waitFor({ state: 'detached' });
-    await page.waitForFunction(() => window.qa.closePoint !== null);
-    const point = await page.evaluate(() => window.qa.closePoint);
-    invariant(!point.portalConnected, `Portal ainda conectado em ${JSON.stringify(point)}`);
-    return point;
-  }
-  async function checkFixture() {
-    const { unexpected } = await requests();
-    invariant(errors.length === 0 && blocked.length === 0 && unexpected.length === 0, JSON.stringify({ errors, blocked, unexpected }));
-  }
-  function sameFocus(want, got) {
-    return want.role === got.role && want.name === got.name && got.connected && got.focused;
-  }
+`;
 
-  await page.setViewportSize({ width, height: 900 });
-  await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
-  page.on('pageerror', pageError);
-  await page.route('**/*', routeAll);
-  try {
-    await page.goto(url);
-    await page.waitForFunction(() => Boolean(window.qa));
+await runQuiet({ cases: Object.values(ids), data: ids, entry, height: 900,
+  run: async (page, { locale, width, data }, { scenario, control, focus: verifyFocus, money, ensure }) => {
+    async function focus(locator) {
+      try { await verifyFocus(locator); }
+      catch (error) {
+        const context = await page.evaluate(() => {
+          const el = document.activeElement;
+          return { tag: el.localName, id: el.id, role: el.getAttribute('role'), slot: el.getAttribute('data-slot'),
+            point: window.qa.point, calls: window.qa.calls, attempts: window.qa.attempts };
+        });
+        throw new Error(`${error.message}: ${locator} ${JSON.stringify(context)}`);
+      }
+    }
+    const label = (pt, es, en) => ({ pt, es, en })[locale];
+    const cancel = label('Cancelar', 'Cancelar', 'Cancel');
+    const close = label('Fechar formulário', 'Cerrar formulario', 'Close form');
+    const save = label('Salvar', 'Guardar', 'Save');
+    const remove = label('Excluir', 'Eliminar', 'Delete');
+    const check = label('Conferir registro', 'Comprobar registro', 'Check record');
+    const refresh = label('Atualizar lista', 'Actualizar lista', 'Refresh list');
+    const readback = label('Gravado. Não foi possível atualizar a lista.', 'Guardado. No se pudo actualizar la lista.', 'Saved. Could not update the list.');
+    const uncertain = label('Não foi possível confirmar a gravação. Confira o registro antes de repetir.',
+      'No se pudo confirmar la operación. Comprueba el registro antes de repetirla.', 'Could not confirm the operation. Check the record before trying again.');
+    const rejected = label('Não foi possível gravar. Confira os dados e tente novamente.',
+      'No se pudo guardar. Revisa los datos e inténtalo de nuevo.', 'Could not save. Check the details and try again.');
+    const equal = (got, expected, why) => ensure(JSON.stringify(got) === JSON.stringify(expected),
+      `${why}: ${JSON.stringify(got)} ≠ ${JSON.stringify(expected)}`);
+    const button = (name, root = page) => root.getByRole('button', { name, exact: true });
+    const text = (name, root = page) => root.getByText(name, { exact: true });
+    const toast = (kind, message) => text(message, page.locator(`[data-sonner-toast][data-type="${kind}"]`)).waitFor();
+    const calls = () => page.evaluate(() => window.qa.calls);
+    const get = url => ({ method: 'GET', url });
+    const write = (method, url, body) => ({ method, url, body: JSON.stringify(body) });
+    const wait = key => page.waitForFunction(k => !!window.qa.pending[k], key);
+    const reply = (key, result) => page.evaluate(args => window.qa.reply(...args), [key, result]);
+    const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    async function reflow(node) {
+      const box = await node.evaluate(el => {
+        const { left, right } = el.getBoundingClientRect();
+        return { left, right, inner: el.clientWidth, content: el.scrollWidth, doc: document.documentElement.scrollWidth };
+      });
+      ensure(box.doc <= width && box.left >= -1 && box.right <= width + 1 && box.content <= box.inner + 1,
+        `overflow: ${JSON.stringify(box)}`);
+    }
+    async function observe(domain, action, variation) {
+        await page.reload();
+        await page.evaluate(key => window.mount(key), domain.key);
+        for (const letter of ['A', 'B']) {
+          const row = await control('button', domain.open(letter));
+          equal(await row.getAttribute('id'), domain.row + letter.toLowerCase(), 'identidade da linha');
+        }
+        await control('heading', domain.title);
+        await money(page.locator('dt').and(text(domain.metric)).locator('xpath=following-sibling::dd[1]'), domain.amount);
+        await reflow(page.locator('#fixture'));
+        const observations = await action(variation);
+        const facts = await page.evaluate(() => {
+          const { pending, calls, replies, timing, attempts, unexpected } = window.qa;
+          return { pending: Object.keys(pending), calls, replies, timing, attempts, unexpected };
+        });
+        equal(facts.pending, [], 'requisição sem resposta');
+        equal(facts.unexpected, [], 'chamadas imprevistas');
+        await reflow(page.locator('#fixture'));
+        return { ...facts, ...observations, active: await page.evaluate(() => document.activeElement.localName) };
+    }
+    async function exercise(id, domain, action, variations = ['original']) {
+      await scenario(data[id], async () => {
+        const cases = [];
+        for (const variant of variations) cases.push(await observe(domain, action, variant));
+        // r: métodos e foco final por subcaso; s: assinatura dos URLs, corpos,
+        // intercalamentos, estados do portal e rascunhos após as asserções diretas.
+        return page.evaluate(async traces => {
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(traces))));
+          const methods = { GET: 'G', PUT: 'U', POST: 'P', DELETE: 'D' };
+          const r = traces.map(({ calls, active }) => calls.map(c => methods[c.method]).join('') + ':' +
+            (({ button: 'B', h1: 'H', body: 'D' })[active] ?? active)).join('/');
+          return { r, s: btoa(String.fromCharCode(...digest.slice(0, 9))) };
+        }, cases);
+      });
+    }
+    // Aguardar estabilidade sem rolar, corrigir foco ou posicionar o ponteiro.
+    async function stable() {
+      await page.evaluate(async () => {
+        const main = document.querySelector('main');
+        let frames = 0;
+        const observer = new MutationObserver(() => { frames = 0; });
+        observer.observe(main, { subtree: true, childList: true, characterData: true });
+        try {
+          for (let i = 0; i < 60; i++) {
+            const active = document.activeElement;
+            const y = main.scrollTop;
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            frames = active === document.activeElement && y === main.scrollTop ? frames + 1 : 0;
+            if (frames >= 4) return;
+          }
+          throw new Error('sem estabilização de conteúdo, rolagem e foco');
+        } finally { observer.disconnect(); }
+      });
+    }
+    async function originVisible(trigger) {
+      const state = await trigger.evaluate(el => {
+        const { top, bottom, left, right, width, height } = el.getBoundingClientRect();
+        const main = el.closest('main').getBoundingClientRect();
+        const visible = top >= Math.max(0, main.top) && bottom <= Math.min(innerHeight, main.bottom)
+          && left >= Math.max(0, main.left) && right <= Math.min(innerWidth, main.right) && width > 0 && height > 0;
+        return { top, bottom, left, right, visible, same: el === window.qa.origin && el === document.activeElement };
+      });
+      ensure(state.same && state.visible, `acionador original fora de main ou inativo ${JSON.stringify(state)}`);
+      await focus(trigger);
+    }
+    async function guard(trigger) {
+      const before = await calls();
+      equal(await trigger.getAttribute('aria-disabled'), 'true', 'trava acessível');
+      for (const gesture of ['Enter', 'Space', 'click']) {
+        await originVisible(trigger);
+        if (gesture === 'click') {
+          const [x, y] = await trigger.evaluate(el => {
+            const box = el.getBoundingClientRect();
+            const x = box.left + box.width / 2, y = box.top + box.height / 2;
+            if (!el.contains(document.elementFromPoint(x, y))) throw new Error('acionador coberto durante trava');
+            return [x, y];
+          });
+          await page.mouse.click(x, y);
+        } else await page.keyboard.press(gesture);
+        await frame();
+        await originVisible(trigger);
+        equal(await page.locator('[role="dialog"],[role="alertdialog"]').count(), 0, `${gesture} reabriu editor`);
+        equal(await calls(), before, `${gesture} repetiu chamada`);
+      }
+    }
+    async function recover(trigger, name) {
+      const source = await control('button', name);
+      await source.hover();
+      await page.mouse.down();
+      await focus(source);
+      await page.mouse.up();
+      await wait('read');
+      await source.waitFor({ state: 'detached' });
+      ensure(await trigger.isDisabled(), 'reabertura antes de terminar o GET');
+      await reply('read', 'ok');
+      await page.waitForFunction(() => window.qa.origin.getAttribute('aria-disabled') !== 'true');
+      await stable();
+      await originVisible(trigger);
+    }
+    async function chooseOther() {
+      // No detalhe o botão de edição pode ser a última parada habilitada.
+      const detail = await page.locator('#investment-detail-title, #consortium-detail-title').count();
+      await page.keyboard.press(detail ? 'Shift+Tab' : 'Tab');
+      const chosen = await page.evaluate(() => {
+        const el = document.activeElement;
+        window.qa.chosen = el;
+        return el.isConnected && ![window.qa.origin, document.body, document.documentElement].includes(el);
+      });
+      ensure(chosen, 'Tab não alcançou outro controle');
+    }
+    async function keptChoice() {
+      await stable();
+      ensure(await page.evaluate(() => window.qa.chosen.isConnected && window.qa.chosen === document.activeElement),
+        'resposta capturou foco após escolha voluntária');
+    }
+    async function tabTo(start, target) {
+      await start.focus();
+      await focus(start);
+      for (let step = 0; step < 6; step++) {
+        await page.keyboard.press('Tab');
+        if (await target.evaluate(el => el === document.activeElement)) {
+          await focus(target);
+          ensure(await target.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'
+            && parseFloat(getComputedStyle(el).outlineWidth) > 0), 'Tab sem contorno visível');
+          return;
+        }
+      }
+      throw new Error(`Tab não alcançou ${target}`);
+    }
+    async function openDialog(domain, origin, action, letter = 'A', keyboard = false) {
+      const list = origin === 'carteira' || origin === 'list';
+      const name = list ? domain.action(action, letter) : domain[action];
+      let previous;
+      if (list) {
+        const summary = page.locator(`summary[aria-label="${domain.more(letter)}"]`);
+        const expanded = () => summary.evaluate(el => el.parentElement.open);
+        if (!await expanded()) {
+          equal(await button(name).count(), 0, 'ação exposta com menu fechado');
+          if (keyboard) {
+            await tabTo(button(domain.open(letter)), summary);
+            await page.keyboard.press('Enter');
+          } else await summary.click();
+        }
+        ensure(await expanded(), 'Mais ações não expandiu');
+        await reflow(summary.locator('..'));
+        previous = action === 'edit' ? summary : button(domain.action('edit', letter));
+      } else if (keyboard) previous = button(action === 'edit' ? domain.back : domain.edit);
+      const trigger = await control('button', name);
+      if (keyboard) await tabTo(previous, trigger);
+      else await trigger.focus();
+      await focus(trigger);
+      await trigger.evaluate(el => {
+        window.qa.origin = el;
+        window.qa.point = null;
+      });
+      if (keyboard) await page.keyboard.press('Enter');
+      else await trigger.click();
+      const deleting = action === 'delete';
+      const role = deleting ? 'alertdialog' : 'dialog';
+      const portal = await control(role, domain[`${action}Title`]);
+      equal(await page.locator('[role="dialog"], [role="alertdialog"]').count(), 1, 'papel modal duplicado');
+      if (!deleting) await control('button', close, portal);
+      else ensure((await portal.innerText()).includes(domain.record(letter)), 'identidade ausente na exclusão');
+      await reflow(portal);
+      await portal.evaluate(node => {
+        const qa = window.qa;
+        qa.portal = node;
+        node.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
+          const active = document.activeElement;
+          qa.point = { portal: node.isConnected, origin: qa.origin.isConnected, returned: active === qa.origin,
+            tag: active.localName, connected: active.isConnected, fallback: active === document.getElementById('consortium-create'),
+            list: !!document.getElementById('consortium-list-title'), a: !!document.getElementById('consortium-open-a'),
+            b: !!document.getElementById('consortium-open-b'), released: !!qa.released, waiting: !!qa.pending.read };
+        }), { once: true });
+      });
+      return { trigger, portal };
+    }
+    async function closed(target, returns = false) {
+      await page.waitForFunction(() => window.qa.point !== null);
+      const point = await page.evaluate(() => window.qa.point);
+      ensure(!point.portal && point.connected && !['body', 'html'].includes(point.tag), `desmonte: ${JSON.stringify(point)}`);
+      equal(await page.locator('[role="dialog"], [role="alertdialog"]').count(), 0, 'portal residual');
+      if (returns) {
+        ensure(point.origin && point.returned, `origem trocada: ${JSON.stringify(point)}`);
+        await originVisible(target);
+        await stable();
+        await originVisible(target);
+      } else await focus(target);
+      return point;
+    }
+    async function cancelDialog(domain, origin, action, how, keyboard) {
+      const before = await calls();
+      const { portal, trigger } = await openDialog(domain, origin, action, 'A', keyboard);
+      await page.keyboard.press('Tab');
+      ensure(await portal.evaluate(node => node.contains(document.activeElement)), 'Tab escapou da casca');
+      if (how === 'outside') {
+        const slot = await page.evaluate(() => document.elementFromPoint(innerWidth / 2, 3)?.dataset.slot);
+        equal(slot, action === 'delete' ? 'alert-dialog-overlay' : 'dialog-overlay', 'alvo fora do portal');
+        await page.mouse.click(width / 2, 3);
+        if (action === 'delete') {
+          await frame();
+          ensure(await portal.isVisible(), 'clique externo dispensou confirmação');
+          await button(cancel, portal).click();
+        }
+      } else if (how === 'teclado') {
+        const target = button(cancel, portal);
+        for (let step = 0; step < 15 && !await target.evaluate(el => el === document.activeElement); step++) {
+          await page.keyboard.press('Tab');
+        }
+        await focus(target);
+        await page.keyboard.press('Enter');
+      } else if (how === 'Escape') await page.keyboard.press('Escape');
+      else await button(cancel, portal).click();
+      const point = await closed(trigger, true);
+      equal(await calls(), before, 'cancelamento consultou ou gravou');
+      return point;
+    }
+    async function send(portal, name, pendingName = name, double = false) {
+      const submit = await control('button', name, portal);
+      const status = portal.locator('p[aria-atomic="true"]');
+      await submit.evaluate(button => {
+        const qa = window.qa;
+        const status = qa.portal.querySelector('p[aria-atomic="true"]');
+        const attempt = { announced: false, submits: 0 };
+        qa.attempts.push(attempt);
+        qa.status = status;
+        qa.down = [];
+        const events = new AbortController();
+        qa.endCapture = () => events.abort();
+        const options = { signal: events.signal, capture: true };
+        status.addEventListener('focusin', () => { attempt.announced = status.getAttribute('role') === 'status'; }, options);
+        button.addEventListener('click', () => attempt.submits++, options);
+        document.addEventListener('pointerdown', event => {
+          qa.down.push({ trusted: event.isTrusted, submit: button.contains(event.target), slot: event.target.dataset.slot,
+            x: event.clientX, y: event.clientY, bottom: qa.portal.getBoundingClientRect().bottom,
+            focused: status.isConnected && document.activeElement === status && status.getAttribute('role') === 'status' });
+        }, options);
+      });
+      if (double) {
+        // O segundo pressionamento ocorre no mesmo pixel, após o alerta sair do layout.
+        // Usar o centro no contraste original; na barra desktop, a borda interna inferior.
+        const box = await submit.boundingBox();
+        await submit.dblclick({ position: { x: box.width / 2, y: width === 360 ? box.height / 2 : box.height - 5 } });
+      } else await submit.click();
+      await wait('write');
+      const down = await page.evaluate(() => { window.qa.endCapture(); return window.qa.down; });
+      ensure(down.length === (double ? 2 : 1) && down.every(e => e.trusted) && down[0].submit,
+        `pointerdown inválido: ${JSON.stringify(down)}`);
+      if (double) {
+        const [first, second] = down;
+        ensure(second.slot === 'dialog-overlay' && second.focused && second.y > second.bottom && first.bottom > second.bottom
+          && first.x === second.x && first.y === second.y, `segundo pressionamento sem sobreposição ou foco: ${JSON.stringify(down)}`);
+      }
+      const attempt = await page.evaluate(() => window.qa.attempts.at(-1));
+      ensure(attempt.announced && attempt.submits === 1, `ativação: ${JSON.stringify(attempt)}`);
+      await frame();
+      ensure(await status.evaluate(el => el === window.qa.status && el.getAttribute('role') === 'status'), 'anúncio substituído');
+      await focus(status);
+      equal(await status.innerText(), label('Registrando…', 'Guardando…', 'Saving…'), 'anúncio de envio');
+      const footer = portal.locator('[inert][aria-busy="true"]').filter({ has: text(pendingName) });
+      ensure(await footer.locator('button').and(text(pendingName)).isDisabled(), 'confirmação pendente habilitada');
+      ensure(await text(cancel, footer).isVisible(), 'Cancelar não protegido pelo rodapé inerte');
+      await page.keyboard.press('Escape');
+      await frame();
+      ensure(await portal.isVisible(), 'Escape fechou envio em voo');
+      ensure(await status.evaluate(el => el === window.qa.status && el.isConnected && el.getAttribute('role') === 'status'),
+        'Escape substituiu o anúncio');
+      await focus(status);
+    }
+    async function refusal(portal, message) {
+      await text(message, page.locator('[data-sonner-toast][data-type="error"][data-front="true"]')).waitFor();
+      const alert = portal.locator('p[role="alert"][aria-atomic="true"]');
+      equal(await alert.innerText(), rejected, 'recusa não anunciada');
+      await focus(alert);
+      ensure(await button(check, portal).count() === 0, '422 exigiu conferência');
+    }
+    async function locked(portal, name) {
+      await toast('error', uncertain);
+      await text(uncertain, portal).waitFor();
+      ensure(await button(name, portal).isDisabled(), 'reenvio liberado sem conferência');
+      await control('button', check, portal);
+      ensure(await portal.evaluate(node => node.contains(document.activeElement)), 'foco escapou na incerteza');
+    }
+    const con = {
+      key: 'consortiums', title: label('Consórcios', 'Consorcios', 'Consortiums'), row: 'consortium-open-',
+      metric: label('Valor cadastrado', 'Valor registrado', 'Recorded value'), amount: 1800,
+      record: id => `Cota ${id}`,
+      open: id => `${label('Abrir consórcio', 'Abrir consorcio', 'Open consortium')} Cota ${id}`,
+      more: id => `${label('Mais ações de', 'Más acciones de', 'More actions for')} Cota ${id}`,
+      action: (kind, id) => `${con[kind]} ${label('consórcio', 'consorcio', 'consortium')} Cota ${id}`,
+      edit: label('Editar', 'Editar', 'Edit'), delete: remove,
+      editTitle: label('Editar Consórcio', 'Editar Consorcio', 'Edit Consortium'),
+      deleteTitle: label('Excluir Consórcio', 'Eliminar Consorcio', 'Delete Consortium'),
+      back: label('Voltar aos consórcios', 'Volver a consorcios', 'Back to consortiums'),
+      create: label('Novo consórcio', 'Nuevo consorcio', 'New consortium'),
+      createTitle: label('Novo Consórcio', 'Nuevo Consorcio', 'New Consortium'),
+    };
+    const conUrl = '/api/consortiums';
+    const conStart = async origin => {
+      if (origin === 'detail') {
+        await button(con.open('A')).click();
+        await focus(await control('heading', 'Cota A'));
+        await text(label('Agenda completa', 'Calendario completo', 'Full schedule')).waitFor();
+      }
+      const before = await calls();
+      equal(before.filter(r => r.url.startsWith(conUrl)), [get(conUrl),
+        ...(origin === 'detail' ? [get(`${conUrl}/installments?consortiumId=a`)] : [])], 'leitura da cota');
+      return before;
+    };
     for (const origin of ['list', 'detail']) {
       for (const action of ['Editar', 'Excluir']) {
         for (const how of ['Escape', 'Cancelar']) {
-          const { dialog, originHandle, before } = await reset(origin, action);
-          try {
-            if (how === 'Escape') await page.keyboard.press('Escape');
-            else await button(dialog, 'Cancelar').click();
-            const point = await closed(dialog);
-            const originFocus = await originHandle.evaluate((node) => window.qa.focus(node));
-            const readback = await requests();
-            const violations = [];
-            if (!sameFocus(before, point.focus) || !originFocus.focused || !originFocus.connected) violations.push('cancelamento não voltou à origem');
-            invariant(readback.writes.length === 0 && readback.reads === 1, 'Cancelar enviou gravação ou releitura');
-            results.push({ name: `${origin}/${action}/${how}`, before, point, originFocus, violations });
-          } finally {
-            await originHandle.dispose();
-          }
+          await exercise(`${origin}/${action}/${how}`, con, async () => {
+            await conStart(origin);
+            const kind = action === 'Editar' ? 'edit' : 'delete';
+            const point = await cancelDialog(con, origin, kind, how, false);
+            const extra = await cancelDialog(con, origin, kind, how === 'Escape' ? 'outside' : 'teclado', false);
+            return { point, extra };
+          });
         }
       }
       for (const order of ['early', 'late']) {
-        const { dialog, originHandle, before } = await reset(origin, 'Excluir');
-        try {
-          await page.evaluate((mode) => { window.qa.mode = mode; }, order);
-          await button(dialog, 'Excluir').click();
-          await page.waitForFunction(() => !!window.qa.pending.write);
-          invariant(await dialog.isVisible() && await button(dialog, 'Excluir').isDisabled(), 'Alerta não guardou a exclusão em voo');
-          await page.evaluate(() => window.qa.release('write'));
-          const point = await closed(dialog);
-          const originAtClose = await originHandle.evaluate((node) => window.qa.focus(node));
-          invariant(point.listMounted && point.bInList, `${origin}/${order}: lista com B ausente no fechamento`);
+        await exercise(`${origin}/Excluir/${order}`, con, async () => {
+          const before = await conStart(origin);
+          const { portal } = await openDialog(con, origin, 'delete');
+          await page.evaluate(early => { window.qa.early = early; }, order === 'early');
+          await send(portal, remove);
+          const deletion = write('DELETE', conUrl, { id: 'a' });
+          equal(await calls(), [...before, deletion], 'DELETE em voo');
+          await reply('write', 'ok');
+          const create = button(con.create);
+          const point = await closed(create);
+          ensure(point.list && point.b && point.fallback, `lista/foco no fechamento: ${JSON.stringify(point)}`);
+          equal(point.origin, order === 'late' && origin === 'list', 'conexão da origem ao fechar');
           if (order === 'early') {
-            invariant(point.earlyJsonWhilePortalConnected && point.readReleased && !point.pendingRead && !point.aInList,
-              `${origin}/${order}: entrega do JSON/remoção de A antes do retorno de foco não comprovadas: ${JSON.stringify(point)}`);
+            ensure(!point.waiting && point.released && !point.a, `remoção antecipada: ${JSON.stringify(point)}`);
+            const timing = await page.evaluate(() => window.qa.timing);
+            ensure(timing.length === 2 && timing[1].connected, 'JSON não chegou durante o portal');
           } else {
-            invariant(point.pendingRead && !point.readReleased && point.aInList,
-              `${origin}/${order}: GET não retido no retorno de foco: ${JSON.stringify(point)}`);
-            await page.evaluate(() => window.qa.release('read'));
+            ensure(point.waiting && !point.released && point.a, `GET livre cedo: ${JSON.stringify(point)}`);
+            await control('button', con.open('A'));
+            await focus(create);
+            await reply('read', 'delete');
           }
-          await openA().waitFor({ state: 'detached' });
-          await openB().waitFor();
-          const afterRead = await listState();
-          invariant(afterRead.listMounted && !afterRead.aInList && !afterRead.detailMounted && afterRead.readReleased && !afterRead.pendingRead,
-            `GET não removeu somente A: ${JSON.stringify(afterRead)}`);
-          const afterFocus = await page.evaluate(() => window.qa.focus());
-          const originAfterRead = await originHandle.evaluate((node) => window.qa.focus(node));
-          const createFocus = await create().evaluate((node) => window.qa.focus(node));
-          const { reads, writes } = await requests();
-          invariant(reads === 2 && writes.length === 1 && writes[0].method === 'DELETE' && writes[0].url === collection &&
-            writes[0].body === '{"id":"a"}', `DELETE incorreto: ${JSON.stringify({ writes, reads })}`);
-          const violations = [];
-          if (!sameFocus(createFocus, point.focus)) {
-            violations.push('fechamento sem origem conectada não restaurou o fallback de criação');
-          }
-          // Um acionador conectado durante o GET retido não prova foco sobrevivente.
-          if (!afterFocus.connected || !afterFocus.focused || afterFocus.role === 'body') violations.push('foco não sobreviveu à remoção da linha');
-          results.push({ name: `${origin}/Excluir/${order}`, before, point, originAtClose, afterRead, afterFocus, originAfterRead, createFocus, violations });
-        } finally {
-          await originHandle.dispose();
-        }
-      }
-      for (const mode of ['http', 'invalid-json', 'transport']) {
-        const { dialog, before } = await reset(origin, 'Editar', false);
-        const date = dialog.getByLabel('Próxima Data de Assembleia', { exact: true });
-        const count = dialog.getByRole('spinbutton', { name: 'Assembleias Assistidas', exact: true });
-        invariant(await date.inputValue() === '2026-05-15' && await count.inputValue() === '1', 'Rascunho inicial diferente');
-        await date.fill('2027-01-02');
-        await count.fill('0');
-        await page.evaluate((failure) => { window.qa.mode = failure; }, mode);
-        await button(dialog, 'Salvar').click();
-        await page.getByText(mode === 'http' ? 'Falha sintética' : 'Erro ao atualizar consórcio', { exact: true }).waitFor({ state: 'attached' });
-        const draft = { date: await date.inputValue(), count: await count.inputValue() };
-        const afterFailure = await requests();
-        const failureFocus = await page.evaluate(() => window.qa.focus());
-        invariant(afterFailure.reads === 1 && afterFailure.writes.length === 1 && draft.date === '2027-01-02' && draft.count === '0', 'A falha não preservou rascunho/abertura');
-        await page.evaluate(() => { window.qa.mode = 'retry'; });
-        await button(dialog, 'Salvar').click();
-        const point = await closed(dialog);
-        await page.getByText('Consórcio atualizado!', { exact: true }).waitFor({ state: 'attached' });
-        await page.waitForFunction(() => window.qa.refreshStatus === 503);
-        if (origin === 'list') {
-          // Com dados carregados, 503 não remove a lista nem exibe o retry de lista vazia.
-          await openA().waitFor();
-          await openB().waitFor();
-        } else await heading('Cota A').waitFor();
-        const afterRetry = await requests();
-        const expected = '{"id":"a","nextAssemblyDate":"2027-01-02","assembliesAttended":0}';
-        invariant(afterRetry.reads === 2 && afterRetry.writes.length === 2 &&
-          afterRetry.writes.every(({ method, url, body }) => method === 'PUT' && url === collection && body === expected), 'PUT ou releitura incorretos');
-        results.push({ name: `${origin}/Editar/${mode}+retry`, before, draft, failureFocus, point,
-          refreshStatus: await page.evaluate(() => window.qa.refreshStatus),
-          afterRetryFocus: await page.evaluate(() => window.qa.focus()), violations: [] });
-      }
-    }
-    if (variant === 'candidate') {
-      // #8 & #16: Novo Consórcio tem Fechar formulário e bloqueia envio inválido sem POST
-      await page.evaluate((name) => window.qa.mount(name), theme);
-      await openA().waitFor();
-      await create().click();
-      const createDialog = page.getByRole('dialog', { name: 'Novo Consórcio', exact: true });
-      await createDialog.waitFor();
-      invariant((await button(createDialog, 'Fechar formulário').count()) === 1, 'Novo Consórcio sem Fechar formulário (#8)');
-      const beforeInvalid = (await requests()).writes.length;
-      await button(createDialog, 'Criar Consórcio').click();
-      await page.locator('[data-sonner-toast][data-type=error]').first().waitFor({ state: 'attached' });
-      invariant((await requests()).writes.length === beforeInvalid, 'Consórcio inválido disparou POST (#16)');
-      await button(createDialog, 'Fechar formulário').click();
-      await createDialog.waitFor({ state: 'detached' });
-
-      // #18: Filtro Todas/Pendentes/Pagas e salto Ir para próxima pendente
-      await page.evaluate((name) => {
-        window.qa.mount(name);
-        window.qa.installments = [
-          { id: 'ci-1', number: 1, amount: 300, dueDate: '2026-04-01', paidDate: '2026-04-01', status: 'PAID', notes: '', assemblyDate: null, assemblyResult: '', consortiumId: 'a' },
-          { id: 'ci-2', number: 2, amount: 300, dueDate: '2026-05-01', paidDate: null, status: 'OVERDUE', notes: '', assemblyDate: null, assemblyResult: '', consortiumId: 'a' },
-          { id: 'ci-3', number: 3, amount: 300, dueDate: '2026-06-01', paidDate: null, status: 'PENDING', notes: '', assemblyDate: null, assemblyResult: '', consortiumId: 'a' },
-        ];
-      }, theme);
-      await openA().click();
-      await heading('Cota A').waitFor();
-      await button(page, 'Pendentes').click();
-      invariant((await page.getByText('Parcela 1', { exact: true }).count()) === 0, 'Filtro Pendentes exibiu Parcela 1 paga (#18)');
-      await page.getByText('Parcela 2', { exact: true }).waitFor();
-      await page.getByText('Parcela 3', { exact: true }).waitFor();
-      await button(page, 'Pagas').click();
-      await page.getByText('Parcela 1', { exact: true }).waitFor();
-      invariant((await page.getByText('Parcela 2', { exact: true }).count()) === 0, 'Filtro Pagas exibiu Parcela 2 (#18)');
-      await button(page, 'Ir para próxima pendente').click();
-      invariant((await button(page, 'Todas').getAttribute('aria-pressed')) === 'true', 'Ir para próxima pendente não voltou para Todas (#18)');
-      invariant((await button(page, 'Marcar parcela 2 como paga').evaluate((el) => el === document.activeElement)), 'Ir para próxima pendente não focou parcela 2 (#18)');
-    }
-    const witness = await witnessTheme();
-    invariant(witness.width === width && witness.theme === theme && witness.background !== 'rgba(0, 0, 0, 0)', 'Viewport/tema não aplicado');
-    await checkFixture();
-    return { results, witness };
-  } finally {
-    page.off('pageerror', pageError);
-    await page.unroute('**/*', routeAll);
-  }
-}
-
-const { QUIET_QA_BASELINE_VIEW, QUIET_QA_SCRATCH, CI } = process.env;
-assert(isAbsolute(QUIET_QA_BASELINE_VIEW ?? '') && isAbsolute(QUIET_QA_SCRATCH ?? '') && CI === '1',
-  'Somente dentro da fronteira autorizada com baseline RO, scratch e CI=1');
-const scratch = await realpath(QUIET_QA_SCRATCH);
-for (const key of ['HOME', 'TMPDIR', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR']) {
-  assert(process.env[key] && (await realpath(process.env[key])).startsWith(`${scratch}/`), `${key} fora do scratch`);
-}
-for (const forbidden of ['.git', '.env', 'prisma/.env', 'db']) await assert.rejects(access(join(root, forbidden)), { code: 'ENOENT' });
-assert(!('DATABASE_URL' in process.env));
-const digest = (contents) => createHash('sha256').update(contents).digest('hex');
-const baseline = await readFile(QUIET_QA_BASELINE_VIEW, 'utf8');
-assert.equal(digest(baseline), baseHash);
-
-const dir = await mkdtemp(join(scratch, 'quiet-consortiums-'));
-const session = `quiet-consortiums-${randomUUID()}`;
-const errors = [];
-let attemptedOpen = false;
-let daemonPid;
-const deadline = Date.now() + 450_000; // Não substitui o deadline/teardown do supervisor.
-async function cli(...args) {
-  const cleanup = ['close', 'list'].includes(args[0]);
-  const timeout = cleanup ? 5000 : Math.min(120_000, deadline - Date.now());
-  assert(timeout > 0, 'Prazo do controlador encerrado');
-  const cmd = Bun.spawn(['playwright-cli', `-s=${session}`, ...args],
-    { cwd: dir, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout });
-  const [stdout, stderr, exit] = await Promise.all([
-    new Response(cmd.stdout).text(), new Response(cmd.stderr).text(), cmd.exited,
-  ]);
-  assert(exit === 0 && !/^### Error\b/m.test(stdout), `${args[0]} (exit ${exit}): ${stdout}\n${stderr}`);
-  return stdout;
-}
-
-try {
-  const { default: postcss } = await import('postcss');
-  const { default: tailwind } = await import('@tailwindcss/postcss');
-  const cssFile = join(root, 'src/app/globals.css');
-  const { css } = await postcss([tailwind({ base: root })]).process(await readFile(cssFile, 'utf8'), { from: cssFile, map: false });
-  assert(css.includes('--ds-focus') && css.includes('.bg-background'));
-  const entry = `import { ConsortiumsView } from ${JSON.stringify(view)};
-    import { AppIntlProvider } from ${JSON.stringify(join(root, 'src/i18n/provider.tsx'))};
-    import { getMessagesForLocale } from ${JSON.stringify(join(root, 'src/i18n/messages.ts'))};
-    import { createElement } from 'react'; import { createRoot } from 'react-dom/client';
-    import { Toaster, toast } from 'sonner'; import { ThemeProvider } from 'next-themes';
-    (${installFixture.toString()})(ConsortiumsView, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster, toast);`;
-  async function htmlFor(label, original) {
-    const bundle = await Bun.build({ entrypoints: [source], target: 'browser', format: 'iife', minify: true,
-      define: { 'process.env.NODE_ENV': '"production"' },
-      plugins: [{ name: 'fixture sintética de Consórcios', setup(build) {
-        build.onLoad({ filter: /quiet-consortiums-editor\.qa\.mjs$/ }, () => ({ contents: entry, loader: 'ts' }));
-        if (original) build.onLoad({ filter: /\/consortiums-view\.tsx$/ }, (args) => {
-          assert.equal(args.path, view);
-          return { contents: original, loader: 'tsx' };
+          await page.locator('#consortium-open-a').waitFor({ state: 'detached' });
+          await control('button', con.open('B'));
+          await frame();
+          await focus(create);
+          const after = await page.evaluate(() => ({ origin: window.qa.origin.isConnected, released: window.qa.released,
+            active: document.activeElement.id, detail: !!document.querySelector('#consortium-detail-title'),
+            list: !!document.querySelector('#consortium-list-title'), ids: [...document.querySelectorAll('[id^="consortium-open-"]')].map(n => n.id) }));
+          equal(after, { origin: false, released: true, active: 'consortium-create', detail: false,
+            list: true, ids: ['consortium-open-b'] }, 'identidade ou foco após GET');
+          equal(await calls(), [...before, deletion, get(conUrl)], 'exclusão duplicada ou releitura divergente');
+          return { point, after };
         });
-      } }],
-    });
-    assert(bundle.success && bundle.outputs.length === 1, `Bundle incompleto: ${label}`);
-    const file = join(dir, `${label}.html`);
-    const script = (await bundle.outputs[0].text()).replace(/<\/script/gi, '<\\/script');
-    await writeFile(file, `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><style>${css.replace(/<\/style/gi, '<\\/style')}</style><body class="antialiased bg-background text-foreground"><div id="root"></div><script>${script}</script></body></html>`);
-    return file;
-  }
-  const html = { baseline: await htmlFor('baseline', baseline), candidate: await htmlFor('candidate') };
-  const candidate = {};
-  for (const file of ['consortiums-view.tsx', 'consortium-editor.tsx', 'consortium-delete-confirmation.tsx', 'quiet-consortiums-editor.qa.mjs']) {
-    candidate[file] = digest(await readFile(join(dirname(source), file)));
-  }
-  console.log(JSON.stringify({ session, baseRef, baseHash, candidate }));
-  assert.equal(JSON.parse(await cli('--version', '--json')).version, '0.1.22', 'Versão do CLI exige revisão de capacidades');
-  assert.match(await cli('open', '--help'), /--idle-timeout/);
-  attemptedOpen = true;
-  const opened = JSON.parse(await cli('open', 'about:blank', '--browser=chrome', '--idle-timeout=120000', '--json'));
-  assert.equal(opened.session, session);
-  assert(Number.isInteger(opened.pid) && opened.pid > 1, 'Daemon sem PID verificável');
-  daemonPid = opened.pid;
-  await cli('snapshot');
-  const gaps = [];
-  let total = 0;
-  const withoutRemediatedListLate = (report) => ({
-    ...report,
-    results: report.results.filter(({ name }) => name !== 'list/Excluir/late'),
-  });
-  for (const width of [360, 390, 1440]) {
-    const backgrounds = [];
-    for (const theme of ['light', 'dark']) {
-      const observed = {};
-      for (const label of ['baseline', 'candidate']) {
-        const report = await cli('run-code', `(page) => (${runCases.toString()})(page, ${JSON.stringify(html[label])}, ${width}, ${JSON.stringify(theme)}, ${JSON.stringify(label)})`);
-        const result = report.match(/^### Result\s*\n([^\n]+)/m)?.[1];
-        assert(result, `${label}: resultado DOM ausente`);
-        observed[label] = JSON.parse(result);
-        assert.equal(observed[label].results.length, 18, `${label}: cenário não executado`);
       }
-      total += observed.candidate.results.length;
-      backgrounds.push(observed.candidate.witness.background);
-      console.log(JSON.stringify({ width, theme, ...observed }));
-      if (!Bun.deepEquals(withoutRemediatedListLate(observed.baseline), withoutRemediatedListLate(observed.candidate))) {
-        gaps.push(`${width}/${theme}: divergência de paridade`);
+      for (const mode of ['http', 'invalid-json', 'transport', '422', '202']) {
+        const variants = mode === '422' ? ['duplo', 'simples', 'imediato', 'retido', 'tab', 'original']
+          : mode === 'http' ? ['original', 'cancelar'] : ['original'];
+        await exercise(`${origin}/Editar/${mode}+retry`, con, async variant => {
+          const before = await conStart(origin);
+          const dateLabel = label('Próxima Data de Assembleia', 'Próxima Fecha de Asamblea', 'Next Assembly Date');
+          const countLabel = label('Assembleias Assistidas', 'Asambleas Asistidas', 'Assemblies Attended');
+          async function draft(portal) {
+            const date = portal.getByLabel(dateLabel, { exact: true });
+            const count = await control('spinbutton', countLabel, portal);
+            equal([await date.inputValue(), await count.inputValue()], ['2026-05-15', '1'], 'rascunho inicial');
+            await date.fill('2027-01-02');
+            await count.fill('0');
+            return async () => [await date.inputValue(), await count.inputValue()];
+          }
+          let editor = await openDialog(con, origin, 'edit');
+          const readDraft = await draft(editor.portal);
+          const put = write('PUT', conUrl, { id: 'a', nextAssemblyDate: '2027-01-02', assembliesAttended: 0 });
+          const expected = [...before, put];
+          await send(editor.portal, save);
+          await reply('write', mode);
+          if (mode === '422') {
+            await refusal(editor.portal, label('Erro ao atualizar consórcio', 'Error al actualizar el consorcio', 'Error updating consortium'));
+            ensure(await button(save, editor.portal).isEnabled(), 'recusa não liberou correção');
+          } else await locked(editor.portal, save);
+          const retained = await readDraft();
+          equal(retained, ['2027-01-02', '0'], 'perdeu dia civil ou zero');
+          equal(await calls(), expected, 'PUT incorreto ou GET prematuro');
+          const failureFocus = await page.evaluate(() => document.activeElement.localName);
+          const points = [];
+          if (variant === 'duplo' || variant === 'simples') {
+            await stable();
+            await send(editor.portal, save, save, variant === 'duplo');
+            equal(await calls(), [...expected, put], 'mais de um PUT na segunda intenção');
+            await reply('write', '422');
+            await refusal(editor.portal, label('Erro ao atualizar consórcio', 'Error al actualizar el consorcio', 'Error updating consortium'));
+            equal(await readDraft(), retained, 'nova recusa perdeu rascunho');
+            await button(cancel, editor.portal).click();
+            points.push(await closed(editor.trigger, true));
+            equal(await calls(), [...expected, put], 'nova recusa ou cancelamento alterou chamadas');
+            return { retained, failureFocus, points };
+          }
+          if (variant === 'cancelar') {
+            await button(cancel, editor.portal).click();
+            points.push(await closed(editor.trigger, true));
+            equal(await calls(), expected, 'Cancelar na incerteza consultou ou gravou');
+            await guard(editor.trigger);
+            await recover(editor.trigger, check);
+            equal(await calls(), [...expected, get(conUrl)], 'conferência externa repetiu PUT');
+            return { retained, failureFocus, points };
+          }
+          if (mode !== '422') {
+            // Somente uma conferência positiva permite uma NOVA intenção explícita.
+            await button(check, editor.portal).click();
+            await wait('read');
+            expected.push(get(conUrl));
+            equal(await calls(), expected, 'conferência reenviou PUT');
+            ensure(await button(save, editor.portal).isDisabled(), 'salvar liberado durante GET');
+            await reply('read', 'ok');
+            points.push(await closed(editor.trigger, true));
+            editor = await openDialog(con, origin, 'edit');
+            await draft(editor.portal);
+          }
+          if (variant !== 'original') {
+            await editor.portal.getByLabel(dateLabel, { exact: true }).fill('2027-01-03');
+            const correction = write('PUT', conUrl, { id: 'a', nextAssemblyDate: '2027-01-03', assembliesAttended: 0 });
+            await page.evaluate(immediate => { window.qa.immediate = immediate; }, variant === 'imediato');
+            await send(editor.portal, save);
+            await reply('write', 'ok');
+            const point = await closed(editor.trigger, true);
+            equal(point.waiting, variant !== 'imediato', 'ordem de resposta do GET');
+            if (variant !== 'imediato') {
+              await guard(editor.trigger);
+              if (variant === 'tab') await chooseOther();
+              await reply('read', 'ok');
+            }
+            await page.waitForFunction(() => window.qa.origin.getAttribute('aria-disabled') !== 'true');
+            if (variant === 'tab') await keptChoice();
+            else { await stable(); await originVisible(editor.trigger); }
+            equal(await calls(), [...expected, correction, get(conUrl)], 'correção ou leitura da cota');
+            return { retained, failureFocus, point };
+          }
+          await page.evaluate(() => { window.qa.failRead = true; });
+          await send(editor.portal, save);
+          await reply('write', 'ok');
+          await toast('success', label('Consórcio atualizado!', '¡Consorcio actualizado!', 'Consortium updated!'));
+          points.push(await closed(editor.trigger, true));
+          await text(readback).waitFor();
+          const refreshStatus = await page.evaluate(() => window.qa.refreshStatus);
+          equal(refreshStatus, 503, 'falha de releitura');
+          if (origin === 'list') {
+            await control('button', con.open('A'));
+            await control('button', con.open('B'));
+          } else await control('heading', 'Cota A');
+          expected.push(put, get(conUrl));
+          equal(await calls(), expected, 'reenvio sem confirmação ou payload alterado');
+          await guard(editor.trigger);
+          await recover(editor.trigger, refresh);
+          ensure(await editor.trigger.isEnabled(), 'releitura não liberou editor');
+          equal(await calls(), [...expected, get(conUrl)], 'recuperação reenviou PUT');
+          return { retained, failureFocus, points, refreshStatus };
+        }, variants);
       }
-      for (const result of observed.candidate.results) {
-        const base = observed.baseline.results.find(({ name }) => name === result.name);
-        for (const violation of result.violations) {
-          gaps.push(`${width}/${theme} ${result.name}: ${base?.violations.includes(violation) ? 'preexistente: ' : ''}${violation}`);
-        }
-      }
-      if (observed.candidate.witness.overflow) gaps.push(`${width}/${theme}: rolagem horizontal`);
     }
-    if (backgrounds[0] === backgrounds[1]) gaps.push(`${width}: fundo claro/escuro idêntico`);
-  }
-  assert.deepEqual(gaps, [], 'Falha no contrato Quiet; paridade não isenta divergência preexistente');
-  console.log(`${total} cenários pareados; 0 skips.`);
-} catch (error) {
-  errors.push(error);
-} finally {
-  async function cleanup(label, action) {
-    try { await action(); } catch (error) { errors.push(new Error(`${label}: ${error.message}`, { cause: error })); }
-  }
-  if (attemptedOpen) {
-    const before = errors.length;
-    await cleanup('close', async () => {
-      const closed = JSON.parse(await cli('close', '--json'));
-      assert.equal(closed.session, session);
-      assert.equal(closed.status, 'closed');
+    await exercise('criação/inválido/Fechar', con, async () => {
+      const before = await conStart('list');
+      const { trigger, portal } = await openDialog(con, 'create', 'create');
+      await button(label('Criar Consórcio', 'Crear Consorcio', 'Create Consortium'), portal).click();
+      await toast('error', label('Informe a descrição do bem', 'Ingresa la descripción del bien', 'Enter the asset description'));
+      await button(close, portal).click();
+      const point = await closed(trigger, true);
+      equal(await calls(), before, 'POST de formulário inválido');
+      return { point };
     });
-    await cleanup('list', async () => {
-      const { browsers } = JSON.parse(await cli('list', '--json'));
-      assert(Array.isArray(browsers) && !browsers.some(({ name }) => name === session));
+    await exercise('agenda/filtros/próxima', con, async () => {
+      await page.evaluate(() => {
+        window.qa.installments = ['PAID', 'OVERDUE', 'PENDING'].map((status, i) => ({
+          id: `ci-${i + 1}`, number: i + 1, amount: 300, dueDate: `2026-0${i + 4}-01`,
+          paidDate: i ? null : '2026-04-01', status, notes: '', assemblyDate: null, assemblyResult: '', consortiumId: 'a',
+        }));
+      });
+      const before = await conStart('detail');
+      await text(label('Agenda completa', 'Calendario completo', 'Full schedule')).click();
+      const ids = () => page.locator('li[id^="group-entry-"]:visible').evaluateAll(nodes => nodes.map(n => n.id));
+      const installment = n => `${label('Parcela', 'Cuota', 'Installment')} ${n}`;
+      await button(label('Pendentes', 'Pendientes', 'Pending')).click();
+      const pending = await ids();
+      equal(pending, ['group-entry-ci-2', 'group-entry-ci-3'], 'pendentes');
+      for (const i of [2, 3]) await text(installment(i), page.locator(`#group-entry-ci-${i}`)).waitFor();
+      await button(label('Pagas', 'Pagadas', 'Paid')).click();
+      const paid = await ids();
+      equal(paid, ['group-entry-ci-1'], 'pagas');
+      await text(installment(1), page.locator('#group-entry-ci-1')).waitFor();
+      await button(label('Ir para próxima pendente', 'Ir a la próxima pendiente', 'Go to next pending')).click();
+      equal(await button(label('Todas', 'Todas', 'All')).getAttribute('aria-pressed'), 'true', 'não restaurou todas');
+      const all = await ids();
+      equal(all, [...paid, ...pending], 'agenda incompleta');
+      const row = page.locator('#group-entry-ci-2');
+      await focus(row);
+      await page.keyboard.press('Tab');
+      await focus(await control('button', label('Marcar parcela 2 como paga', 'Marcar cuota 2 como pagada', 'Mark installment 2 as paid'), row));
+      equal(await calls(), before, 'salto não pode registrar pagamento');
+      return { pending, paid, all };
     });
-    await cleanup('daemon', async () => {
-      assert(Number.isInteger(daemonPid), 'PID não observado à abertura');
-      for (let attempt = 0; attempt < 20; attempt++) {
-        try { await access(`/proc/${daemonPid}`); } catch (error) {
-          if (error.code === 'ENOENT') return;
-          throw error;
-        }
-        await delay(50);
-      }
-      throw new Error('Daemon ainda presente');
-    });
-    if (errors.length === before) console.log(`Sessão exclusiva encerrada: ${session}`);
-  }
-  await cleanup('scratch', () => rm(dir, { recursive: true, force: true }));
-}
-if (errors.length) throw new AggregateError(errors, 'QA de Consórcios não concluído');
+  },
+});

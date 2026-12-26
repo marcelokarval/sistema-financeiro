@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { bahiaToday } from '@/lib/recurring-calendar';
+import { readTransactionSnapshot, recurringMonthRange, transactionDayWhere } from '@/lib/transaction-day';
 import {
   apiErrorResponse,
   resolveRequestLocale,
@@ -12,36 +14,35 @@ export async function GET(request?: NextRequest) {
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    const scope = { type: 'INCOME' };
+    const range = transactionDayWhere({ civil: recurringMonthRange(bahiaToday(now).slice(0, 7), 0), legacy: { gte: startOfMonth, lte: endOfMonth } });
 
     // Parallel queries
-    const [cards, installmentPlans, consortiums, monthlyIncomeTransactions] = await Promise.all([
+    const [cards, installmentPlans, consortiums, monthlyIncomeTransactions] = await readTransactionSnapshot(db, scope, tx => Promise.all([
       // All active credit cards
-      db.card.findMany({
+      tx.card.findMany({
         where: { isActive: true, type: 'CREDIT' },
         orderBy: { name: 'asc' },
       }),
 
       // All active installment plans
-      db.installmentPlan.findMany({
+      tx.installmentPlan.findMany({
         where: { status: { in: ['ACTIVE', 'OVERDUE'] } },
         include: { card: true },
         orderBy: { description: 'asc' },
       }),
 
       // All active consortiums
-      db.consortium.findMany({
+      tx.consortium.findMany({
         where: { status: { in: ['ACTIVE', 'CONTEMPLATED'] } },
         orderBy: { description: 'asc' },
       }),
 
       // Current month income transactions
-      db.transaction.findMany({
-        where: {
-          type: 'INCOME',
-          date: { gte: startOfMonth, lte: endOfMonth },
-        },
+      tx.transaction.findMany({
+        where: { AND: [scope, range] },
       }),
-    ]);
+    ]));
 
     // Card debt: sum of currentBalance
     const cardDebt = cards.reduce((sum, c) => sum + c.currentBalance, 0);

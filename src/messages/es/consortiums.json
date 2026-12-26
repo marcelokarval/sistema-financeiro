@@ -1,4 +1,16 @@
 {
+  "quiet": {
+    "value": "Valor registrado", "registered": "Pago registrado", "difference": "Diferencia registrada", "basis": "No equivale al calendario",
+    "paid": "Pagado según el calendario", "mismatch": "Diferencia entre el acumulado registrado y la suma de cuotas pagadas:",
+    "search": "Buscar en Consorcios", "name": "Consorcio", "next": "Próxima cuota", "status": "Estado", "assembly": "Asamblea", "action": "Acción",
+    "notSet": "No informada", "today": "Hoy", "view": "Abrir consorcio", "agenda": "Calendario completo", "more": "Más acciones de {description}",
+    "progress": "Pago registrado sobre el valor registrado de {description}", "notFound": "Consorcio no encontrado.",
+    "editHint": "Los cambios de datos y asamblea no alteran los pagos ni el calendario.", "invalidCount": "Indica un entero de cero a 2.147.483.647.",
+    "estimatedRange": "Primer vencimiento y último estimado",
+    "schedule": "La estimación usa la zona horaria local y puede diferir del cálculo del servidor. Comprueba los vencimientos en el calendario generado tras el registro. La cuenta es solo una referencia.",
+    "effect": "Se sumará el importe al pago registrado y se actualizará el recuento, sin debitar la cuenta ni efectuar un pago bancario.",
+    "remove": "Se eliminarán el calendario y los datos de asamblea. Los saldos no cambian."
+  },
   "title": "Consorcios",
   "subtitle": "Sigue cuotas, pagos y asambleas.",
   "loading": "Cargando consorcios…",

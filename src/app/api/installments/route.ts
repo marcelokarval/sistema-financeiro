@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { addMonths } from "date-fns";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { automaticMonthlyValue } from "@/lib/installment-amount";
+import { activePlan, dueDay, hasActiveSchedule, localDay, nextCandidates, nextInstallment, openStatuses } from "@/lib/quiet-due";
 import {
   mapPrismaErrorLocalized,
   parseCivilDateStart,
@@ -96,7 +98,6 @@ async function validateInstallmentRelations(
   return null;
 }
 
-const openStatuses = ["PENDING", "OVERDUE"];
 const emptyMetrics = { paidAmount: 0, remainingAmount: 0, overdueCount: 0 };
 
 function overdueCutoff(now: Date) {
@@ -118,7 +119,8 @@ export async function GET(request: NextRequest) {
   const locale = resolveRequestLocale(request);
   const explicitLocale = hasExplicitLocaleSignal(request);
 
-  const { localStart, utcCivilToday } = overdueCutoff(new Date());
+  const now = new Date();
+  const { localStart, utcCivilToday } = overdueCutoff(now);
   const overdueWhere = { status: { in: openStatuses }, dueDate: { lt: localStart, not: utcCivilToday } };
 
   try {
@@ -143,10 +145,11 @@ export async function GET(request: NextRequest) {
       }
 
       const metrics = { ...emptyMetrics };
+      const active = hasActiveSchedule(plan, activePlan);
+      const today = localDay(now);
       const installments = plan.installments.map((row) => {
         const open = openStatuses.includes(row.status);
-        // Existing date-only inputs are stored as midnight UTC; preserve their civil day.
-        const isOverdue = open && row.dueDate < localStart && row.dueDate.getTime() !== utcCivilToday.getTime();
+        const isOverdue = active && open && dueDay(row.dueDate) < today;
         if (row.status === "PAID") metrics.paidAmount += row.amount;
         if (open) metrics.remainingAmount += row.amount;
         if (isOverdue) metrics.overdueCount++;
@@ -158,7 +161,7 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get("status");
 
     const where: Prisma.InstallmentPlanWhereInput = status === "OVERDUE"
-      ? { installments: { some: overdueWhere } }
+      ? { ...activePlan, installments: { some: overdueWhere } }
       : status ? { status } : {};
 
     const [plans, amounts, overdue] = await db.$transaction(async (tx) => {
@@ -167,6 +170,7 @@ export async function GET(request: NextRequest) {
         orderBy: { createdAt: "desc" },
         include: {
           _count: { select: { installments: true } },
+          installments: nextCandidates,
           card: { select: { id: true, name: true, lastFourDigits: true } },
           category: { select: { id: true, name: true, color: true } },
         },
@@ -180,7 +184,7 @@ export async function GET(request: NextRequest) {
       const overdue = await tx.installment.groupBy({
         by: ["installmentPlanId"],
         orderBy: { installmentPlanId: "asc" },
-        where: { ...overdueWhere, installmentPlan: where },
+        where: { ...overdueWhere, installmentPlan: { AND: [activePlan, where] } },
         _count: { _all: true },
       });
       return [plans, amounts, overdue] as const;
@@ -196,7 +200,11 @@ export async function GET(request: NextRequest) {
       const metric = metrics.get(row.installmentPlanId);
       if (metric) metric.overdueCount = row._count._all;
     }
-    return NextResponse.json(plans.map((plan) => ({ ...plan, metrics: metrics.get(plan.id) })));
+    return NextResponse.json(plans.map(({ installments, ...plan }) => ({
+      ...plan,
+      metrics: metrics.get(plan.id),
+      nextInstallment: hasActiveSchedule(plan, activePlan) ? nextInstallment(installments) : null,
+    })));
   } catch (error) {
     console.error("Erro ao buscar planos de parcelamento:", error);
     return apiErrorResponse(
@@ -268,8 +276,7 @@ export async function POST(request: NextRequest) {
       }
       calculatedMonthlyValue = parsedMonthly;
     } else {
-      calculatedMonthlyValue =
-        Math.ceil((parsedTotalAmount / parsedInstallmentCount) * 100) / 100;
+      calculatedMonthlyValue = automaticMonthlyValue(parsedTotalAmount, parsedInstallmentCount);
     }
 
     const parsedInterestRate =

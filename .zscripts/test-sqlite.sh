@@ -133,7 +133,17 @@ run_in_sandbox \
   "UTC" \
   'DATABASE_URL="file:/scratch/consortium-assembly.sqlite" bun --no-env-file ./node_modules/.bin/prisma db push --force-reset --skip-generate --schema=prisma/schema.prisma >/dev/null && DATABASE_URL="file:/scratch/consortium-assembly.sqlite" bun --no-env-file test ./src/app/api/consortiums/assembly.test.ts'
 
+require_cmd sqlite3
+require_cmd python3
+require_cmd strace
+BWRAP_ARGS+=(
+  --ro-bind "$REPO_ROOT/prisma/upgrade-savings-achievement.sql" "$PROJECT_DIR/prisma/upgrade-savings-achievement.sql"
+  --size 67108864 --tmpfs "$PROJECT_DIR/node_modules/.prisma/client"
+)
 run_in_sandbox \
   "savings/route" \
   "UTC" \
-  'DATABASE_URL="file:/scratch/savings-route.sqlite" bun --no-env-file ./node_modules/.bin/prisma db push --force-reset --skip-generate --schema=prisma/schema.prisma >/dev/null && DATABASE_URL="file:/scratch/savings-route.sqlite" bun --no-env-file test ./src/app/api/savings/route.test.ts'
+  'export DATABASE_URL="file:/scratch/savings-route.sqlite" PRISMA_GENERATE_SKIP_AUTOINSTALL=1
+   bun --no-env-file run db:generate
+   bun --no-env-file ./node_modules/.bin/prisma db push --force-reset --skip-generate --schema=prisma/schema.prisma >/dev/null
+   bun --no-env-file test ./src/app/api/savings/route.test.ts'

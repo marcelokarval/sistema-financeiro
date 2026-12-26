@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { toLocalCivilDateKey } from '@/lib/api-validation';
+import { bahiaToday } from '@/lib/recurring-calendar';
+import { assertValidRecurringDays, offsetCivilDay, transactionDayWhere, transactionOrigin, unionPeriodKeys, withTransactionDay } from '@/lib/transaction-day';
 import {
   apiErrorResponse,
   resolveRequestLocale,
@@ -8,6 +10,7 @@ import {
 } from '@/lib/server-i18n';
 
 interface TimelineItem {
+  id: string;
   type: 'transaction' | 'purchase';
   description: string;
   amount: number;
@@ -43,34 +46,33 @@ export async function GET(request?: NextRequest) {
 
     const endDate = new Date(now);
     endDate.setHours(23, 59, 59, 999);
+    const lastDay = bahiaToday(now);
+    const firstDay = offsetCivilDay(lastDay, 1 - days);
+    const scope = { type: { in: ['INCOME', 'EXPENSE'] } };
+    const legacy = { gte: startDate, lte: endDate };
+    const range = transactionDayWhere({ civil: { gte: firstDay, lte: lastDay }, legacy });
 
-    // Fetch all transactions and purchases in parallel
-    const [transactions, purchases] = await Promise.all([
-      db.transaction.findMany({
-        where: {
-          type: { in: ['INCOME', 'EXPENSE'] },
-          date: { gte: startDate, lte: endDate },
-        },
-        include: { category: true },
-        orderBy: { date: 'desc' },
-      }),
-      db.purchase.findMany({
-        where: {
-          date: { gte: startDate, lte: endDate },
-        },
-        include: { category: true },
-        orderBy: { date: 'desc' },
-      }),
-    ]);
+    const [transactions, purchases] = await db.$transaction(async tx => {
+      await assertValidRecurringDays(tx, scope);
+      return Promise.all([
+        tx.transaction.findMany({
+          where: { AND: [scope, range] },
+          include: { category: true, recurringOrigin: transactionOrigin },
+          orderBy: { date: 'desc' },
+        }),
+        tx.purchase.findMany({ where: { date: legacy }, include: { category: true }, orderBy: { date: 'desc' } }),
+      ]);
+    });
 
     // Build a map of date -> items
     const dateMap = new Map<string, TimelineItem[]>();
 
     for (const tx of transactions) {
-      const dateKey = toLocalCivilDateKey(tx.date);
+      const dateKey = withTransactionDay(tx).civilDay;
       const items = dateMap.get(dateKey) || [];
       const isIncome = tx.type === 'INCOME';
       items.push({
+        id: tx.id,
         type: 'transaction',
         description: tx.description,
         amount: isIncome ? tx.amount : -tx.amount,
@@ -83,6 +85,7 @@ export async function GET(request?: NextRequest) {
       const dateKey = toLocalCivilDateKey(p.date);
       const items = dateMap.get(dateKey) || [];
       items.push({
+        id: p.id,
         type: 'purchase',
         description: p.merchant,
         amount: -p.totalAmount,
@@ -96,10 +99,14 @@ export async function GET(request?: NextRequest) {
     let runningBalance = 0;
 
     // We need to go from oldest to newest for running balance, then reverse for desc output
-    const currentDate = new Date(startDate);
-
-    while (currentDate <= endDate) {
-      const dateKey = toLocalCivilDateKey(currentDate);
+    const localKeys: string[] = [];
+    const cursor = new Date(startDate);
+    while (cursor <= endDate) {
+      localKeys.push(toLocalCivilDateKey(cursor));
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    const recurringKeys = Array.from({ length: days }, (_, index) => offsetCivilDay(firstDay, index));
+    for (const dateKey of unionPeriodKeys(localKeys, recurringKeys)) {
       const items = dateMap.get(dateKey) || [];
 
       let income = 0;
@@ -127,23 +134,9 @@ export async function GET(request?: NextRequest) {
         items,
       });
 
-      currentDate.setDate(currentDate.getDate() + 1);
     }
 
-    // Sort desc by date
-    result.sort((a, b) => b.date.localeCompare(a.date));
-
-    // Recompute running balance in desc order (cumulative from end backwards)
-    // Actually, runningBalance should represent cumulative net from oldest day to that day
-    // Since we computed it chronologically, we just need to reverse the running balance display
-    // The running balance for each day should be the cumulative net from start up to that day
-    // When sorted desc, the "latest" day has the most recent running balance
-    // Let's recompute properly: running balance = sum of net from oldest to this day
-    // We already have that correct in chronological order. But since we sort desc, we need to remap.
-    // Actually the running balance stored is correct for each day regardless of sort order.
-    // The runningBalance for a given date represents the cumulative net from startDate to that date.
-
-    return NextResponse.json(result);
+    return NextResponse.json(result.reverse());
   } catch (error) {
     console.error('Erro ao buscar linha do tempo:', error);
     return apiErrorResponse(

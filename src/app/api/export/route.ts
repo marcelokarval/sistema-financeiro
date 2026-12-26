@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { parseCivilDateEnd, parseCivilDateStart } from "@/lib/api-validation";
+import { assertValidRecurringDays, recurringFinancialDay, transactionDayBoundary, transactionDayWhere, transactionOrigin } from "@/lib/transaction-day";
 import {
   apiErrorResponse,
   formatServerDate,
@@ -61,7 +62,13 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    if (parsedStart && parsedEnd && parsedStart > parsedEnd) {
+    const firstDay = type === "transactions" && startDate && parsedStart ? transactionDayBoundary(startDate, parsedStart) : null;
+    const lastDay = type === "transactions" && endDate && parsedEnd ? transactionDayBoundary(endDate, parsedEnd) : null;
+    if (type === "transactions" && ((startDate && !firstDay) || (endDate && !lastDay))) {
+      const key = startDate && !firstDay ? "export.invalidStartDate" : "export.invalidEndDate";
+      return apiErrorResponse("VALIDATION_ERROR", translateApiMessage(locale, key), 400);
+    }
+    if ((parsedStart && parsedEnd && parsedStart > parsedEnd) || (firstDay && lastDay && firstDay > lastDay)) {
       return apiErrorResponse(
         "VALIDATION_ERROR",
         translateApiMessage(locale, "export.invalidDateRange"),
@@ -81,18 +88,14 @@ export async function GET(request: NextRequest) {
 
     switch (type) {
       case "transactions": {
-        const where: Prisma.TransactionWhereInput = {};
         const df = buildDateFilter();
-        if (df) where.date = df;
-
-        const transactions = await db.transaction.findMany({
-          where,
-          orderBy: { date: "desc" },
-          include: {
-            category: true,
-            account: true,
-            card: true,
-          },
+        const transactions = await db.$transaction(async tx => {
+          await assertValidRecurringDays(tx, {});
+          return tx.transaction.findMany({
+            where: df ? transactionDayWhere({ civil: { gte: firstDay ?? undefined, lte: lastDay ?? undefined }, legacy: df }) : undefined,
+            orderBy: { date: "desc" },
+            include: { category: true, account: true, card: true, recurringOrigin: transactionOrigin },
+          });
         });
 
         const headers = [
@@ -106,16 +109,19 @@ export async function GET(request: NextRequest) {
           translateApiMessage(locale, "export.headers.transactions.card"),
         ];
 
-        const rows = transactions.map((t) => [
-          t.id,
-          translateTransactionType(t.type, locale),
-          formatCurrency(t.amount, locale),
-          t.description,
-          formatServerDate(t.date, locale, "date"),
-          t.category?.name ?? "",
-          t.account?.name ?? "",
-          t.card ? `${t.card.name} (****${t.card.lastFourDigits})` : "",
-        ]);
+        const rows = transactions.map((t) => {
+          const day = recurringFinancialDay(t.recurringOrigin);
+          return [
+            t.id,
+            translateTransactionType(t.type, locale),
+            formatCurrency(t.amount, locale),
+            t.description,
+            day ? formatServerDate(day, locale, "date", "UTC") : formatServerDate(t.date, locale, "date"),
+            t.category?.name ?? "",
+            t.account?.name ?? "",
+            t.card ? `${t.card.name} (****${t.card.lastFourDigits})` : "",
+          ];
+        });
 
         csvContent = buildCsv(headers, rows);
         filename = translateApiMessage(locale, "export.filenames.transactions");

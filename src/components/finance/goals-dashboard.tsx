@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState } from 'react';
+import { useQuietRefresh } from '@/hooks/use-quiet-refresh';
 import { ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -8,6 +9,7 @@ import { FinanceMetric } from '@/components/shared/finance-metric';
 import { FinanceProgress } from '@/components/shared/finance-progress';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt, dateFmt, percentFmt } from '@/lib/helpers';
+import { savingsGoalDisplayPercent, savingsGoalProgress, savingsGoalRemaining } from '@/lib/savings-goal-state';
 import { cn } from '@/lib/utils';
 import { INVESTMENT_TYPE_KEYS, SAVINGS_TYPE_KEYS } from './analytics-i18n';
 
@@ -95,6 +97,13 @@ interface CombinedGoal {
 
 const panel = 'min-w-0 space-y-4 rounded-lg border border-border bg-card p-4 sm:p-5';
 const amount = 'break-words font-mono text-sm font-semibold tabular-nums';
+const goalKey = (goal: Pick<CombinedGoal, 'source' | 'id'>) => `${goal.source}:${goal.id}`;
+
+function goalPercent(goal: Pick<CombinedGoal, 'source' | 'currentAmount' | 'targetAmount' | 'isCompleted' | 'progress'>, locale: string) {
+  if (goal.source === 'budget') return `${Math.round(goal.progress)}%`;
+  const percent = savingsGoalDisplayPercent(goal);
+  return percentFmt(percent, locale, { signed: false, precision: Number.isInteger(percent) ? 0 : 1 });
+}
 
 export function GoalCategoryLabel({ color, label }: { color: string | null; label: string }) {
   return (
@@ -158,13 +167,16 @@ function CombinedGoalRow({ goal, isExpanded, onToggleExpand, showValues = true }
   const locale = useSafeLocale();
   const maskedValue = t('maskedValue');
   const money = (v: number) => (showValues ? currencyFmt(v, locale) : maskedValue);
-  const width = Math.min(100, Math.max(0, goal.progress));
-  const remaining = Math.max(goal.targetAmount - goal.currentAmount, 0);
+  const width = Math.min(goal.source === 'savings' && !goal.isCompleted ? 99.9 : 100, Math.max(0, goal.progress));
+  const progressText = showValues ? goalPercent(goal, locale) : '•••';
+  const { amount: remaining, subcent } = goal.source === 'savings'
+    ? savingsGoalRemaining(goal.currentAmount, goal.targetAmount)
+    : { amount: Math.max(goal.targetAmount - goal.currentAmount, 0), subcent: false };
   const deadline = goal.endDate || goal.targetDate;
 
   return (
     <li className="min-w-0 space-y-2 py-3">
-      <Button variant="ghost" type="button" aria-expanded={isExpanded} onClick={() => onToggleExpand(goal.id)} className="h-auto min-h-9 w-full justify-between whitespace-normal px-2 py-1.5 text-left">
+      <Button variant="ghost" type="button" aria-expanded={isExpanded} onClick={() => onToggleExpand(goalKey(goal))} className="h-auto min-h-9 w-full justify-between whitespace-normal px-2 py-1.5 text-left">
         <span className="min-w-0 break-words">{goal.name}</span><ChevronDown aria-hidden="true" className={cn(isExpanded && 'rotate-180')} />
       </Button>
       <div className="space-y-1.5 px-2 text-xs">
@@ -174,7 +186,7 @@ function CombinedGoalRow({ goal, isExpanded, onToggleExpand, showValues = true }
             {goal.source === 'budget' && <span className="text-muted-foreground">{t('dashboard.budgetTag')}</span>}
             {goal.categoryName && <GoalCategoryLabel color={goal.categoryColor} label={goal.categoryName} />}
           </p>
-          <span className="font-mono tabular-nums">{showValues ? `${Math.round(goal.progress)}%` : '•••'}</span>
+          <span className="font-mono tabular-nums">{progressText}</span>
         </div>
         <FinanceProgress
           label={t('dashboard.combined.progressAria', { name: goal.name })}
@@ -182,7 +194,8 @@ function CombinedGoalRow({ goal, isExpanded, onToggleExpand, showValues = true }
           min={0}
           max={100}
           unit="%"
-          valueText={showValues ? `${Math.round(goal.progress)}%` : '•••'}
+          valueText={progressText}
+          showValues={showValues}
           showHeader={false}
         />
         <p className="break-words text-muted-foreground">
@@ -194,7 +207,9 @@ function CombinedGoalRow({ goal, isExpanded, onToggleExpand, showValues = true }
       </div>
       {isExpanded && (
         <dl className="grid grid-cols-2 gap-2 border-t border-border px-2 pt-2 text-xs sm:grid-cols-4">
-          <FinanceMetric variant="compact" label={t('dashboard.combined.remaining')} value={currencyFmt(remaining, locale)} showValues={showValues} maskedValue={maskedValue} valueClassName="text-sm" />
+          <FinanceMetric variant="compact" label={t('dashboard.combined.remaining')}
+            value={subcent ? t('dashboard.combined.subcentRemaining', { amount: currencyFmt(0.01, locale) }) : currencyFmt(remaining, locale)}
+            showValues={showValues} maskedValue={maskedValue} valueClassName="text-sm" />
           {goal.monthlyContribution > 0 && (
             <FinanceMetric
               variant="compact"
@@ -238,49 +253,37 @@ function GoalInvestmentRow({ inv, showValues = true }: { inv: InvestmentItem; sh
   );
 }
 
-export function GoalsDashboard({ showValues = true }: { showValues?: boolean } = {}) {
+export function GoalsDashboard({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
   const locale = useSafeLocale();
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [previous, setPrevious] = useState({ locale, refreshCounter, revision: 0 });
+  // Uma troca de volta ao idioma anterior também exige nova consulta.
+  const changed = previous.locale !== locale || previous.refreshCounter !== refreshCounter;
+  const revision = previous.revision + Number(changed);
+  if (changed) setPrevious({ locale, refreshCounter, revision });
+  const { data, loading, error, retry } = useQuietRefresh<DashboardData>('/api/goals-dashboard', revision);
   const [expandedGoal, setExpandedGoal] = useState<string | null>(null);
-
-  const fetchData = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await fetch('/api/goals-dashboard');
-      if (res.ok) {
-        setData(await res.json());
-      } else {
-        setData(null);
-      }
-    } catch (e) {
-      console.error('Erro ao carregar central de metas', e);
-      setData(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void locale;
-    fetchData();
-  }, [fetchData, locale]);
+  if (expandedGoal && data && !data.budgetGoals.some(g => goalKey({ source: 'budget', id: g.id }) === expandedGoal)
+    && !data.savingsGoals.some(g => goalKey({ source: 'savings', id: g.id }) === expandedGoal)) {
+    setExpandedGoal(null);
+  }
 
   return (
     <GoalsDashboardContent
       data={data}
       loading={loading}
+      error={error}
       expandedGoal={expandedGoal}
       onToggleExpand={(id) => setExpandedGoal((prev) => (prev === id ? null : id))}
-      onRetry={fetchData}
+      onRetry={retry}
       showValues={showValues}
     />
   );
 }
 
 export function GoalsDashboardContent({
-  data,
+  data: current,
   loading,
+  error = false,
   expandedGoal,
   onToggleExpand,
   onRetry,
@@ -288,6 +291,7 @@ export function GoalsDashboardContent({
 }: {
   data: DashboardData | null;
   loading: boolean;
+  error?: boolean;
   expandedGoal: string | null;
   onToggleExpand: (id: string) => void;
   onRetry: () => void;
@@ -295,10 +299,21 @@ export function GoalsDashboardContent({
 }) {
   const t = useSafeTranslations('goals');
   const locale = useSafeLocale();
+  const shared = useSafeTranslations('shared');
+  const [tab, setTab] = useState('overview');
+  // A última leitura permanece identificada durante a recarga e a recuperação
+  // do mesmo recurso/idioma. Um erro nunca vira uma leitura vazia.
+  const [last, setLast] = useState({ data: current, locale });
+  if (locale !== last.locale || (current && current !== last.data)) setLast({ data: current, locale });
+  const data = current ?? (locale === last.locale ? last.data : null);
   const maskedValue = t('maskedValue');
   const money = (v: number) => (showValues ? currencyFmt(v, locale) : maskedValue);
+  const recover = (stale: boolean) => <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
+    <p role="alert" className="text-sm text-muted-foreground">{t('dashboard.error')} {stale && shared('feedback.lastReading')}</p>
+    <Button type="button" variant="outline" size="sm" className="min-h-9" onClick={onRetry}>{t('common.retry')}</Button>
+  </div>;
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <section data-qa="quiet-goals-dashboard" aria-label={t('dashboard.title')} aria-busy="true" className={panel}>
         <h2 className="font-semibold">{t('dashboard.title')}</h2>
@@ -310,10 +325,7 @@ export function GoalsDashboardContent({
     return (
       <section data-qa="quiet-goals-dashboard" aria-label={t('dashboard.title')} className={panel}>
         <h2 className="font-semibold">{t('dashboard.title')}</h2>
-        <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
-          <p role="alert" className="text-sm text-muted-foreground">{t('dashboard.error')}</p>
-          <Button type="button" variant="outline" size="sm" className="min-h-9" onClick={onRetry}>{t('common.retry')}</Button>
-        </div>
+        {recover(false)}
       </section>
     );
   }
@@ -357,7 +369,10 @@ export function GoalsDashboardContent({
       targetDate: g.targetDate,
       type: g.type,
     })),
-  ].sort((a, b) => a.progress - b.progress);
+  ].sort((a, b) => {
+    const raw = (goal: CombinedGoal) => savingsGoalProgress(goal.currentAmount, goal.targetAmount);
+    return raw(a) - raw(b);
+  });
 
   const recentGoals = [
     ...budgetGoals.map((g) => ({ ...g, source: 'budget' as const })),
@@ -373,14 +388,19 @@ export function GoalsDashboardContent({
   ] as const;
 
   return (
-    <section data-qa="quiet-goals-dashboard" aria-label={t('dashboard.title')} className={panel}>
-      <header><h2 className="font-semibold">{t('dashboard.title')}</h2><p className="text-xs text-muted-foreground">{t('dashboard.subtitle')}</p></header>
+    <section data-qa="quiet-goals-dashboard" aria-label={t('dashboard.title')} aria-busy={loading || undefined} className={panel}>
+      <header>
+        <h2 className="font-semibold">{t('dashboard.title')}</h2>
+        <p className="text-xs text-muted-foreground">{t('dashboard.subtitle')}</p>
+        {loading && <p role="status" className="text-sm text-muted-foreground">{t('dashboard.loading')} {shared('feedback.lastReading')}</p>}
+        {error && recover(true)}
+      </header>
       <dl className="grid grid-cols-2 gap-3 border-y border-border py-3 text-xs sm:grid-cols-4">
         {topMetrics.map(([label, value, visible]) => (
           <FinanceMetric key={label} variant="compact" label={label} value={value} showValues={visible} maskedValue={maskedValue} valueClassName="text-sm" />
         ))}
       </dl>
-      <Tabs defaultValue="overview" className="min-w-0">
+      <Tabs value={tab} onValueChange={setTab} className="min-w-0">
         <TabsList aria-label={t('dashboard.tabsAria')} className="grid h-auto w-full grid-cols-3">
           <TabsTrigger value="overview" className="min-h-9 whitespace-normal text-center text-xs">{t('dashboard.tabs.overview')}</TabsTrigger>
           <TabsTrigger value="goals" className="min-h-9 whitespace-normal text-center text-xs">{t('dashboard.tabs.goals')}</TabsTrigger>
@@ -399,7 +419,7 @@ export function GoalsDashboardContent({
             {recentGoals.length === 0 ? <p className="text-sm text-muted-foreground">{t('dashboard.recentEmpty')}</p> : (
               <ul className="divide-y divide-border">
                 {recentGoals.map((goal) => (
-                  <li key={goal.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] gap-3 py-2 text-sm">
+                  <li key={goalKey(goal)} className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] gap-3 py-2 text-sm">
                     <div className="min-w-0">
                       <p className="break-words font-medium">{goal.name}</p>
                       <p className="text-xs text-muted-foreground">
@@ -409,7 +429,7 @@ export function GoalsDashboardContent({
                         />
                       </p>
                     </div>
-                    <div className="min-w-0 text-right"><p className={amount}>{money(goal.currentAmount)}</p><p className="font-mono text-xs tabular-nums">{showValues ? `${Math.round(goal.progress)}%` : '•••'}</p></div>
+                    <div className="min-w-0 text-right"><p className={amount}>{money(goal.currentAmount)}</p><p className="font-mono text-xs tabular-nums">{showValues ? goalPercent(goal, locale) : '•••'}</p></div>
                   </li>
                 ))}
               </ul>
@@ -421,9 +441,9 @@ export function GoalsDashboardContent({
             <ul className="divide-y divide-border">
               {combinedGoals.map((goal) => (
                 <CombinedGoalRow
-                  key={goal.id}
+                  key={goalKey(goal)}
                   goal={goal}
-                  isExpanded={expandedGoal === goal.id}
+                  isExpanded={expandedGoal === goalKey(goal)}
                   onToggleExpand={onToggleExpand}
                   showValues={showValues}
                 />

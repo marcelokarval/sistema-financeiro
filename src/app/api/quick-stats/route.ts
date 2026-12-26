@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { bahiaToday } from "@/lib/recurring-calendar";
+import { monthKeysBetween, readTransactionSnapshot, recurringMonthRange, transactionDayWhere, transactionMonthKey, transactionOrigin, unionPeriodKeys } from "@/lib/transaction-day";
 import {
   apiErrorResponse,
-  formatServerMonthLabel,
   resolveRequestLocale,
   toMonthKey,
   translateApiMessage,
@@ -19,6 +20,11 @@ export async function GET(request?: NextRequest) {
     // Date range: last 6 months (including current)
     const rangeStart = new Date(currentYear, currentMonth - 5, 1);
     const rangeEnd = new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999);
+    const localMonth = toMonthKey(now);
+    const recurringMonth = bahiaToday(now).slice(0, 7);
+    const civil = recurringMonthRange(recurringMonth, -5);
+    const range = transactionDayWhere({ civil, legacy: { gte: rangeStart, lte: rangeEnd } });
+    const scope = { type: { in: ["INCOME", "EXPENSE"] } };
 
     // Run all queries in parallel
     const [
@@ -29,41 +35,38 @@ export async function GET(request?: NextRequest) {
       allTransactions,
       allPurchases,
       investmentTransactions,
-    ] = await Promise.all([
+    ] = await readTransactionSnapshot(db, scope, tx => Promise.all([
       // Active accounts
-      db.account.findMany({
+      tx.account.findMany({
         where: { isActive: true },
         select: { balance: true },
       }),
 
-      // Active cards
-      db.card.findMany({
-        where: { isActive: true },
-        select: { currentBalance: true, creditLimit: true },
+      // Active credit cards
+      tx.card.findMany({
+        where: { isActive: true, type: "CREDIT" },
+        select: { id: true, currentBalance: true, creditLimit: true },
       }),
 
       // Active investments
-      db.investment.findMany({
+      tx.investment.findMany({
         where: { isActive: true },
         select: { currentBalance: true },
       }),
 
       // Savings goals
-      db.savingsGoal.findMany({
+      tx.savingsGoal.findMany({
         select: { currentAmount: true },
       }),
 
       // Transactions in last 6 months
-      db.transaction.findMany({
-        where: {
-          type: { in: ["INCOME", "EXPENSE"] },
-          date: { gte: rangeStart, lte: rangeEnd },
-        },
-        select: { type: true, amount: true, date: true, cardId: true },
+      tx.transaction.findMany({
+        where: { AND: [scope, range] },
+        select: { type: true, amount: true, date: true, cardId: true, recurringOrigin: transactionOrigin },
       }),
 
       // Purchases in last 6 months
-      db.purchase.findMany({
+      tx.purchase.findMany({
         where: {
           date: { gte: rangeStart, lte: rangeEnd },
         },
@@ -71,77 +74,47 @@ export async function GET(request?: NextRequest) {
       }),
 
       // Investment transactions in last 6 months (for historical balance reconstruction)
-      db.investmentTransaction.findMany({
+      tx.investmentTransaction.findMany({
         where: {
           investment: { isActive: true },
           date: { gte: rangeStart, lte: rangeEnd },
         },
         select: { type: true, amount: true, date: true },
       }),
-    ]);
+    ]));
 
     // --- Current totals ---
     const totalBalance = accounts.reduce((sum, a) => sum + a.balance, 0);
     const cardDebt = cards.reduce((sum, c) => sum + c.currentBalance, 0);
-    const totalCardLimit = cards.reduce((sum, c) => sum + c.creditLimit, 0);
     const totalInvestments = investments.reduce((sum, i) => sum + i.currentBalance, 0);
     const totalSavingsGoals = savingsGoals.reduce((sum, s) => sum + s.currentAmount, 0);
     const netWorth = totalBalance + totalInvestments + totalSavingsGoals - cardDebt;
 
-    // --- Per-month computation (6 months) ---
-    const monthlyData: {
-      month: string;
-      monthKey: string;
-      year: number;
-      monthIndex: number;
-      income: number;
-      expense: number;
-    }[] = [];
-
-    for (let i = 0; i < 6; i++) {
-      const mStart = new Date(currentYear, currentMonth - 5 + i, 1);
-      const mEnd = new Date(currentYear, currentMonth - 5 + i + 1, 0, 23, 59, 59, 999);
-
-      const txnsInMonth = allTransactions.filter(
-        (t) => t.date >= mStart && t.date <= mEnd
-      );
-      const purchasesInMonth = allPurchases.filter(
-        (p) => p.date >= mStart && p.date <= mEnd
-      );
-
-      const income = txnsInMonth
-        .filter((t) => t.type === "INCOME")
-        .reduce((s, t) => s + t.amount, 0);
-
-      const txnExpense = txnsInMonth
-        .filter((t) => t.type === "EXPENSE")
-        .reduce((s, t) => s + t.amount, 0);
-
-      const purchaseExpense = purchasesInMonth.reduce(
-        (s, p) => s + p.totalAmount,
-        0
-      );
-
-      monthlyData.push({
-        month: formatServerMonthLabel(mStart, locale, { month: "short" }),
-        monthKey: toMonthKey(mStart),
-        year: mStart.getFullYear(),
-        monthIndex: i,
-        income,
-        expense: txnExpense + purchaseExpense,
-      });
-    }
-
-    // Current month = last entry
-    const currentMonthData = monthlyData[5];
-    const lastMonthData = monthlyData[4];
+    const localTransactions = allTransactions.filter(t => t.recurringOrigin === null);
+    const localBuckets = Map.groupBy(localTransactions, transactionMonthKey);
+    const recurringBuckets = Map.groupBy(allTransactions.filter(t => t.recurringOrigin !== null), transactionMonthKey);
+    const purchases = Map.groupBy(allPurchases, p => toMonthKey(p.date));
+    const localKeys = monthKeysBetween(toMonthKey(rangeStart), localMonth);
+    const recurringKeys = monthKeysBetween(civil.gte.slice(0, 7), recurringMonth);
+    const monthKeys = unionPeriodKeys(localKeys, recurringKeys);
+    const flow = (localKey: string, recurringKey: string) => {
+      const rows = [...(localBuckets.get(localKey) ?? []), ...(recurringBuckets.get(recurringKey) ?? [])];
+      return {
+        income: rows.filter(row => row.type === "INCOME").reduce((sum, row) => sum + row.amount, 0),
+        expense: rows.filter(row => row.type === "EXPENSE").reduce((sum, row) => sum + row.amount, 0)
+          + (purchases.get(localKey) ?? []).reduce((sum, row) => sum + row.totalAmount, 0),
+      };
+    };
+    const monthlyData = monthKeys.map(key => flow(key, key));
+    const currentMonthData = flow(localMonth, recurringMonth);
+    const lastMonthData = flow(localKeys[localKeys.length - 2], recurringKeys[recurringKeys.length - 2]);
     const monthlyIncome = currentMonthData.income;
     const monthlyExpense = currentMonthData.expense;
     const monthlySavings = monthlyIncome - monthlyExpense;
     const savingsRate = monthlyIncome > 0 ? (monthlySavings / monthlyIncome) * 100 : 0;
 
     // --- Sparklines ---
-    // Balance: reconstruct backwards from current netWorth so balanceSparkline[5] === netWorth
+    // Reconstruct backwards; the final point is today's net worth regardless of the union length.
     const balanceSparkline = new Array<number>(monthlyData.length);
     let runningBalance = netWorth;
     for (let i = monthlyData.length - 1; i >= 0; i--) {
@@ -163,7 +136,7 @@ export async function GET(request?: NextRequest) {
     const investmentDelta = (type: string, amount: number) =>
       type === "VENDA" || type === "TAXA" ? -amount : amount;
 
-    const investmentsHistory = monthlyData.map((_, i) => {
+    const investmentsHistory = localKeys.map((_, i) => {
       if (i === 5) return Math.round(totalInvestments * 100) / 100;
       const mEnd = new Date(currentYear, currentMonth - 5 + i + 1, 0, 23, 59, 59, 999);
       const afterDelta = investmentTransactions
@@ -172,14 +145,15 @@ export async function GET(request?: NextRequest) {
       return Math.round(Math.max(0, totalInvestments - afterDelta) * 100) / 100;
     });
 
-    const cardDebtHistory = monthlyData.map((_, i) => {
+    const creditIds = new Set(cards.map(card => card.id));
+    const cardDebtHistory = localKeys.map((_, i) => {
       if (i === 5) return Math.round(cardDebt * 100) / 100;
       const mEnd = new Date(currentYear, currentMonth - 5 + i + 1, 0, 23, 59, 59, 999);
       const laterCardPurchases = allPurchases
-        .filter((p) => p.cardId !== null && p.date > mEnd)
+        .filter((p) => p.cardId !== null && creditIds.has(p.cardId) && p.date > mEnd)
         .reduce((sum, p) => sum + p.totalAmount, 0);
-      const laterCardExpenses = allTransactions
-        .filter((t) => t.cardId !== null && t.type === "EXPENSE" && t.date > mEnd)
+      const laterCardExpenses = localTransactions
+        .filter((t) => t.cardId !== null && creditIds.has(t.cardId) && t.type === "EXPENSE" && t.date > mEnd)
         .reduce((sum, t) => sum + t.amount, 0);
       return Math.round(Math.max(0, cardDebt - laterCardPurchases - laterCardExpenses) * 100) / 100;
     });
@@ -208,6 +182,7 @@ export async function GET(request?: NextRequest) {
         : 0;
 
     return NextResponse.json({
+      flowPeriod: { monthKeys, localMonth, recurringMonth },
       current: {
         totalBalance: Math.round(totalBalance * 100) / 100,
         cardDebt: Math.round(cardDebt * 100) / 100,

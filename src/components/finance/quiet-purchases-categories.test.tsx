@@ -10,6 +10,9 @@ import { toast } from 'sonner';
 import { useAppStore } from '@/lib/store';
 import { FinanceConfirmationDialogShell, FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
 import { FinanceMetric } from '@/components/shared/finance-metric';
+import { QuietHeading, QuietStrip, QuietTable } from '@/components/shared/quiet-layout';
+import { QuietFilters } from '@/components/shared/quiet-filters';
+import { QuietFeedback } from '@/components/shared/quiet-feedback';
 import { renderWithIntl } from '@/test-utils/intl';
 import { CANONICAL_LOCALES, type CanonicalLocale } from '@/i18n/config';
 import { getMessagesForLocale } from '@/i18n/messages';
@@ -31,6 +34,9 @@ function withPtIntlDispatcher<T>(fn: () => T, locale: CanonicalLocale = 'pt'): T
     useId: () => 'test-id',
     useMemo: (factory: () => unknown) => factory(),
     useCallback: (cb: unknown) => cb,
+    useRef: (current: unknown) => ({ current }),
+    useState: (initial: unknown) => [initial, () => {}],
+    useSyncExternalStore: (_: unknown, get: () => unknown) => get(),
   };
   try {
     return fn();
@@ -41,6 +47,7 @@ function withPtIntlDispatcher<T>(fn: () => T, locale: CanonicalLocale = 'pt'): T
 import { PurchasesView } from './purchases-view';
 import { PurchaseEditor } from './purchase-editor';
 import { PurchaseItemsEditor } from './purchase-items-editor';
+import { QuietPurchaseDetail } from './quiet-purchase-detail';
 import { CategoriesView } from './categories-view';
 import { CategoryEditor } from './category-editor';
 import { CategoryIconColorPicker, categoryColors, iconOptions } from './category-icon-color-picker';
@@ -71,9 +78,10 @@ function find(node: ReactNode, match: (element: Element) => boolean): Element | 
         || child.type === FinanceFormDialogShell
         || child.type === FinanceConfirmationDialogShell
         || child.type === FinanceMetric
-        || child.type.name === 'PurchaseRecordRow'
+        || child.type === QuietPurchaseDetail
         || child.type.name === 'PurchaseItemRow'
-        || child.type.name === 'CategoryRow'
+        || child.type === QuietHeading || child.type === QuietStrip || child.type === QuietTable
+        || child.type === QuietFilters || child.type === QuietFeedback
       ) {
         expanded = withPtIntlDispatcher(() => (child.type as (props: Element['props']) => ReactNode)(child.props));
       }
@@ -149,6 +157,7 @@ function createHarness<T>(mount: () => T) {
       useContext: (ctx: React.Context<unknown>) => ptUseContext(ctx),
       useId: () => 'test-id',
       useDebugValue: () => {},
+      useLayoutEffect: () => {},
       useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
       useEffect(fn: () => void, deps?: readonly unknown[]) {
         const i = e++;
@@ -231,8 +240,10 @@ async function exerciseCategories(
   const calls: Call[] = [];
   const feedback: string[] = [];
   let write = () => Promise.resolve(new Response(null, { status: 204 }));
+  const categories = qaCategories.map(row => ({ ...row, _count: { transactions: 0, purchases: 0,
+    budgetGoals: 0, recurringTransactions: 0, investments: 0, installmentPlans: 0, consortiums: 0, monthlyBudgets: 0 } }));
   let read = (url: string) => {
-    if (url === '/api/categories') return Promise.resolve(Response.json(qaCategories));
+    if (url === '/api/categories') return Promise.resolve(Response.json(categories));
     return Promise.reject(new Error(`Unexpected GET ${url}`));
   };
   const render = createHarness(() => CategoriesView());
@@ -276,13 +287,13 @@ test('Compras põe o total da coleção antes da lista, usa FinanceMetric e deix
   expect(purchasesSrc).toContain("from '@/components/shared/finance-metric'");
   expect(purchasesSrc).toContain("from '@/components/shared/finance-dialog-shell'");
   expect(purchasesSrc).toContain("from './purchase-editor'");
-  const strip = purchasesSrc.indexOf("aria-label={t('summary.ariaLabel')}");
+  const strip = purchasesSrc.indexOf("<QuietStrip label={t('summary.ariaLabel')}");
   const list = purchasesSrc.indexOf('aria-labelledby="purchase-records-heading"');
   const ranking = purchasesSrc.indexOf('id="purchase-ranking-heading"');
   expect(strip).toBeGreaterThan(-1);
   expect(list).toBeGreaterThan(strip);
   expect(ranking).toBeGreaterThan(list);
-  expect(purchasesSrc).toContain("import { currencyFmt } from '@/lib/helpers';");
+  expect(purchasesSrc).toContain('currencyFmt(total, locale)');
   expect(purchasesSrc).not.toMatch(/card-glow|bg-gradient|<motion\./);
 });
 
@@ -331,44 +342,45 @@ test('PurchaseEditor e PurchaseItemsEditor preservam casca, fieldset, legend e r
   expect(changed).toEqual([[0, 'name', 'Chá']]);
 });
 
-test('Compras renderiza expansor acessível, ações nomeadas, consome selectedPurchaseId e trata falha em opções', async () => {
+test('Compras renderiza detalhe acessível, ações nomeadas, consome selectedPurchaseId e trata falha em opções', async () => {
   await exercisePurchases(async ({ render, calls, answerRead }) => {
     const tree = render();
-    const expander = required(tree, nameIs('Itens da compra: Supermercado A'));
-    expect(expander.props['aria-expanded']).toBe(false);
-    expect(expander.props['aria-controls']).toBe('purchase-items-pur-a');
-    expect(expander.props['aria-describedby']).toBe('purchase-summary-pur-a purchase-amount-pur-a');
+    const expander = required(tree, nameIs('Detalhes da compra: Supermercado A'));
+    expect(expander.props['aria-haspopup']).toBe('dialog');
+    expect(expander.props['data-quiet-focus']).toBe('purchase-pur-a');
 
     const markup = renderToStaticMarkup(tree);
-    expect(markup).toContain('1 item');
+    expect(markup).toContain('Unidades · 2');
     expect(markup).toContain('Nubank');
     expect(markup).toContain('Mercado');
     expect(markup).toContain('R$');
 
-    expander.props.onClick();
-    expect(required(render(), nameIs('Itens da compra: Supermercado A')).props['aria-expanded']).toBe(true);
-    expect(required(tree, nameIs('Editar compra: Supermercado A'))).toBeDefined();
-    expect(required(tree, nameIs('Excluir compra: Supermercado A'))).toBeDefined();
+    expander.props.onClick({ currentTarget: null });
+    const detail = required(render(), e => e.type === FinanceFormDialogShell && e.props.open);
+    expect(renderWithIntl(detail.props.children)).toContain('Nota preservada');
+    expect(required(render(), nameIs('Editar compra: Supermercado A'))).toBeDefined();
+    expect(required(render(), nameIs('Excluir compra: Supermercado A'))).toBeDefined();
+    detail.props.onOpenChange(false);
 
     // selectedPurchaseId expande compra alvo e limpa seleção na store
     useAppStore.getState().setSelectedPurchaseId('pur-a');
     render();
     await settle();
+    render();
     expect(useAppStore.getState().selectedPurchaseId).toBeNull();
+    expect(required(render(), e => e.type === QuietPurchaseDetail).props.purchase.id).toBe('pur-a');
 
     // Falha ao recarregar opções mostra alerta e permite retry
     answerRead(async (url) => {
       if (url === '/api/purchases') return Response.json(qaPurchases);
       return new Response(null, { status: 503 });
     });
-    const optionsRes = await fetch('/api/cards');
-    expect(optionsRes.status).toBe(503);
-    const purchasesSrc = readFileSync(new URL('./purchases-view.tsx', import.meta.url), 'utf8');
-    const editorSrc = readFileSync(new URL('./purchase-editor.tsx', import.meta.url), 'utf8');
-    expect(editorSrc).toContain("t('editor.noCard')");
-    expect(editorSrc).toContain("t('editor.noCategory')");
-    expect(purchasesSrc).toContain("t('errors.options')");
-    expect(calls.length).toBeGreaterThan(0);
+    useAppStore.getState().refresh(); render(); await settle();
+    expect(renderToStaticMarkup(render())).toContain('Não foi possível carregar cartões ou categorias.');
+    answerRead(async url => Response.json(url === '/api/cards' ? qaCards : qaCategories));
+    await required(render(), buttonNamed('Tentar novamente')).props.onClick();
+    expect(renderToStaticMarkup(render())).not.toContain('Não foi possível carregar cartões ou categorias.');
+    expect(calls.filter(call => call.url === '/api/cards')).toHaveLength(3);
   });
 });
 
@@ -421,9 +433,12 @@ test('Categorias usa FinanceMetric, filtro acessível sem hover e preserva açõ
     const tree = render();
     expect(required(tree, (node) => node.type === 'dl' && node.props['aria-label'] === 'Totais de categorias')).toBeDefined();
     expect(required(tree, (node) => node.type === 'section' && node.props['aria-labelledby'] === 'category-records-heading')).toBeDefined();
-    expect(required(tree, nameIs('Editar categoria: Mercado'))).toBeDefined();
-    expect(required(tree, nameIs('Excluir categoria: Mercado'))).toBeDefined();
-    const incomeFilter = required(tree, (node) => node.type === 'button' && node.props['aria-pressed'] === false && React.Children.toArray(node.props.children).includes('Receitas'));
+    const links = required(tree, nameIs('Vínculos: Mercado'));
+    links.props.onClick({ currentTarget: { isConnected: true, focus() {} } });
+    expect(required(render(), nameIs('Editar categoria: Mercado'))).toBeDefined();
+    expect(required(render(), nameIs('Excluir categoria: Mercado'))).toBeDefined();
+    required(render(), dialogTitleIs('Vínculos')).props.onOpenChange(false);
+    const incomeFilter = required(render(), (node) => node.props['aria-pressed'] === false && React.Children.toArray(node.props.children).includes('Receitas'));
     incomeFilter.props.onClick();
     const updatedTree = render();
     const listSection = required(updatedTree, (node) => node.type === 'section' && node.props['aria-labelledby'] === 'category-records-heading');
@@ -456,17 +471,18 @@ for (const [label, file] of [['Compras', './purchases-view.tsx'], ['Categorias',
 }
 
 for (const method of ['POST', 'PUT', 'DELETE'] as const) {
-  test(`Compras ${method}: falha HTTP e rejeição do fetch preservam rascunho/abertura; 2xx tardio não fecha abertura B; GET 503 permite retry só de leitura`, async () => {
+  test(`Compras ${method}: recusa mantém rascunho; incerteza exige conferência; pendência bloqueia duplicidade; GET 503 só permite leitura`, async () => {
     await exercisePurchases(async ({ render, calls, feedback, answerWrite, answerRead }) => {
+      const origin = { currentTarget: { isConnected: true, focus() {} } };
+      const detail = () => required(render(), nameIs('Detalhes da compra: Supermercado A')).props.onClick(origin);
       const openForm = (edit: boolean) => {
+        if (edit) detail();
         const trigger = required(render(), edit ? nameIs('Editar compra: Supermercado A') : buttonNamed('Nova compra'));
-        trigger.props.onClickCapture({ currentTarget: { isConnected: true, focus() {} } });
-        trigger.props.onClick();
+        trigger.props.onClick(origin);
       };
       const openDelete = () => {
-        const trigger = required(render(), nameIs('Excluir compra: Supermercado A'));
-        trigger.props.onClickCapture({ currentTarget: { isConnected: true, focus() {} } });
-        trigger.props.onClick();
+        detail();
+        required(render(), nameIs('Excluir compra: Supermercado A')).props.onClick(origin);
       };
 
       if (method === 'DELETE') {
@@ -478,7 +494,7 @@ for (const method of ['POST', 'PUT', 'DELETE'] as const) {
         if (method === 'POST') {
           required(dialog(), byId('purchase-item-name-0')).props.onChange({ target: { value: 'Café' } });
           required(dialog(), byId('purchase-item-quantity-0')).props.onChange({ target: { value: '2' } });
-          required(dialog(), byId('purchase-item-price-0')).props.onChange({ target: { value: '7.5' } });
+          required(dialog(), byId('purchase-item-price-0')).props.onChange({ target: { value: '7,5' } });
         }
       }
 
@@ -492,7 +508,7 @@ for (const method of ['POST', 'PUT', 'DELETE'] as const) {
       };
 
       // 1) HTTP não OK preserva diálogo e rascunho
-      answerWrite(async () => new Response(null, { status: 503 }));
+      answerWrite(async () => new Response(null, { status: 422 }));
       await submit();
       expect(find(render(), dialogTitleIs(title))).toBeDefined();
       expect(feedback.at(-1)).toBe(method === 'DELETE' ? 'erro: Erro ao excluir compra' : 'erro: Erro ao salvar compra');
@@ -504,16 +520,14 @@ for (const method of ['POST', 'PUT', 'DELETE'] as const) {
       answerWrite(async () => { throw new Error('Rede indisponível'); });
       await submit();
       expect(find(render(), dialogTitleIs(title))).toBeDefined();
-      expect(feedback.at(-1)).toBe(method === 'DELETE' ? 'erro: Erro ao excluir compra' : 'erro: Erro ao salvar compra');
+      expect(required(activeDialog(), buttonNamed(actionLabel)).props.disabled).toBe(true);
+      await required(activeDialog(), buttonNamed('Conferir registro')).props.onClick();
+      expect(writes(calls)).toHaveLength(2);
       if (method !== 'DELETE') {
         expect(required(activeDialog(), byId('purchase-merchant')).props.value).toBe('Loja Rascunho');
       }
 
-      // 3) 2xx tardio após abertura B não fecha B
-      const held = heldResponse();
-      answerWrite(() => held.promise);
-      const inFlight = required(activeDialog(), buttonNamed(actionLabel)).props.onClick({ preventDefault() {} });
-      // Fecha abertura A e abre abertura B
+      // 3) Depois da conferência, somente uma nova abertura admite envio.
       if (method === 'DELETE') {
         activeDialog().props.onOpenChange(false);
         openDelete();
@@ -526,9 +540,13 @@ for (const method of ['POST', 'PUT', 'DELETE'] as const) {
           required(activeDialog(), byId('purchase-item-price-0')).props.onChange({ target: { value: '5' } });
         }
       }
-      held.resolve(new Response(null, { status: 204 }));
-      await inFlight;
-      await settle();
+      const held = heldResponse();
+      answerWrite(() => held.promise);
+      const send = required(activeDialog(), buttonNamed(actionLabel)).props.onClick;
+      const inFlight = send({ preventDefault() {} });
+      await send({ preventDefault() {} });
+      activeDialog().props.onOpenChange(false);
+      expect(writes(calls)).toHaveLength(3);
       expect(find(render(), dialogTitleIs(title))).toBeDefined();
       if (method !== 'DELETE') {
         expect(required(activeDialog(), byId('purchase-merchant')).props.value).toBe('Loja B');
@@ -536,32 +554,34 @@ for (const method of ['POST', 'PUT', 'DELETE'] as const) {
 
       // 4) Gravação OK + GET 503 mantém aviso e retry faz apenas GET sem repetir mutação
       const writesBefore = writes(calls).length;
-      answerWrite(async () => new Response(null, { status: 204 }));
       answerRead(async () => new Response(null, { status: 503 }));
-      await submit();
-      expect(writes(calls).length).toBe(writesBefore + 1);
+      held.resolve(new Response(null, { status: 204 }));
+      await inFlight;
+      await settle();
+      expect(writes(calls).length).toBe(writesBefore);
       expect(find(render(), dialogTitleIs(title))).toBeUndefined();
       expect(feedback.at(-1)).toMatch(/^ok: /);
-      const retryBtn = required(render(), buttonNamed('Tentar atualizar lista'));
+      const retryBtn = required(render(), buttonNamed('Atualizar lista'));
       answerRead(async (url) => url === '/api/purchases' ? Response.json(qaPurchases) : Response.json([]));
       retryBtn.props.onClick();
       await settle();
-      expect(writes(calls).length).toBe(writesBefore + 1);
-      expect(find(render(), buttonNamed('Tentar atualizar lista'))).toBeUndefined();
+      expect(writes(calls).length).toBe(writesBefore);
+      expect(find(render(), buttonNamed('Atualizar lista'))).toBeUndefined();
     });
   });
 
-  test(`Categorias ${method}: falha HTTP e rejeição do fetch preservam rascunho/abertura; 2xx tardio não fecha abertura B; GET 503 permite retry só de leitura`, async () => {
+  test(`Categorias ${method}: recusa mantém rascunho, incerteza exige consulta, pendência bloqueia duplicidade e GET 503 só permite leitura`, async () => {
     await exerciseCategories(async ({ render, calls, feedback, answerWrite, answerRead }) => {
+      const origin = { currentTarget: { isConnected: true, focus() {} } };
       const openForm = (edit: boolean) => {
+        if (edit) required(render(), nameIs('Vínculos: Mercado')).props.onClick(origin);
         const trigger = required(render(), edit ? nameIs('Editar categoria: Mercado') : buttonNamed('Nova categoria'));
-        trigger.props.onClickCapture({ currentTarget: { isConnected: true, focus() {} } });
-        trigger.props.onClick();
+        trigger.props.onClick(origin);
       };
       const openDelete = () => {
+        required(render(), nameIs('Vínculos: Mercado')).props.onClick(origin);
         const trigger = required(render(), nameIs('Excluir categoria: Mercado'));
-        trigger.props.onClickCapture({ currentTarget: { isConnected: true, focus() {} } });
-        trigger.props.onClick();
+        trigger.props.onClick(origin);
       };
 
       if (method === 'DELETE') {
@@ -593,53 +613,52 @@ for (const method of ['POST', 'PUT', 'DELETE'] as const) {
       answerWrite(async () => { throw new Error('Transporte falhou'); });
       await submit();
       expect(find(render(), dialogTitleIs(title))).toBeDefined();
-      expect(feedback.at(-1)).toBe('erro: Transporte falhou');
+      expect(required(activeDialog(), buttonNamed(actionLabel)).props.disabled).toBe(true);
+      await required(activeDialog(), buttonNamed('Conferir registro')).props.onClick();
+      await settle();
+      expect(writes(calls)).toHaveLength(2);
       if (method !== 'DELETE') {
         expect(required(activeDialog(), byId('category-name')).props.value).toBe('Rascunho Cat');
       }
 
-      // 3) 2xx tardio após abertura B não fecha B
-      const held = heldResponse();
-      answerWrite(() => held.promise);
-      const inFlight = required(activeDialog(), buttonNamed(actionLabel)).props.onClick({ preventDefault() {} });
-      if (method === 'DELETE') {
-        activeDialog().props.onOpenChange(false);
-        openDelete();
-      } else {
-        required(activeDialog(), buttonNamed('Cancelar')).props.onClick();
+      // 3) A casca impede fechar e reenviar durante a pendência, inclusive no mesmo turno.
+      activeDialog().props.onOpenChange(false);
+      if (method === 'DELETE') openDelete();
+      else {
         openForm(method === 'PUT');
         required(activeDialog(), byId('category-name')).props.onChange({ target: { value: 'Cat B' } });
       }
+      const held = heldResponse();
+      answerWrite(() => held.promise);
+      const send = required(activeDialog(), buttonNamed(actionLabel)).props.onClick;
+      const inFlight = send({ preventDefault() {} });
+      await send({ preventDefault() {} });
+      activeDialog().props.onOpenChange(false);
+      expect(writes(calls)).toHaveLength(3);
+      expect(activeDialog()).toBeDefined();
+      if (method !== 'DELETE') expect(required(activeDialog(), byId('category-name')).props.value).toBe('Cat B');
+      // 4) Gravação OK + GET 503 mantém aviso e retry faz apenas GET
+      const writesBefore = writes(calls).length;
+      answerRead(async () => new Response(null, { status: 503 }));
       held.resolve(new Response(null, { status: 204 }));
       await inFlight;
       await settle();
-      expect(find(render(), dialogTitleIs(title))).toBeDefined();
-      if (method !== 'DELETE') {
-        expect(required(activeDialog(), byId('category-name')).props.value).toBe('Cat B');
-      }
-
-      // 4) Gravação OK + GET 503 mantém aviso e retry faz apenas GET
-      const writesBefore = writes(calls).length;
-      answerWrite(async () => new Response(null, { status: 204 }));
-      answerRead(async () => new Response(null, { status: 503 }));
-      await submit();
-      expect(writes(calls).length).toBe(writesBefore + 1);
       expect(find(render(), dialogTitleIs(title))).toBeUndefined();
       expect(feedback.at(-1)).toMatch(/^ok: /);
-      const retryBtn = required(render(), buttonNamed('Tentar atualizar lista'));
+      const retryBtn = required(render(), buttonNamed('Atualizar lista'));
       answerRead(async () => Response.json(qaCategories));
       retryBtn.props.onClick();
       await settle();
-      expect(writes(calls).length).toBe(writesBefore + 1);
-      expect(find(render(), buttonNamed('Tentar atualizar lista'))).toBeUndefined();
+      expect(writes(calls).length).toBe(writesBefore);
+      expect(find(render(), buttonNamed('Atualizar lista'))).toBeUndefined();
     });
   });
 }
 
-test('Compras PUT preserva instante histórico quando data civil não muda e envia itens não vazios', async () => {
+test('Compras PUT preserva instante histórico e itens existentes por omissão na edição do estabelecimento', async () => {
   await exercisePurchases(async ({ render, calls, answerWrite }) => {
+    required(render(), nameIs('Detalhes da compra: Supermercado A')).props.onClick({ currentTarget: null });
     const editBtn = required(render(), nameIs('Editar compra: Supermercado A'));
-    editBtn.props.onClickCapture({ currentTarget: { isConnected: true, focus() {} } });
     editBtn.props.onClick();
     const dialog = () => required(render(), dialogTitleIs('Editar compra'));
     required(dialog(), byId('purchase-merchant')).props.onChange({ target: { value: 'Supermercado Editado' } });
@@ -649,14 +668,10 @@ test('Compras PUT preserva instante histórico quando data civil não muda e env
 
     const put = writes(calls)[0];
     expect(put.method).toBe('PUT');
-    expect(put.body).toMatchObject({
+    expect(put.body).toEqual({
       id: 'pur-a',
       merchant: 'Supermercado Editado',
-      items: [{ name: 'Arroz', quantity: 2, unitPrice: 12.5, totalPrice: 25 }],
     });
-    // Preserva instante histórico (ou data civil correspondente ao fuso)
-    expect(typeof (put.body as { date: string }).date).toBe('string');
-    expect((put.body as { date: string }).date).toBe('2026-11-19T01:15:00.000Z');
   });
 });
 
@@ -769,15 +784,15 @@ test('#9 e #16: PurchasesView normaliza busca sem acentos, valida total/itens e 
 
   await exercisePurchases(async ({ render, calls, feedback, answerWrite }) => {
     // Busca sem acento encontra Farmácia Raia e Cartão Saúde na lista filtrada de registros
-    const searchInput = required(render(), (e) => e.props.placeholder === 'Estabelecimento ou cartão');
-    searchInput.props.onChange({ target: { value: 'farmacia' } });
+    const searchInput = required(render(), (e) => e.props.placeholder === 'Estabelecimento ou cartão' && Boolean(e.props.onChange));
+    searchInput.props.onChange({ currentTarget: { value: 'farmacia' } });
     const farmRecordsHtml = renderToStaticMarkup(
       required(render(), (e) => e.type === 'section' && e.props['aria-labelledby'] === 'purchase-records-heading'),
     );
     expect(farmRecordsHtml).toContain('Farmácia Raia');
     expect(farmRecordsHtml).not.toContain('Supermercado A');
 
-    searchInput.props.onChange({ target: { value: 'saude' } });
+    searchInput.props.onChange({ currentTarget: { value: 'saude' } });
     const cardRecordsHtml = renderToStaticMarkup(
       required(render(), (e) => e.type === 'section' && e.props['aria-labelledby'] === 'purchase-records-heading'),
     );
@@ -786,8 +801,7 @@ test('#9 e #16: PurchasesView normaliza busca sem acentos, valida total/itens e 
 
     // Validação client-side de Compras (#16)
     const newBtn = required(render(), buttonNamed('Nova compra'));
-    newBtn.props.onClickCapture({ currentTarget: { isConnected: true, focus() {} } });
-    newBtn.props.onClick();
+    newBtn.props.onClick({ currentTarget: { isConnected: true, focus() {} } });
     const activeDialog = () => required(render(), dialogTitleIs('Nova compra'));
 
     // Merchant apenas com espaços
@@ -828,8 +842,7 @@ test('#9 e #16: PurchasesView normaliza busca sem acentos, valida total/itens e 
 
   await exerciseCategories(async ({ render, calls, feedback, answerWrite }) => {
     const newCatBtn = required(render(), buttonNamed('Nova categoria'));
-    newCatBtn.props.onClickCapture({ currentTarget: { isConnected: true, focus() {} } });
-    newCatBtn.props.onClick();
+    newCatBtn.props.onClick({ currentTarget: { isConnected: true, focus() {} } });
     const catDialog = () => required(render(), dialogTitleIs('Nova categoria'));
 
     required(catDialog(), byId('category-name')).props.onChange({ target: { value: '   ' } });

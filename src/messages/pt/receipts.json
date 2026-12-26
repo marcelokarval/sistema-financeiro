@@ -1,4 +1,7 @@
 {
+  "retry": "Tentar novamente",
+  "loadingRecent": "Buscando registros recentes…",
+  "outputNotice": "A impressão, a cópia e o arquivo incluem os valores integrais.",
   "title": "Gerador de recibos",
   "subtitle": "Gere comprovantes de transações e compras cadastradas.",
   "sourceTitle": "Origem do recibo",
@@ -23,6 +26,8 @@
   "copied": "Copiado!",
   "copy": "Copiar",
   "errors": {
+    "recent": "Não foi possível consultar os registros recentes. Você pode informar o ID.",
+    "notFound": "Registro não encontrado. Confira o tipo e o ID.",
     "idRequired": "Informe o ID para gerar o recibo.",
     "generateFailed": "Erro ao gerar recibo. Tente novamente.",
     "unexpected": "Ocorreu um erro inesperado. Tente novamente.",

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { bahiaToday } from '@/lib/recurring-calendar';
+import { readTransactionSnapshot, recurringMonthRange, transactionDayWhere } from '@/lib/transaction-day';
 import {
   apiErrorResponse,
   formatServerMonthLabel,
@@ -15,12 +17,6 @@ export async function GET(request?: NextRequest) {
     let months = parseInt(searchParams.get('months') || '6', 10);
     months = Math.max(1, Math.min(12, isNaN(months) ? 6 : months));
 
-    // ── Fetch all active accounts ──
-    const accounts = await db.account.findMany({
-      where: { isActive: true },
-      orderBy: { name: 'asc' },
-    });
-
     // ── Date range: last 3 complete months ──
     const now = new Date();
     const threeMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 3, 1);
@@ -34,22 +30,14 @@ export async function GET(request?: NextRequest) {
       999
     );
 
-    // ── Fetch transactions (income + expense) in last 3 complete months ──
-    const transactions = await db.transaction.findMany({
-      where: {
-        date: { gte: threeMonthsAgo, lte: threeCompleteMonthsEnd },
-        type: { in: ['INCOME', 'EXPENSE'] },
-        accountId: { not: null },
-      },
-    });
-
-    // ── Fetch purchases (expenses) in last 3 complete months ──
-    const purchases = await db.purchase.findMany({
-      where: {
-        date: { gte: threeMonthsAgo, lte: threeCompleteMonthsEnd },
-        accountId: { not: null },
-      },
-    });
+    const legacy = { gte: threeMonthsAgo, lte: threeCompleteMonthsEnd };
+    const scope = { type: { in: ['INCOME', 'EXPENSE'] }, account: { is: { isActive: true } } };
+    const range = transactionDayWhere({ civil: recurringMonthRange(bahiaToday(now).slice(0, 7), -3, -1), legacy });
+    const [accounts, transactions, purchases] = await readTransactionSnapshot(db, scope, tx => Promise.all([
+      tx.account.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } }),
+      tx.transaction.findMany({ where: { AND: [scope, range] } }),
+      tx.purchase.findMany({ where: { date: legacy, accountId: { not: null } } }),
+    ]));
 
     // ── Per-account averages ──
     const totalMonths = 3;

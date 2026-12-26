@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { mapPrismaErrorLocalized, parseJsonBodyLocalized } from "@/lib/api-validation";
 import {
@@ -6,9 +7,19 @@ import {
   apiSuccessMessage,
   resolveRequestLocale,
   translateApiMessage,
+  type SupportedLocale,
 } from "@/lib/server-i18n";
 
 const CATEGORY_TYPES = new Set(["INCOME", "EXPENSE"]);
+
+async function categoryHasLinks(tx: Prisma.TransactionClient, id: string) {
+  const { _count } = await tx.category.findUniqueOrThrow({ where: { id }, select: { _count: true } });
+  return Object.values(_count).some((count) => count > 0);
+}
+
+function categoryInUse(locale: SupportedLocale) {
+  return apiErrorResponse("CATEGORY_IN_USE", translateApiMessage(locale, "crud.categories.inUse"), 409);
+}
 
 // GET /api/categories - List all categories
 export async function GET(request?: NextRequest) {
@@ -16,11 +27,7 @@ export async function GET(request?: NextRequest) {
   try {
     const categories = await db.category.findMany({
       orderBy: { createdAt: "desc" },
-      include: {
-        _count: {
-          select: { transactions: true, purchases: true },
-        },
-      },
+      include: { _count: true },
     });
     return NextResponse.json(categories);
   } catch (error) {
@@ -166,27 +173,25 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const existing = await db.category.findUnique({ where: { id: categoryId } });
-    if (!existing) {
-      return apiErrorResponse(
-        "NOT_FOUND",
-        translateApiMessage(locale, "crud.categories.notFound"),
-        404
-      );
-    }
-
-    const category = await db.category.update({
-      where: { id: categoryId },
-      data: {
-        ...(name !== undefined && { name: (name as string).trim() }),
-        ...(icon !== undefined && { icon: (icon as string).trim() }),
-        ...(type !== undefined && { type: type as string }),
-        ...(color !== undefined && { color: (color as string).trim() }),
-        ...(isActive !== undefined && { isActive }),
-      },
+    const category = await db.$transaction(async (tx) => {
+      const where = { id: categoryId };
+      if (type !== undefined) {
+        const existing = await tx.category.findUniqueOrThrow({ where, select: { type: true } });
+        if (type !== existing.type && await categoryHasLinks(tx, categoryId)) return null;
+      }
+      return tx.category.update({
+        where,
+        data: {
+          ...(name !== undefined && { name: (name as string).trim() }),
+          ...(icon !== undefined && { icon: (icon as string).trim() }),
+          ...(type !== undefined && { type: type as string }),
+          ...(color !== undefined && { color: (color as string).trim() }),
+          ...(isActive !== undefined && { isActive }),
+        },
+      });
     });
 
-    return NextResponse.json(category);
+    return category ? NextResponse.json(category) : categoryInUse(locale);
   } catch (error) {
     const prismaResponse = mapPrismaErrorLocalized(error, locale, {
       notFound: translateApiMessage(locale, "crud.categories.notFound"),
@@ -223,16 +228,13 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const existing = await db.category.findUnique({ where: { id: categoryId } });
-    if (!existing) {
-      return apiErrorResponse(
-        "NOT_FOUND",
-        translateApiMessage(locale, "crud.categories.notFound"),
-        404
-      );
-    }
-
-    await db.category.delete({ where: { id: categoryId } });
+    const deleted = await db.$transaction(async (tx) => {
+      const where = { id: categoryId };
+      await tx.category.findUniqueOrThrow({ where, select: { id: true } });
+      if (await categoryHasLinks(tx, categoryId)) return null;
+      return tx.category.delete({ where });
+    });
+    if (!deleted) return categoryInUse(locale);
 
     return apiSuccessMessage(translateApiMessage(locale, "crud.categories.deleted"));
   } catch (error) {

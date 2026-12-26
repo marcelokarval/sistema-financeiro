@@ -1,4 +1,5 @@
 {
+  "tools": { "close": "Cerrar herramienta", "description": "Consulta tus registros financieros." },
   "common": {
     "retry": "Intentar de nuevo"
   },
@@ -164,7 +165,7 @@
   },
   "calendar": {
     "title": "Calendario Financiero",
-    "subtitle": "Próximos pagos e ingresos",
+    "subtitle": "Transacciones, compras y recurrencias previstas en el intervalo",
     "loadingAria": "Cargando calendario financiero",
     "error": "No se pudo cargar el calendario financiero.",
     "rangeAria": "Intervalo del calendario",
@@ -172,11 +173,11 @@
     "refreshAria": "Actualizar calendario",
     "summaryAria": "Resumen del intervalo",
     "metrics": {
-      "billsToPay": "Cuentas por pagar",
+      "outflowEvents": "Eventos de salida",
       "intervalExpense": "Gastos del intervalo",
       "intervalIncome": "Ingresos del intervalo",
-      "nextPayment": "Próximo pago",
-      "biggestExpense": "Mayor gasto previsto"
+      "nextOutflow": "Próxima salida",
+      "biggestExpense": "Mayor salida del intervalo"
     },
     "prevMonthAria": "Mes anterior",
     "nextMonthAria": "Próximo mes",
@@ -227,6 +228,8 @@
     "metrics": {
       "avgTicket": "Ticket promedio",
       "avgDailySpend": "Gasto promedio diario",
+      "avgDailySpendOrigin": "Gasto promedio diario · {month} ({origin})",
+      "origins": { "local": "Local", "recurring": "Bahía" },
       "highestExpense": "Mayor gasto",
       "lowestIncome": "Menor ingreso",
       "noData": "Sin datos"

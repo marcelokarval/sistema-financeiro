@@ -1,4 +1,5 @@
 {
+  "tools": { "close": "Close tool", "description": "Review your financial records." },
   "common": {
     "retry": "Try again"
   },
@@ -164,7 +165,7 @@
   },
   "calendar": {
     "title": "Financial Calendar",
-    "subtitle": "Upcoming payments and income",
+    "subtitle": "Transactions, purchases and projected recurring entries in this period",
     "loadingAria": "Loading financial calendar",
     "error": "Could not load financial calendar.",
     "rangeAria": "Calendar range",
@@ -172,11 +173,11 @@
     "refreshAria": "Refresh calendar",
     "summaryAria": "Interval summary",
     "metrics": {
-      "billsToPay": "Bills to pay",
+      "outflowEvents": "Outflow events",
       "intervalExpense": "Interval expenses",
       "intervalIncome": "Interval income",
-      "nextPayment": "Next payment",
-      "biggestExpense": "Largest upcoming expense"
+      "nextOutflow": "Next outflow",
+      "biggestExpense": "Largest outflow in this period"
     },
     "prevMonthAria": "Previous month",
     "nextMonthAria": "Next month",
@@ -227,6 +228,8 @@
     "metrics": {
       "avgTicket": "Average ticket",
       "avgDailySpend": "Avg daily spend",
+      "avgDailySpendOrigin": "Avg daily spend · {month} ({origin})",
+      "origins": { "local": "Local", "recurring": "Bahia" },
       "highestExpense": "Highest expense",
       "lowestIncome": "Lowest income",
       "noData": "No data"

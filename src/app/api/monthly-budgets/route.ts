@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { assertValidRecurringDays, recurringMonthRange, transactionDayWhere } from '@/lib/transaction-day';
 import {
   mapPrismaErrorLocalized,
   parseFiniteNumber,
@@ -9,6 +10,7 @@ import {
 import {
   apiErrorResponse,
   resolveRequestLocale,
+  toMonthKey,
   translateApiMessage,
 } from '@/lib/server-i18n';
 
@@ -58,30 +60,20 @@ export async function GET(req: NextRequest) {
     const startDate = new Date(year, month - 1, 1);
     const endDate = new Date(year, month, 0, 23, 59, 59, 999);
 
-    // Get all budgets for this month/year
-    const budgets = await db.monthlyBudget.findMany({
-      where: { month, year },
-      include: { category: true },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    // Get all expense transactions for this month/year
-    const expenseTransactions = await db.transaction.findMany({
-      where: {
-        type: 'EXPENSE',
-        date: { gte: startDate, lte: endDate },
-        categoryId: { in: budgets.map((b) => b.categoryId) },
-      },
-      select: { categoryId: true, amount: true },
-    });
-
-    // Get all purchases for this month/year
-    const purchases = await db.purchase.findMany({
-      where: {
-        date: { gte: startDate, lte: endDate },
-        categoryId: { in: budgets.map((b) => b.categoryId) },
-      },
-      select: { categoryId: true, totalAmount: true },
+    const legacy = { gte: startDate, lte: endDate };
+    const range = transactionDayWhere({ civil: recurringMonthRange(toMonthKey(startDate), 0), legacy });
+    const [budgets, expenseTransactions, purchases] = await db.$transaction(async tx => {
+      const budgets = await tx.monthlyBudget.findMany({
+        where: { month, year }, include: { category: true }, orderBy: { createdAt: 'asc' },
+      });
+      const categories = { categoryId: { in: budgets.map(budget => budget.categoryId) } };
+      const scope = { type: 'EXPENSE', ...categories };
+      await assertValidRecurringDays(tx, scope);
+      const [expenses, purchases] = await Promise.all([
+        tx.transaction.findMany({ where: { AND: [scope, range] }, select: { categoryId: true, amount: true } }),
+        tx.purchase.findMany({ where: { date: legacy, ...categories }, select: { categoryId: true, totalAmount: true } }),
+      ]);
+      return [budgets, expenses, purchases] as const;
     });
 
     // Aggregate spent by categoryId

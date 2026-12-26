@@ -8,15 +8,22 @@
     "backToPortfolio": "Volver a inversiones",
     "editInvestment": "Editar inversión",
     "deleteInvestment": "Eliminar inversión",
-    "newTransaction": "Nueva transacción",
+    "newTransaction": "Nuevo movimiento",
+    "open": "Ver movimientos",
+    "more": "Más acciones: {name}",
+    "formula": "¿Cómo se calcula?",
     "retry": "Intentar de nuevo",
-    "openAriaLabel": "Abrir inversión: {name}",
+    "openAriaLabel": "Ver movimientos: {name}",
     "editAriaLabel": "Editar inversión: {name}",
     "deleteAriaLabel": "Eliminar inversión: {name}",
     "editTxAriaLabel": "Editar transacción: {title}",
     "deleteTxAriaLabel": "Eliminar transacción: {title}"
   },
   "errors": {
+    "invalid": "Revisa los importes y la fecha.",
+    "missing": "No se encontró la inversión en esta cartera.",
+    "changed": "El registro cambió. Cierra y revisa los datos antes de continuar.",
+    "relations": "No se pudieron cargar las cuentas o las categorías.",
     "loadPortfolio": "No fue posible cargar las inversiones.",
     "loadDividends": "No fue posible cargar los dividendos.",
     "loadDividendsShort": "No fue posible cargar los dividendos",
@@ -58,6 +65,13 @@
     "BONUS": "Bono"
   },
   "filters": {
+    "search": "Activo, ticker o corredora",
+    "other": "Otros",
+    "fixed": "Toda la renta fija",
+    "sort": "Ordenar",
+    "default": "Orden predeterminado",
+    "amount": "Mayor posición",
+    "name": "Nombre del activo",
     "ariaLabel": "Filtrar inversiones por tipo",
     "all": "Todos",
     "STOCK": "Acciones",
@@ -68,22 +82,25 @@
   },
   "summary": {
     "ariaLabel": "Resumen de la cartera",
-    "currentValue": "Valor actual",
-    "currentValueNote": "Suma de los saldos actuales",
-    "totalInvested": "Total invertido",
+    "currentValue": "Posición registrada",
+    "currentValueNote": "Toda la cartera",
+    "totalInvested": "Monto invertido registrado",
     "investmentCount": "{count, plural, one {# inversión} other {# inversiones}}",
-    "totalYield": "Rentabilidad total",
-    "accumulatedProfit": "Ganancia acumulada",
-    "accumulatedLoss": "Pérdida acumulada",
-    "dividendsReceived": "Dividendos recibidos",
-    "dividendsNote": "Consulta el historial de cada inversión"
+    "totalYield": "Diferencia sobre lo invertido",
+    "noBase": "Sin base de comparación",
+    "formula": "(Posición − inversión) ÷ inversión. Es una diferencia simple, sin anualizar. Las ventas y comisiones reducen la posición, no la inversión. La posición ya incluye los dividendos.",
+    "dividendsReceived": "Dividendos registrados",
+    "dividendsNote": "Todo el historial"
   },
   "portfolio": {
     "sectionTitle": "Cartera",
     "emptyAll": "No hay inversiones registradas. Usa “Nueva inversión” para comenzar.",
-    "emptyFiltered": "No hay inversiones en este filtro. Elige otro tipo.",
+    "emptyFiltered": "No hay resultados para estos filtros.",
+    "asset": "Activo",
+    "difference": "Diferencia",
+    "action": "Acción",
     "investedLabel": "Invertido",
-    "currentLabel": "Actual"
+    "currentLabel": "Posición"
   },
   "detail": {
     "positionAriaLabel": "Posición de la inversión",
@@ -93,10 +110,10 @@
     "investedValue": "Valor invertido",
     "profitOrLoss": "Ganancia o pérdida",
     "txSummaryAriaLabel": "Resumen de transacciones",
-    "totalContributions": "Total de aportes",
+    "totalContributions": "Aportes, reinversiones y bonos",
     "dividends": "Dividendos",
     "transactions": "Transacciones",
-    "historyTitle": "Historial de transacciones",
+    "historyTitle": "Movimientos",
     "emptyHistory": "No hay transacciones registradas en esta inversión."
   },
   "editor": {
@@ -117,7 +134,8 @@
     "descriptionPlaceholder": "Descripción opcional de la inversión",
     "descriptionPlaceholderDetail": "Descripción opcional",
     "investedAmountLabel": "Valor Invertido (R$)",
-    "yieldRateLabel": "Rentabilidad (%)",
+    "yieldRateLabel": "Tasa registrada (%)",
+    "balance": "Posición inicial (BRL)",
     "decimalPlaceholder": "0,00",
     "brokerageLabel": "Corredora",
     "brokeragePlaceholder": "Ej: XP, Rico, Clear...",
@@ -131,6 +149,8 @@
     "categoryPlaceholder": "Selecciona una categoría..."
   },
   "entryEditor": {
+    "preview": "Después de la operación",
+    "noAccount": "El saldo de la cuenta no cambia.",
     "closeLabel": "Cerrar formulario",
     "createTitle": "Nueva Transacción",
     "editTitle": "Editar Transacción",

@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef, type MouseEvent } from 'react';
 import { MoreHorizontal, Pencil, Plus, Trash2, CheckCircle2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useStore } from 'zustand';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -13,6 +14,9 @@ import {
 import { currencyFmt } from '@/lib/helpers';
 import { FinanceMetric } from '@/components/shared/finance-metric';
 import { FinanceProgress } from '@/components/shared/finance-progress';
+import { createQuietAction, QuietFeedback, type QuietStatus } from '@/components/shared/quiet-feedback';
+import { maskQuietText, parseQuietAmount } from '@/lib/quiet-format';
+import { useAppStore } from '@/lib/store';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import {
   BudgetGoalEditor,
@@ -51,6 +55,12 @@ export function restoreBudgetGoalFocus(origin: FocusTarget | null, fallback: Foc
   if (target?.isConnected) target.focus();
 }
 
+function focusIfVacant(target: HTMLButtonElement | null) {
+  if (!target?.isConnected) return;
+  const { activeElement, body } = target.ownerDocument;
+  if (activeElement === body || !activeElement?.isConnected) target.focus();
+}
+
 export function restoreBudgetGoalFocusAfterDeletion(
   deletedId: string,
   goals: readonly Pick<BudgetGoal, 'id'>[],
@@ -63,7 +73,8 @@ export function restoreBudgetGoalFocusAfterDeletion(
   }
 }
 
-export function BudgetGoalRow({ goal, onEdit, onDelete, onToggle, showValues = true }: {
+export function BudgetGoalRow({ goal, onEdit, onDelete, onToggle, showValues = true, blocked = false }: {
+  blocked?: boolean;
   goal: BudgetGoal;
   onEdit: (goal: BudgetGoal, trigger: HTMLButtonElement | null) => void;
   onDelete: (goal: BudgetGoal) => void;
@@ -74,6 +85,7 @@ export function BudgetGoalRow({ goal, onEdit, onDelete, onToggle, showValues = t
   const locale = useSafeLocale();
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const openingEditor = useRef(false);
+  const name = showValues ? goal.name : maskQuietText(goal.name);
   const percent = goal.targetAmount > 0 ? Math.min((goal.currentAmount / goal.targetAmount) * 100, 100) : 0;
   const remaining = Math.max(goal.targetAmount - goal.currentAmount, 0);
   const width = Math.max(0, percent);
@@ -86,23 +98,23 @@ export function BudgetGoalRow({ goal, onEdit, onDelete, onToggle, showValues = t
   return (
     <li className="grid min-w-0 gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:gap-x-5">
       <div className="min-w-0">
-        <h3 className="break-words text-sm font-semibold">{goal.name}</h3>
+        <h3 className="break-words text-sm font-semibold">{name}</h3>
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 break-words text-xs text-muted-foreground">
           <span>{goal.isCompleted ? t('budgetGoals.status.completed') : t('budgetGoals.status.active')}</span>
           {goal.category && (
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full border border-border" style={{ backgroundColor: goal.category.color }} />
-              <span className="min-w-0 break-words">{goal.category.name}</span>
+              <span className="min-w-0 break-words">{showValues ? goal.category.name : maskQuietText(goal.category.name)}</span>
             </span>
           )}
         </p>
-        {goal.description && <p className="mt-1 break-words text-sm text-muted-foreground">{goal.description}</p>}
+        {goal.description && <p className="mt-1 break-words text-sm text-muted-foreground">{showValues ? goal.description : maskQuietText(goal.description)}</p>}
       </div>
       <div className="min-w-0 space-y-1.5 text-xs">
         <FinanceProgress
           label={t('budgetGoals.progressLabel')}
-          ariaLabel={t('budgetGoals.progressAriaLabel', { name: goal.name })}
-          value={width}
+          ariaLabel={t('budgetGoals.progressAriaLabel', { name })}
+          value={showValues ? width : 0}
           min={0}
           max={100}
           unit="%"
@@ -118,8 +130,8 @@ export function BudgetGoalRow({ goal, onEdit, onDelete, onToggle, showValues = t
       <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
         {!goal.isCompleted && (
           <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button ref={menuTrigger} type="button" variant="outline" size="icon" aria-label={t('budgetGoals.actions.more', { name: goal.name })}><MoreHorizontal aria-hidden="true" /></Button>
+            <DropdownMenuTrigger asChild disabled={blocked}>
+              <Button ref={menuTrigger} type="button" variant="outline" size="icon" aria-label={t('budgetGoals.actions.more', { name })}><MoreHorizontal aria-hidden="true" /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" onCloseAutoFocus={(event) => {
               // Do not pull focus back out of the editor or off a new target.
@@ -135,7 +147,7 @@ export function BudgetGoalRow({ goal, onEdit, onDelete, onToggle, showValues = t
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        <Button type="button" variant="outline" size="sm" className="min-h-9" onClick={() => onToggle(goal)}>
+        <Button type="button" variant="outline" size="sm" className="min-h-9" aria-disabled={blocked} onClick={() => { if (!blocked) onToggle(goal); }}>
           {goal.isCompleted ? t('budgetGoals.actions.reopen') : t('budgetGoals.actions.markCompleted')}
         </Button>
       </div>
@@ -143,47 +155,130 @@ export function BudgetGoalRow({ goal, onEdit, onDelete, onToggle, showValues = t
   );
 }
 
-export function BudgetGoalsWidget({ showValues = true }: { showValues?: boolean } = {}) {
+const busy = (status: QuietStatus) => status === 'pending' || status === 'refreshing' || status === 'checking';
+const locked = (status: QuietStatus) => busy(status) || status === 'uncertain' || status === 'readback';
+const readComplete = (status: QuietStatus) => status === 'saved' || status === 'checked';
+
+/** A SPA conserva a operação entre destinos e sob máscara. Somente a lista montada pode reler. */
+export function createBudgetGoalOperations() {
+  type Reader = (signal: AbortSignal) => Promise<boolean>;
+  let current: Reader | undefined;
+  let reading: AbortController | undefined;
+  // Há uma só gravação/conferência bloqueada. Ela aguarda a leitura vigente,
+  // não o transporte do primeiro GET, que pode até ignorar o cancelamento.
+  let finishReadback: ((ok: boolean) => void) | undefined;
+  function finish(ok: boolean) {
+    finishReadback?.(ok);
+    finishReadback = undefined;
+  }
+  async function refresh() {
+    if (!current) return;
+    reading?.abort();
+    reading = new AbortController();
+    const { signal } = reading;
+    const ok = await current(signal);
+    if (!signal.aborted) finish(ok);
+  }
+  return {
+    action: createQuietAction(),
+    connect(read: Reader) {
+      current = read;
+      return () => {
+        if (current !== read) return;
+        current = undefined;
+        reading?.abort();
+        // Uma remontagem no mesmo ciclo assume a leitura; na ausência da
+        // lista, devolver a operação à recuperação sem esperar pela rede.
+        queueMicrotask(() => { if (!current) finish(false); });
+      };
+    },
+    isCurrent: (read: Reader) => current === read,
+    refresh,
+    read() {
+      if (!current || !useAppStore.getState().showValues) return Promise.resolve(false);
+      return new Promise<boolean>(resolve => {
+        finishReadback = resolve;
+        void refresh();
+      });
+    },
+  };
+}
+
+export type BudgetGoalOperations = ReturnType<typeof createBudgetGoalOperations>;
+
+export function BudgetGoalsWidget({ showValues = true, refreshCounter = 0, operations: sharedOperations }: {
+  showValues?: boolean; refreshCounter?: number; operations?: BudgetGoalOperations;
+} = {}) {
   const t = useSafeTranslations('goals');
   const locale = useSafeLocale();
   const [goals, setGoals] = useState<BudgetGoal[]>([]);
   const [categories, setCategories] = useState<BudgetGoalCategoryOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [editingGoal, setEditingGoal] = useState<BudgetGoal | null>(null);
+  const [opening, setOpening] = useState<{ id?: string; initial: BudgetGoalDraft } | null>(null);
+  const active = useRef<typeof opening>(null);
   const [form, setForm] = useState<BudgetGoalDraft>(emptyForm);
-  const [submitting, setSubmitting] = useState(false);
+  const [operations] = useState(() => sharedOperations ?? createBudgetGoalOperations());
+  const { action } = operations;
+  const { status, onReadback } = useStore(action);
+  const blocked = locked(status);
   const createButton = useRef<HTMLButtonElement>(null);
   const dialogOrigin = useRef<HTMLButtonElement | null>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const restoreRetry = useRef(false);
   const pendingDeletionFocus = useRef(new Set<string>());
 
-  const fetchData = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(false);
-      const [goalsRes, catsRes] = await Promise.all([
-        fetch('/api/budgets'),
-        fetch('/api/categories'),
-      ]);
-      if (!goalsRes.ok) {
-        setError(true);
-        return;
-      }
-      setGoals(await goalsRes.json());
-      if (catsRes.ok) setCategories(await catsRes.json());
-    } catch (e) {
-      console.error('Erro ao carregar metas', e);
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
+  // O botão de recuperação sai do DOM ao iniciar a releitura. Só herdar o
+  // foco se ele ainda era o controle ativo no momento da remoção.
+  const trackRetry = useCallback((node: HTMLButtonElement | null) => {
+    const previous = retryButton.current;
+    if (!node && previous && previous.ownerDocument.activeElement === previous) restoreRetry.current = true;
+    retryButton.current = node;
   }, []);
 
   useEffect(() => {
-    void locale;
-    fetchData();
-  }, [fetchData, locale]);
+    if (!restoreRetry.current || busy(status) || opening) return;
+    const target = retryButton.current ?? createButton.current;
+    if (!target) return;
+    restoreRetry.current = false;
+    focusIfVacant(target);
+  }, [status, opening, loading, error]);
+
+  const fetchData = useCallback(async (signal: AbortSignal) => {
+    // A confirmação descreve a leitura que concluiu a operação, não a próxima consulta.
+    const state = action.getState();
+    if (readComplete(state.status)) state.reset();
+    try {
+      const [goalsRes, catsRes] = await Promise.all([
+        fetch('/api/budgets', { signal }),
+        fetch('/api/categories', { signal }),
+      ]);
+      if (signal.aborted) return false;
+      if (!goalsRes.ok) throw new Error();
+      const nextGoals = await goalsRes.json();
+      const nextCategories = catsRes.ok ? await catsRes.json() : null;
+      if (signal.aborted) return false;
+      if (!Array.isArray(nextGoals)) throw new Error();
+      setError(false);
+      setGoals(nextGoals);
+      if (Array.isArray(nextCategories)) setCategories(nextCategories);
+      return true;
+    } catch {
+      if (!signal.aborted) setError(true);
+      return false;
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+  }, [action]);
+
+  useEffect(() => operations.connect(fetchData), [operations, fetchData]);
+  useEffect(() => {
+    // Ao montar, trocar idioma ou recarregar, retomar a leitura confirmada.
+    // Uma gravação incerta ainda exige conferência explícita.
+    const state = action.getState();
+    if (state.status === 'readback') void state.onReadback();
+    else void operations.refresh();
+  }, [action, operations, locale, refreshCounter]);
 
   useEffect(() => {
     if (pendingDeletionFocus.current.size === 0) return;
@@ -198,141 +293,130 @@ export function BudgetGoalsWidget({ showValues = true }: { showValues?: boolean 
     return () => cancelAnimationFrame(frame);
   }, [goals]);
 
-  const openCreate = (event: MouseEvent<HTMLButtonElement>) => {
-    dialogOrigin.current = event.currentTarget;
-    setEditingGoal(null);
-    setForm(emptyForm);
-    setDialogOpen(true);
-  };
-
-  const openEdit = (goal: BudgetGoal, trigger: HTMLButtonElement | null) => {
+  const isCurrent = () => showValues && useAppStore.getState().showValues && operations.isCurrent(fetchData);
+  const available = () => isCurrent() && !locked(action.getState().status);
+  const open = (trigger: HTMLButtonElement | null, goal?: BudgetGoal) => {
+    if (!available() || active.current) return;
+    action.getState().reset();
     dialogOrigin.current = trigger;
-    setEditingGoal(goal);
-    setForm({
+    const decimal = (amount: number) => locale === 'en' ? String(amount) : String(amount).replace('.', ',');
+    const initial = goal ? {
       name: goal.name,
       description: goal.description,
-      targetAmount: String(goal.targetAmount),
-      currentAmount: String(goal.currentAmount),
+      targetAmount: decimal(goal.targetAmount),
+      currentAmount: decimal(goal.currentAmount),
       categoryId: goal.categoryId || 'none',
       endDate: goal.endDate ? goal.endDate.split('T')[0] : '',
-    });
-    setDialogOpen(true);
+    } : emptyForm;
+    active.current = { id: goal?.id, initial };
+    setOpening(active.current);
+    setForm(initial);
   };
 
-  const handleFieldChange = (field: keyof BudgetGoalDraft, value: string) => {
-    setForm((prev) => ({ ...prev, [field]: value }));
+  const close = () => {
+    if (!opening || active.current !== opening) return;
+    active.current = null;
+    setOpening(null);
+    setForm(emptyForm);
+  };
+
+  const persist = (method: 'POST' | 'PUT' | 'DELETE', payload: { id?: string } & Record<string, unknown>, message: string) => {
+    if (!available() || active.current !== opening) return;
+    return action.getState().submit({
+      isCurrent: () => active.current === opening && isCurrent(),
+      write: async () => {
+        try {
+          const response = await fetch('/api/budgets', {
+            method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+          });
+          if (!response.ok || response.status === 202) {
+            const rejected = response.status >= 400 && response.status < 500 && response.status !== 408;
+            const body = rejected ? await response.json().catch(() => null) : null;
+            const fallback = method === 'DELETE' ? t('budgetGoals.toasts.deleteError') : t('budgetGoals.toasts.saveError');
+            if (isCurrent()) toast.error(rejected ? body?.error || fallback : t('budgetGoals.toasts.connectionError'));
+          }
+          return response;
+        } catch (error) {
+          if (isCurrent()) toast.error(t('budgetGoals.toasts.connectionError'));
+          throw error;
+        }
+      },
+      onConfirmed: () => toast.success(message),
+      read: async () => {
+        if (isCurrent() && method === 'DELETE' && payload.id) pendingDeletionFocus.current.add(payload.id);
+        const ok = await operations.read();
+        if (ok && isCurrent()) close();
+        return ok;
+      },
+    });
   };
 
   const handleSubmit = async () => {
+    if (!opening || opening !== active.current || !available()) return;
+    const changed = (key: keyof BudgetGoalDraft) => !opening.id || form[key] !== opening.initial[key];
     if (!form.name.trim()) {
       toast.error(t('budgetGoals.toasts.nameRequired'));
       return;
     }
-    const target = parseFloat(form.targetAmount);
-    if (!target || target <= 0) {
+    const target = changed('targetAmount') ? parseQuietAmount(form.targetAmount, locale) : undefined;
+    if (target !== undefined && !target) {
       toast.error(t('budgetGoals.toasts.targetPositive'));
       return;
     }
 
-    setSubmitting(true);
-    try {
-      const payload = {
-        name: form.name.trim(),
-        description: form.description.trim(),
-        targetAmount: target,
-        currentAmount: parseFloat(form.currentAmount) || 0,
-        categoryId: form.categoryId !== 'none' ? form.categoryId : null,
-        endDate: form.endDate || null,
-        ...(editingGoal && { id: editingGoal.id }),
-      };
-
-      const method = editingGoal ? 'PUT' : 'POST';
-      const res = await fetch('/api/budgets', {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      if (!res.ok) {
-        const err = await res.json();
-        toast.error(err.error || t('budgetGoals.toasts.saveError'));
-        return;
-      }
-
-      toast.success(editingGoal ? t('budgetGoals.toasts.updated') : t('budgetGoals.toasts.created'));
-      setDialogOpen(false);
-      fetchData();
-    } catch {
-      toast.error(t('budgetGoals.toasts.connectionError'));
-    } finally {
-      setSubmitting(false);
+    const current = changed('currentAmount') ? parseQuietAmount(form.currentAmount.trim() || '0', locale) : undefined;
+    if (current === null) {
+      toast.error(t('budgetGoals.toasts.currentInvalid'));
+      return;
     }
-  };
-
-  const handleDelete = async (goal: BudgetGoal) => {
-    try {
-      const res = await fetch('/api/budgets', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: goal.id }),
-      });
-      if (res.ok) {
-        toast.success(t('budgetGoals.toasts.deleted'));
-        pendingDeletionFocus.current.add(goal.id);
-        fetchData();
-      } else {
-        toast.error(t('budgetGoals.toasts.deleteError'));
-      }
-    } catch {
-      toast.error(t('budgetGoals.toasts.connectionError'));
-    }
-  };
-
-  const handleToggleComplete = async (goal: BudgetGoal) => {
-    try {
-      const res = await fetch('/api/budgets', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: goal.id,
-          isCompleted: !goal.isCompleted,
-        }),
-      });
-      if (res.ok) {
-        toast.success(goal.isCompleted ? t('budgetGoals.toasts.reopened') : t('budgetGoals.toasts.completed'));
-        fetchData();
-      }
-    } catch {
-      toast.error(t('budgetGoals.toasts.updateError'));
-    }
+    return persist(opening.id ? 'PUT' : 'POST', {
+      id: opening.id,
+      name: changed('name') ? form.name.trim() : undefined,
+      description: changed('description') ? form.description.trim() : undefined,
+      targetAmount: target,
+      currentAmount: current,
+      categoryId: changed('categoryId') ? (form.categoryId === 'none' ? null : form.categoryId) : undefined,
+      endDate: changed('endDate') ? form.endDate || null : undefined,
+    }, t(opening.id ? 'budgetGoals.toasts.updated' : 'budgetGoals.toasts.created'));
   };
 
   return (
     <>
+      {!opening && <QuietFeedback status={(loading || error) && readComplete(status) ? 'idle' : status}
+        onReadback={onReadback} readbackRef={trackRetry} />}
       <BudgetGoalsContent
         goals={goals}
         loading={loading}
         error={error}
+        blocked={blocked || !!opening}
         createButtonRef={createButton}
-        onCreate={openCreate}
-        onEdit={openEdit}
-        onDelete={handleDelete}
-        onToggle={handleToggleComplete}
-        onRetry={fetchData}
+        retryButtonRef={trackRetry}
+        onCreate={event => open(event.currentTarget)}
+        onEdit={(goal, trigger) => open(trigger, goal)}
+        onDelete={goal => !opening && persist('DELETE', { id: goal.id }, t('budgetGoals.toasts.deleted'))}
+        onToggle={goal => !opening && persist('PUT', { id: goal.id, isCompleted: !goal.isCompleted },
+          t(goal.isCompleted ? 'budgetGoals.toasts.reopened' : 'budgetGoals.toasts.completed'))}
+        onRetry={operations.refresh}
         showValues={showValues}
       />
       <BudgetGoalEditor
-        mode={editingGoal ? 'edit' : 'create'}
-        open={dialogOpen}
-        submitting={submitting}
+        mode={opening?.id ? 'edit' : 'create'}
+        open={showValues && !!opening}
+        submitting={busy(status)}
+        status={status}
+        onReadback={onReadback}
         form={form}
         categories={categories}
-        onFieldChange={handleFieldChange}
-        onOpenChange={setDialogOpen}
+        onFieldChange={(field, value) => {
+          if (opening && active.current === opening && available()) setForm(prev => ({ ...prev, [field]: value }));
+        }}
+        onOpenChange={next => { if (!next && !busy(action.getState().status)) close(); }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          restoreBudgetGoalFocus(dialogOrigin.current, createButton.current);
+          if (active.current || !isCurrent()) return;
+          const origin = dialogOrigin.current;
           dialogOrigin.current = null;
+          focusIfVacant(retryButton.current ?? (origin?.isConnected ? origin : createButton.current));
         }}
         onSubmit={handleSubmit}
       />
@@ -345,17 +429,21 @@ export function BudgetGoalsContent({
   loading,
   error,
   createButtonRef,
+  retryButtonRef,
   onCreate,
   onEdit,
   onDelete,
   onToggle,
   onRetry,
+  blocked = false,
   showValues = true,
 }: {
+  blocked?: boolean;
   goals: BudgetGoal[];
   loading: boolean;
   error: boolean;
   createButtonRef?: React.Ref<HTMLButtonElement>;
+  retryButtonRef?: React.Ref<HTMLButtonElement>;
   onCreate: (event: MouseEvent<HTMLButtonElement>) => void;
   onEdit: (goal: BudgetGoal, trigger: HTMLButtonElement | null) => void;
   onDelete: (goal: BudgetGoal) => void;
@@ -378,7 +466,8 @@ export function BudgetGoalsContent({
         <h2 className="font-semibold">{t('budgetGoals.title')}</h2>
         <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
           <p role="alert" className="text-sm text-muted-foreground">{t('budgetGoals.error')}</p>
-          <Button variant="outline" size="sm" className="min-h-9" onClick={onRetry}>{t('common.retry')}</Button>
+          {/* Na recuperação da gravação, só QuietFeedback pode avançar a operação. */}
+          {!blocked && <Button ref={retryButtonRef} variant="outline" size="sm" className="min-h-9" onClick={onRetry}>{t('common.retry')}</Button>}
         </div>
       </section>
     );
@@ -392,17 +481,17 @@ export function BudgetGoalsContent({
           <h2 className="font-semibold">{t('budgetGoals.title')}</h2>
           <p className="text-xs text-muted-foreground">{t('budgetGoals.summary', { activeCount, completedCount })}</p>
         </div>
-        <Button ref={createButtonRef} variant="default" size="sm" className="min-h-9" onClick={onCreate}><Plus aria-hidden="true" /> {t('budgetGoals.newGoal')}</Button>
+        <Button ref={createButtonRef} aria-disabled={blocked} variant="default" size="sm" className="min-h-9" onClick={onCreate}><Plus aria-hidden="true" /> {t('budgetGoals.newGoal')}</Button>
       </header>
       {goals.length === 0 ? (
         <div className="space-y-2 border-t border-border pt-3">
           <h3 className="text-sm font-medium">{t('budgetGoals.emptyTitle')}</h3>
           <p className="text-sm text-muted-foreground">{t('budgetGoals.emptyDescription')}</p>
-          <Button variant="outline" size="sm" onClick={onCreate}>{t('budgetGoals.createGoal')}</Button>
+          <Button disabled={blocked} variant="outline" size="sm" onClick={onCreate}>{t('budgetGoals.createGoal')}</Button>
         </div>
       ) : (
         <ul className="divide-y divide-border border-y border-border">
-          {goals.map((goal) => <BudgetGoalRow key={goal.id} goal={goal} onEdit={onEdit} onDelete={onDelete} onToggle={onToggle} showValues={showValues} />)}
+          {goals.map((goal) => <BudgetGoalRow key={goal.id} goal={goal} blocked={blocked} onEdit={onEdit} onDelete={onDelete} onToggle={onToggle} showValues={showValues} />)}
         </ul>
       )}
     </section>

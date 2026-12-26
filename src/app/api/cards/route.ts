@@ -23,17 +23,13 @@ function parseDayOfMonth(value: unknown): number | null {
   return parsed;
 }
 
-// GET /api/cards - List all cards with purchase count
+// GET /api/cards - List all cards with relation counts
 export async function GET(request?: NextRequest) {
   const locale = resolveRequestLocale(request);
   try {
     const cards = await db.card.findMany({
       orderBy: { createdAt: "desc" },
-      include: {
-        _count: {
-          select: { purchases: true },
-        },
-      },
+      include: { _count: true },
     });
     return NextResponse.json(cards);
   } catch (error) {

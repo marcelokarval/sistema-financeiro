@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { formatDistanceToNow, parseISO } from 'date-fns';
 import { enUS, es, ptBR, type Locale } from 'date-fns/locale';
 import {
   ArrowUpRight,
   ArrowDownRight,
+  ArrowLeftRight,
   ShoppingBag,
   Bell,
   BookOpen,
@@ -13,9 +14,13 @@ import {
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { QueryPanel } from '@/components/shared/query-panel';
+import { useQuietPrivacy } from '@/components/shared/quiet-feedback';
 import type { CanonicalLocale } from '@/i18n/config';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt } from '@/lib/helpers';
+import { formatPurchaseDate } from '@/lib/purchase-date';
+import { maskQuietText } from '@/lib/quiet-format';
+import { useAppStore, type QuietTarget } from '@/lib/store';
 import { cn } from '@/lib/utils';
 
 const DATE_FNS_LOCALE: Record<CanonicalLocale, Locale> = {
@@ -32,7 +37,7 @@ const relativeTime = (d: string, locale: CanonicalLocale) => {
   }
 };
 
-type NotificationKind = 'income' | 'expense' | 'purchase';
+type NotificationKind = 'income' | 'expense' | 'purchase' | 'transfer';
 
 interface NotificationItem {
   id: string;
@@ -40,9 +45,12 @@ interface NotificationItem {
   description: string;
   amount: number;
   date: string;
+  createdAt?: string;
+  target?: QuietTarget;
 }
 
 const kindConfig: Record<NotificationKind, { icon: typeof ArrowUpRight; textClass: string }> = {
+  transfer: { icon: ArrowLeftRight, textClass: 'text-muted-foreground' },
   income: {
     icon: ArrowUpRight,
     textClass: 'text-(--ds-accent-positive)',
@@ -57,8 +65,10 @@ const kindConfig: Record<NotificationKind, { icon: typeof ArrowUpRight; textClas
   },
 };
 
-export function NotificationList({ notifications }: { notifications: NotificationItem[] }) {
+export function NotificationList({ notifications, onClose }: { notifications: NotificationItem[]; onClose?: () => void }) {
   const t = useSafeTranslations('notifications');
+  const { showValues } = useQuietPrivacy();
+  const navigateTo = useAppStore(state => state.navigateTo);
   const locale = useSafeLocale();
 
   return (
@@ -67,17 +77,23 @@ export function NotificationList({ notifications }: { notifications: Notificatio
         const config = kindConfig[notif.kind];
         const Icon = config.icon;
         return (
-          <li key={notif.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2.5 py-2.5">
-            <Icon aria-hidden="true" className={cn('mt-0.5 size-4', config.textClass)} />
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium">{notif.description}</p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {t(`kinds.${notif.kind}`)} · <time dateTime={notif.date}>{relativeTime(notif.date, locale)}</time>
-              </p>
-            </div>
-            <span className="whitespace-nowrap font-mono text-xs font-medium tabular-nums sm:text-sm">
-              {currencyFmt(notif.amount, locale)}
-            </span>
+          <li key={notif.id}>
+            <button type="button" disabled={!notif.target} onClick={() => {
+              if (!notif.target) return;
+              onClose?.();
+              navigateTo(notif.target);
+            }} className="flex min-h-11 w-full flex-wrap items-start gap-2.5 py-3 text-left wrap-anywhere enabled:hover:bg-muted">
+              <Icon aria-hidden="true" className={cn('mt-0.5 size-4', config.textClass)} />
+              <span className="min-w-0 flex-[1_1_8rem]">
+                <span className="block text-sm font-medium">{showValues ? notif.description : maskQuietText(notif.description)}</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {t(`kinds.${notif.kind}`)} · <time dateTime={notif.date}>{notif.kind === 'purchase' ? formatPurchaseDate(notif.date, 'date', locale) : relativeTime(notif.date, locale)}</time>
+                </span>
+              </span>
+              <span className="ml-auto min-w-0 font-mono text-xs font-medium tabular-nums sm:text-sm">
+                {showValues ? currencyFmt(notif.amount, locale) : '••••••'}
+              </span>
+            </button>
           </li>
         );
       })}
@@ -98,6 +114,8 @@ export function NotificationPanel({ isOpen, onClose }: NotificationPanelProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [readAt, setReadAt] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const refreshVersion = useAppStore(state => state.refreshVersion);
 
   useEffect(() => {
     try {
@@ -109,13 +127,18 @@ export function NotificationPanel({ isOpen, onClose }: NotificationPanelProps) {
   }, []);
 
   const fetchNotifications = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
     setLoading(true);
     setError(false);
     try {
       const [txRes, purchaseRes] = await Promise.all([
-        fetch('/api/transactions'),
-        fetch('/api/purchases'),
+        fetch('/api/transactions', { signal }),
+        fetch('/api/purchases', { signal }),
       ]);
+      if (signal.aborted) return;
 
       if (!txRes.ok || !purchaseRes.ok) {
         setError(true);
@@ -124,23 +147,28 @@ export function NotificationPanel({ isOpen, onClose }: NotificationPanelProps) {
 
       const transactions: any[] = await txRes.json();
       const purchases: any[] = await purchaseRes.json();
+      if (signal.aborted) return;
 
       const txItems: NotificationItem[] = transactions
-        .filter((t) => t.type === 'INCOME' || t.type === 'EXPENSE')
+        .filter((t) => t.type === 'INCOME' || t.type === 'EXPENSE' || t.type === 'TRANSFER')
         .map((t) => ({
           id: `tx-${t.id}`,
-          kind: t.type === 'INCOME' ? 'income' : ('expense' as NotificationKind),
-          description: t.description,
+          kind: t.type === 'TRANSFER' ? 'transfer' : t.type === 'INCOME' ? 'income' : 'expense',
+          target: t.accountId ? { view: 'accounts', id: t.accountId, childId: t.id } : undefined,
+          description: [t.description, t.account?.name].filter(Boolean).join(' · '),
           amount: t.amount,
           date: t.date,
+          createdAt: t.createdAt,
         }));
 
       const purchaseItems: NotificationItem[] = purchases.map((p) => ({
         id: `purchase-${p.id}`,
         kind: 'purchase' as NotificationKind,
+        target: { view: 'purchases', id: p.id },
         description: p.merchant,
         amount: p.totalAmount,
         date: p.date,
+        createdAt: p.createdAt,
       }));
 
       const combined = [...txItems, ...purchaseItems]
@@ -148,22 +176,22 @@ export function NotificationPanel({ isOpen, onClose }: NotificationPanelProps) {
         .slice(0, 10);
 
       setNotifications(combined);
-    } catch (e) {
-      setError(true);
-      console.error('Erro ao buscar notificações', e);
+    } catch {
+      if (!signal.aborted) setError(true);
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isOpen) {
-      fetchNotifications();
+      void fetchNotifications();
+      return () => request.current?.abort();
     }
-  }, [isOpen, fetchNotifications]);
+  }, [isOpen, fetchNotifications, refreshVersion]);
 
   const unreadCount = readAt
-    ? notifications.filter((item) => new Date(item.date).getTime() > new Date(readAt).getTime()).length
+    ? notifications.filter(item => Date.parse(item.createdAt || item.date) > Date.parse(readAt)).length
     : notifications.length;
 
   const markAllRead = () => {
@@ -184,7 +212,7 @@ export function NotificationPanel({ isOpen, onClose }: NotificationPanelProps) {
   return (
     <div
       data-quiet-notifications
-      className="absolute right-0 top-full z-50 mt-2 w-[380px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-border bg-card text-card-foreground shadow-lg transition-opacity duration-150 motion-reduce:transition-none"
+      className="quiet-panel absolute top-full right-(--ds-shell-pad) z-50 mt-2 max-h-[calc(100dvh-9rem)] w-[400px] max-w-[calc(100vw-2*var(--ds-shell-pad))] overflow-y-auto rounded-(--ds-radius-overlay) border border-border bg-card text-card-foreground shadow-lg"
     >
       <QueryPanel
         titleId="notifications-panel-title"
@@ -225,7 +253,7 @@ export function NotificationPanel({ isOpen, onClose }: NotificationPanelProps) {
         contentClassName="space-y-0 px-0 py-0 sm:px-0"
       >
         <ScrollArea className="[&_[data-slot=scroll-area-viewport]]:max-h-[min(340px,50dvh)]">
-          <NotificationList notifications={notifications} />
+          <NotificationList notifications={notifications} onClose={onClose} />
         </ScrollArea>
         <footer className="border-t border-border bg-muted/40 px-3 py-2">
           <Button variant="ghost" size="sm" className="w-full text-xs" onClick={markAllRead}>

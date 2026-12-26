@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState } from 'react';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -23,7 +23,8 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { QueryPanel, type QueryPanelStatus } from '@/components/shared/query-panel';
-import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
+import { useSafeTranslations } from '@/i18n/provider';
+import { useQuietRefresh } from '@/hooks/use-quiet-refresh';
 import { useAppStore, type ViewType } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import { INSIGHT_TYPE_PRESENTATION } from './analytics-i18n';
@@ -164,45 +165,18 @@ function EmptyState({ filtered = false }: { filtered?: boolean }) {
 }
 
 // --- Main Component ---
-export function SmartInsights({ showValues = true }: { showValues?: boolean } = {}) {
-  const locale = useSafeLocale();
-  const [insights, setInsights] = useState<FinancialInsight[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+export function SmartInsights({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
+  const { data, loading, error, retry } = useQuietRefresh<FinancialInsight[]>('/api/insights', refreshCounter);
   const [activeTab, setActiveTab] = useState('all');
-
-  const fetchInsights = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(false);
-      const res = await fetch('/api/insights');
-      if (!res.ok) {
-        setError(true);
-        return;
-      }
-      const data = await res.json();
-      setInsights(data);
-    } catch (e) {
-      console.error('Erro ao carregar insights:', e);
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void locale;
-    fetchInsights();
-  }, [fetchInsights, locale]);
 
   return (
     <SmartInsightsContent
-      insights={insights}
+      insights={data ?? []}
       loading={loading}
       error={error}
       activeTab={activeTab}
       onTabChange={setActiveTab}
-      onRetry={fetchInsights}
+      onRetry={retry}
       showValues={showValues}
     />
   );

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
 
 describe("GET /api/receipt - internacionalização pt/es/en, BRL e datas civis", () => {
   let tempDir: string;
@@ -27,6 +28,7 @@ describe("GET /api/receipt - internacionalização pt/es/en, BRL e datas civis",
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET } = await import("./route"));
   });
@@ -43,6 +45,15 @@ describe("GET /api/receipt - internacionalização pt/es/en, BRL e datas civis",
   afterAll(async () => {
     await localDb?.$disconnect();
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test('F4 recibo de transferência respeita o dia do instante local inclusive no histórico', async () => {
+    for (const [id, date] of [['nova', new Date(2026, 10, 1)], ['legado', new Date('2026-11-01T00:00:00Z')]] as const) {
+      await localDb.transaction.create({ data: { id, type: 'TRANSFER', amount: 15, description: 'Reserva', date } });
+      const response = await GET(new NextRequest(`http://localhost/api/receipt?type=transaction&id=${id}`));
+      expect((await response.json()).data.date).toStartWith(date.getDate() === 1 ? '01/11/2026' : '31/10/2026');
+      expect((await localDb.transaction.findUniqueOrThrow({ where: { id } })).date).toEqual(date);
+    }
   });
 
   test("emite recibo de transação em pt (default), es e en preservando BRL e rawType", async () => {

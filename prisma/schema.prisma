@@ -96,6 +96,7 @@ model Transaction {
   account     Account?   @relation(fields: [accountId], references: [id])
   cardId      String?
   card        Card?      @relation(fields: [cardId], references: [id])
+  recurringOrigin RecurringOccurrence?
 
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
@@ -171,6 +172,17 @@ model RecurringTransaction {
   cardId      String?
   card        Card?     @relation(fields: [cardId], references: [id])
   isActive    Boolean   @default(true)
+  revision    Int       @default(0)
+  scheduleAnchorDay String?
+  legacyFloorDay String?
+  legacyPauseWithoutStart Boolean @default(false)
+  expectedCategoryId String?
+  expectedAccountId String?
+  expectedCardId String?
+  retainedScheduleJson String?
+  pausedPreviousFrequency String?
+  openPause   RecurringOpenPause?
+  pauses      RecurringPause[]
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
@@ -178,6 +190,42 @@ model RecurringTransaction {
   @@index([accountId])
   @@index([categoryId])
   @@index([cardId])
+}
+
+model RecurringOpenPause {
+  recurringId String @id
+  recurring   RecurringTransaction @relation(fields: [recurringId], references: [id], onDelete: Cascade)
+  fromDay     String
+}
+
+model RecurringPause {
+  id          String @id @default(cuid())
+  recurringId String
+  recurring   RecurringTransaction @relation(fields: [recurringId], references: [id], onDelete: Cascade)
+  fromDay     String
+  untilDay    String
+
+  @@index([recurringId])
+}
+
+model RecurringOccurrence {
+  id                String @id @default(cuid())
+  recurringId       String
+  civilDay          String
+  financialDay      String
+  transactionId     String
+  liveTransactionId String? @unique
+  liveTransaction   Transaction? @relation(fields: [liveTransactionId], references: [id], onDelete: SetNull)
+  commandId         String
+
+  @@unique([recurringId, civilDay])
+  @@index([financialDay])
+}
+
+model RecurringProcessReceipt {
+  commandId  String @id
+  intentJson String
+  resultJson String
 }
 
 // =====================
@@ -390,4 +438,9 @@ model SavingsGoal {
   color             String    @default("#22c55e")
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
+}
+
+model AchievementMilestone {
+  id         String    @id
+  unlockedAt DateTime?
 }

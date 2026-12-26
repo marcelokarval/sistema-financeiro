@@ -1,4 +1,24 @@
 {
+  "quiet": {
+    "checkingDetail": "Comprobando los datos antes de permitir guardar…",
+    "retryDetail": "No se pudieron actualizar los datos. Se conservó tu borrador. Vuelve a consultar antes de guardar.",
+    "sources": {
+      "cards": { "error": "No se pudieron cargar las tarjetas.", "retry": "Intentar de nuevo: tarjetas", "empty": "No hay tarjetas registradas." },
+      "accounts": { "error": "No se pudieron cargar las cuentas.", "retry": "Intentar de nuevo: cuentas", "empty": "No hay cuentas registradas." },
+      "categories": { "error": "No se pudieron cargar las categorías.", "retry": "Intentar de nuevo: categorías", "empty": "No hay categorías disponibles." }
+    },
+    "principal": "Capital registrado", "open": "Pendiente", "total": "Total del calendario", "paid": "Pagado según el calendario",
+    "difference": "Diferencia entre calendario y capital", "monthly": "Cuota mensual", "rate": "Tasa informada", "range": "Primer y último vencimiento",
+    "schedule": "El calendario usa la cuota mensual indicada. La tasa no simula intereses y no se debitará ninguna cuenta.",
+    "selected": "Cuota seleccionada", "next": "Próxima cuota", "nextDue": "Próximo vencimiento", "agenda": "Calendario completo", "today": "Hoy",
+    "plan": "Plan", "status": "Estado", "count": "Cuotas pagadas", "action": "Acción", "view": "Ver plan",
+    "edit": "Editar plan", "editHint": "Cambiar la descripción o la tasa no altera los vencimientos ni los importes del calendario.", "save": "Guardar",
+    "updated": "Plan actualizado.", "updateFailed": "No se pudo confirmar el cambio.", "remove": "Se eliminará todo el calendario. Los saldos no cambian.",
+    "order": "Ordenar", "name": "Nombre", "largest": "Mayor importe registrado", "search": "Buscar en Cuotas", "filtered": "No se encontraron planes. Ajusta los filtros.",
+    "register": "Registrar un pago ya realizado", "effect": "Se marcará la cuota como pagada y se actualizará el recuento, sin debitar la cuenta ni hacer un pago bancario.",
+    "invalidDate": "Indica una fecha de pago válida hasta hoy.", "missing": "Cuota no encontrada. Vuelve a la lista para comprobar el registro.",
+    "noNext": "Sin próximo vencimiento.", "notFound": "Plan no encontrado."
+  },
   "title": "Cuotas y financiamientos",
   "subtitle": "Sigue tus planes y pagos",
   "loading": "Cargando planes…",
@@ -102,9 +122,9 @@
     "label": "Cuota {number} de {total}",
     "dueDate": "Vencimiento: {date}",
     "paidOn": "Pagada el {date}",
-    "payAriaLabel": "Pagar cuota {number} de {total}",
+    "payAriaLabel": "Registrar pago de la cuota {number} de {total}",
     "paying": "Pagando…",
-    "pay": "Pagar"
+    "pay": "Registrar pago"
   },
   "editor": {
     "closeLabel": "Cerrar formulario",

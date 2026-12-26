@@ -70,6 +70,7 @@
     "toasts": {
       "nameRequired": "Goal name is required",
       "targetPositive": "Target amount must be greater than zero",
+      "currentInvalid": "Enter a nonnegative current amount with up to two decimal places.",
       "saveError": "Error saving goal",
       "updated": "Goal updated successfully!",
       "created": "Goal created successfully!",
@@ -200,6 +201,7 @@
       "progressAria": "Goal progress for {name}",
       "currentAndTarget": "Current: {current} · Target: {target}",
       "remaining": "Remaining",
+      "subcentRemaining": "Less than {amount}",
       "monthlyContribution": "Monthly contribution",
       "perMonth": "{value}/mo",
       "approxMonths": "{count, plural, one {~# month} other {~# months}}",
@@ -234,6 +236,10 @@
     }
   },
   "monthlyBudget": {
+    "heading": "Budget",
+    "notFound": "No limit found on refresh.",
+    "readLimit": "Limit on file: {amount}.",
+    "scope": "Current month · categories with limits",
     "title": "Monthly budget",
     "currentMonth": "Current month · {month}.",
     "newLimit": "New limit",
@@ -243,8 +249,8 @@
     "emptyDescription": "Set spending limits by category to track your month.",
     "summary": {
       "totalBudget": "Total budget",
-      "totalSpent": "Total spent",
-      "available": "Available"
+      "totalSpent": "Spending in these categories",
+      "available": "Net budget headroom · not cash"
     },
     "overBudgetPrefix": "Warning:",
     "overBudgetMessage": "total monthly budget exceeded by {amount}.",
@@ -253,8 +259,8 @@
       "actionsAria": "Limit actions for {category}",
       "edit": "Edit",
       "delete": "Delete",
-      "usedPct": " · {pct}% used",
-      "exceededBy": "Exceeded by {amount}",
+      "usedPct": "{pct} used",
+      "exceededBy": "{amount} over the limit",
       "remaining": "{amount} left",
       "status": {
         "exceeded": "Exceeded",
@@ -286,6 +292,18 @@
       "editTitle": "Edit Budget",
       "createTitle": "New Budget",
       "description": "Enter the category, amount, and limit period.",
+      "editDescription": "Only the amount of this limit will change.",
+      "categoryError": "Could not load categories.",
+      "destinationDeletion": {
+        "pending": "The deletion for {month} {year} is in progress.",
+        "uncertain": "The deletion for {month} {year} has not been confirmed.",
+        "checking": "Checking the deletion for {month} {year}…",
+        "refreshing": "Refreshing the list for {month} {year} after the deletion.",
+        "readback": "The deletion for {month} {year} was confirmed, but the list could not be refreshed."
+      },
+      "loadingCategories": "Loading categories…",
+      "noCategories": "Add an expense category to create a limit.",
+      "preview": "Monthly limit of {amount}. Account balances are unaffected.",
       "cancel": "Cancel",
       "saving": "Saving...",
       "update": "Update",
@@ -323,7 +341,9 @@
       "withinTarget": "Within target",
       "usagePrefix": "of {target} available · {pct}% of daily target used",
       "progressLabel": "Daily target usage",
-      "noSpending": "No spending yet"
+      "noSpending": "No spending yet",
+      "splitMonthDays": "Local day: {localDay} · Bahia: {recurringDay} (summary only)",
+      "originDays": "Bahia: {recurringDay} · Local: {localDay}"
     },
     "targetsTitle": "Challenge targets",
     "row": {
@@ -342,7 +362,11 @@
       "low": "Your savings rate is low. How about trimming unnecessary spending over these {days, plural, one {# day} other {# days}}?",
       "negative": "Your expenses exceeded your income. Review your spending and look for ways to save."
     },
-    "footerSummary": "Income: {income} · Expenses: {expenses} · {elapsed} of {total} days"
+    "footerSummary": "Income: {income} · Expenses: {expenses} · {elapsed} of {total} days",
+    "otherMonth": {
+      "title": "{month} summary · Bahia",
+      "summary": "Income: {income} · Expenses: {expense} · Savings: {savings}"
+    }
   },
   "insights": {
     "title": "Smart insights",

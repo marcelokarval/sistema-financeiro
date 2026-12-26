@@ -2,7 +2,38 @@
   "maskedValue": "R$ ••••••",
   "dialogCloseLabel": "Close form",
   "noneOption": "None",
+  "cancel": "Cancel",
+  "privacy": {
+    "title": "Amounts hidden",
+    "description": "To continue, show amounts throughout the app. Copies and files include full amounts.",
+    "reveal": "Show amounts"
+  },
+  "filters": {
+    "search": "Search",
+    "title": "Filters",
+    "close": "Close filters",
+    "apply": "Apply filters",
+    "clear": "Clear filters",
+    "remove": "Remove filter: {label}",
+    "count": "{count} of {total}"
+  },
+  "feedback": {
+    "listFailed": "Could not refresh the list. Check it again before confirming.",
+    "recordUnavailable": "The selected record is unavailable for this action. Check the list again.",
+    "pending": "Saving…",
+    "rejected": "Could not save. Check the details and try again.",
+    "uncertain": "Could not confirm the operation. Check the record before trying again.",
+    "checking": "Checking records…",
+    "checked": "List updated. Check whether the operation was recorded before trying again.",
+    "refreshing": "Saved. Updating the list…",
+    "readback": "Saved. Could not update the list.",
+    "lastReading": "Showing the last available data.",
+    "saved": "Saved. List updated.",
+    "refresh": "Refresh list",
+    "check": "Check record"
+  },
   "queryPanel": {
+    "filtered": "No results match these filters.",
     "loading": "Loading…",
     "error": "Could not load data.",
     "empty": "No data available.",

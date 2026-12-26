@@ -16,15 +16,18 @@
     "deleteAriaLabel": "Delete {description}"
   },
   "errors": {
+    "notFound": "The selected recurring transaction is no longer available.",
+    "lookups": "Could not load categories, accounts or cards.",
     "loadList": "Could not load recurring transactions.",
     "toggleStatus": "Error changing status",
-    "validation": "Fill in description and amount properly",
+    "validation": "Enter a description, a positive amount and the next date.",
     "save": "Error saving recurring transaction",
     "delete": "Error deleting",
     "process": "Error processing",
     "processTransactions": "Error processing transactions"
   },
   "toast": {
+    "processedCount": "{count, plural, =0 {# entries recorded.} one {# entry recorded.} other {# entries recorded.}}",
     "paused": "Transaction paused",
     "activated": "Transaction activated",
     "updated": "Recurring transaction updated!",
@@ -33,6 +36,7 @@
     "processed": "Processing complete"
   },
   "summary": {
+    "scope": "One occurrence per active record, regardless of frequency. No automatic bank debits.",
     "ariaLabel": "Recurring summary",
     "activeIncome": "Active income",
     "activeExpenses": "Active expenses",
@@ -62,7 +66,8 @@
     "closeLabel": "Close",
     "createTitle": "New Recurring Transaction",
     "editTitle": "Edit Recurring Transaction",
-    "createDescription": "Set up a new automatically repeating transaction",
+    "createDescription": "Set the frequency and next date.",
+    "effect": "Saving changes the schedule. Entries are only recorded when you process recurring transactions.",
     "editDescription": "Update recurring transaction details",
     "cancel": "Cancel",
     "saving": "Saving…",
@@ -79,6 +84,10 @@
     "accountLabel": "Account",
     "cardLabel": "Card",
     "selectPlaceholder": "Select..."
+  },
+  "process": {
+    "title": "Process recurring transactions?",
+    "effect": "For each active recurring transaction due by today, the app records one entry, advances the next date and adjusts the linked account balance, if any. No bank operation takes place."
   },
   "delete": {
     "title": "Delete Recurring Transaction",

@@ -13,6 +13,7 @@ export interface InvestmentDraft {
   type: string;
   description: string;
   investedAmount: string;
+  currentBalance?: string;
   yieldRate: string;
   brokerage: string;
   ticker: string;
@@ -24,6 +25,9 @@ interface InvestmentEditorProps {
   mode: 'create' | 'edit-portfolio' | 'edit-detail';
   open: boolean;
   saving: boolean;
+  blocked?: boolean;
+  rejected?: boolean;
+  feedback?: React.ReactNode;
   form: InvestmentDraft;
   accounts: readonly { id: string; name: string }[];
   categories: readonly { id: string; name: string }[];
@@ -34,7 +38,7 @@ interface InvestmentEditorProps {
 }
 
 export function InvestmentEditor({
-  mode, open, saving, form, accounts, categories, onFieldChange, onOpenChange, onCloseAutoFocus, onSave,
+  mode, open, saving, blocked = false, rejected, feedback, form, accounts, categories, onFieldChange, onOpenChange, onCloseAutoFocus, onSave,
 }: InvestmentEditorProps) {
   const t = useSafeTranslations('investments');
   const tShared = useSafeTranslations('shared');
@@ -47,7 +51,9 @@ export function InvestmentEditor({
       onOpenChange={onOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       closeLabel={t('editor.closeLabel')}
-      contentClassName="motion-reduce:animate-none max-h-[calc(100dvh-2rem)] overflow-y-auto"
+      contentClassName="motion-reduce:animate-none"
+      pending={saving}
+      rejected={rejected}
       title={isEditing ? t('editor.editTitle') : t('editor.createTitle')}
       description={
         isEditing
@@ -59,7 +65,7 @@ export function InvestmentEditor({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t('editor.cancel')}
           </Button>
-          <Button disabled={saving} onClick={onSave}>
+          <Button disabled={saving || blocked} onClick={onSave}>
             {saving ? t('editor.saving') : isEditing ? t('editor.save') : t('editor.create')}
           </Button>
         </>
@@ -102,24 +108,28 @@ export function InvestmentEditor({
           <div>
             <Label htmlFor="investment-form-investedAmount">{t('editor.investedAmountLabel')}</Label>
             <Input id="investment-form-investedAmount"
-              type="number"
-              step="0.01"
+              inputMode="decimal"
               value={form.investedAmount}
               onChange={(e) => onFieldChange('investedAmount', e.target.value)}
               placeholder={fromDetail ? undefined : t('editor.decimalPlaceholder')}
             />
           </div>
+          {!isEditing && <div>
+            <Label htmlFor="investment-form-currentBalance">{t('editor.balance')}</Label>
+            <Input id="investment-form-currentBalance" inputMode="decimal" value={form.currentBalance ?? ''}
+              onChange={e => onFieldChange('currentBalance', e.target.value)} placeholder={t('editor.decimalPlaceholder')} />
+          </div>}
           <div>
             <Label htmlFor="investment-form-yieldRate">{t('editor.yieldRateLabel')}</Label>
             <Input id="investment-form-yieldRate"
-              type="number"
-              step="0.01"
+              inputMode="decimal"
               value={form.yieldRate}
               onChange={(e) => onFieldChange('yieldRate', e.target.value)}
               placeholder={fromDetail ? undefined : t('editor.decimalPlaceholder')}
             />
           </div>
         </div>
+        <p className="text-xs text-muted-foreground">{t('summary.formula')} {t('entryEditor.noAccount')}</p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <Label htmlFor="investment-form-brokerage">{t('editor.brokerageLabel')}</Label>
@@ -176,6 +186,7 @@ export function InvestmentEditor({
             </SelectContent>
           </Select>
         </div>
+        {feedback}
       </div>
     </FinanceFormDialogShell>
   );

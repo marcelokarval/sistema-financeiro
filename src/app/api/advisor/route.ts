@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import ZAI from "z-ai-web-dev-sdk";
 import { db } from "@/lib/db";
 import { parseJsonBodyLocalized } from "@/lib/api-validation";
+import { bahiaToday } from "@/lib/recurring-calendar";
+import { offsetCivilDay, readTransactionSnapshot, recurringFinancialDay, recurringMonthRange, transactionDayWhere, transactionOrigin, unionPeriodKeys } from "@/lib/transaction-day";
 import {
   apiErrorResponse,
   formatServerCurrencyBRL,
@@ -10,6 +12,7 @@ import {
   formatServerPurchaseDate,
   getApiMessages,
   resolveRequestLocale,
+  toMonthKey,
   translateApiMessage,
 } from "@/lib/server-i18n";
 
@@ -85,6 +88,10 @@ export async function POST(request: NextRequest) {
       59,
       999
     );
+    const recurringDay = bahiaToday(now);
+    const recurringMonth = recurringDay.slice(0, 7);
+    const monthlyRange = transactionDayWhere({ civil: recurringMonthRange(recurringMonth, 0), legacy: { gte: currentMonthStart, lte: currentMonthEnd } });
+    const recentRange = transactionDayWhere({ civil: { gte: offsetCivilDay(recurringDay, -30) }, legacy: { gte: thirtyDaysAgo } });
 
     const [
       accounts,
@@ -95,13 +102,13 @@ export async function POST(request: NextRequest) {
       monthExpenseTransactions,
       monthPurchases,
       budgetGoals,
-    ] = await Promise.all([
-      db.account.findMany({
+    ] = await readTransactionSnapshot(db, {}, tx => Promise.all([
+      tx.account.findMany({
         where: { isActive: true },
         select: { id: true, name: true, type: true, balance: true, color: true },
       }),
-      db.card.findMany({
-        where: { isActive: true },
+      tx.card.findMany({
+        where: { isActive: true, type: "CREDIT" },
         select: {
           id: true,
           name: true,
@@ -110,41 +117,35 @@ export async function POST(request: NextRequest) {
           currentBalance: true,
         },
       }),
-      db.transaction.findMany({
-        where: { date: { gte: thirtyDaysAgo } },
-        include: { category: true, account: true, card: true },
+      tx.transaction.findMany({
+        where: recentRange,
+        include: { category: true, account: true, card: true, recurringOrigin: transactionOrigin },
         orderBy: { date: "desc" },
         take: 30,
       }),
-      db.purchase.findMany({
+      tx.purchase.findMany({
         where: { date: { gte: thirtyDaysAgo } },
         include: { category: true, card: true },
         orderBy: { date: "desc" },
         take: 20,
       }),
-      db.transaction.findMany({
-        where: {
-          type: "INCOME",
-          date: { gte: currentMonthStart, lte: currentMonthEnd },
-        },
+      tx.transaction.findMany({
+        where: { AND: [{ type: "INCOME" }, monthlyRange] },
         include: { category: true },
       }),
-      db.transaction.findMany({
-        where: {
-          type: "EXPENSE",
-          date: { gte: currentMonthStart, lte: currentMonthEnd },
-        },
+      tx.transaction.findMany({
+        where: { AND: [{ type: "EXPENSE" }, monthlyRange] },
         include: { category: true },
-      }) as Promise<Array<{ amount: number; category?: { name: string } | null }>>,
-      db.purchase.findMany({
+      }),
+      tx.purchase.findMany({
         where: { date: { gte: currentMonthStart, lte: currentMonthEnd } },
         include: { category: true },
       }),
-      db.budgetGoal.findMany({
+      tx.budgetGoal.findMany({
         include: { category: true },
         orderBy: { createdAt: "desc" },
       }),
-    ]);
+    ]));
 
     const fmt = (v: number) => formatServerCurrencyBRL(v, locale);
     const otherCategoryLabel = translateApiMessage(locale, "advisor.otherCategory");
@@ -185,10 +186,9 @@ export async function POST(request: NextRequest) {
 
     const cardUtilization =
       totalCardLimit > 0 ? ((totalCardDebt / totalCardLimit) * 100).toFixed(0) : "0";
-    const monthLabel = formatServerMonthLabel(now, locale, {
-      month: "long",
-      year: "numeric",
-    });
+    const monthLabel = unionPeriodKeys([toMonthKey(now)], [recurringMonth]).map(month => (
+      formatServerMonthLabel(new Date(`${month}-01`), locale, { month: "long", year: "numeric", timeZone: "UTC" })
+    )).join(" – ");
     const balanceStatus = translateApiMessage(
       locale,
       monthNet >= 0 ? "advisor.statusSurplus" : "advisor.statusDeficit"
@@ -301,11 +301,9 @@ ${recentTransactions
       locale,
       `advisor.transactionTypes.${typeKey}`
     );
-    return `• [${typeLabel}] ${t.description}: ${fmt(t.amount)} (${formatServerDate(
-      t.date,
-      locale,
-      "date"
-    )})${t.category ? ` [${t.category.name}]` : ""}`;
+    const day = recurringFinancialDay(t.recurringOrigin);
+    const date = day ? formatServerDate(day, locale, "date", "UTC") : formatServerDate(t.date, locale, "date");
+    return `• [${typeLabel}] ${t.description}: ${fmt(t.amount)} (${date})${t.category ? ` [${t.category.name}]` : ""}`;
   })
   .join("\n")}
 

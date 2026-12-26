@@ -1,7 +1,16 @@
 {
   "loading": "Cargando tarjetas…",
   "title": "Tarjetas",
-  "subtitle": "Sigue facturas, límites y compras.",
+  "subtitle": "Límites, saldos declarados e historial de compras.",
+  "filters": {
+    "search": "Buscar en Tarjetas",
+    "all": "Todas",
+    "type": "Tipo",
+    "sort": "Ordenar",
+    "default": "Orden predeterminado",
+    "name": "Nombre",
+    "amount": "Mayor importe"
+  },
   "actions": {
     "newCard": "Nueva tarjeta",
     "backToCards": "Volver a tarjetas",
@@ -10,6 +19,10 @@
     "delete": "Eliminar"
   },
   "errors": {
+    "changed": "La tarjeta cambió. Cierra y revisa los datos actuales.",
+    "missing": "Tarjeta no encontrada.",
+    "invalidBalance": "Revisa el saldo declarado.",
+    "copy": "No se pudieron copiar los últimos dígitos.",
     "loadCards": "No se pudieron cargar las tarjetas.",
     "loadPurchases": "No se pudieron cargar las compras de la tarjeta.",
     "nameRequired": "El nombre de la tarjeta es obligatorio",
@@ -27,23 +40,30 @@
   },
   "summary": {
     "ariaLabel": "Posición de las tarjetas",
-    "totalBalance": "Total en facturas",
+    "totalBalance": "Saldo declarado",
+    "credit": "Solo crédito",
+    "formula": "Límite menos saldo declarado",
     "totalLimit": "Límite total"
   },
   "list": {
     "title": "Tarjetas registradas",
     "empty": "No hay tarjetas registradas. Usa “Nueva tarjeta” para empezar.",
     "openCardAria": "Abrir tarjeta {name}",
-    "copyNumberAria": "Copiar número enmascarado de {name}",
+    "copyNumberAria": "Copiar los últimos dígitos de {name}",
+    "more": "Más acciones de {name}",
+    "card": "Tarjeta",
+    "cycle": "Ciclo registrado",
+    "action": "Acción",
+    "open": "Abrir",
     "editCardAria": "Editar tarjeta {name}",
     "deleteCardAria": "Eliminar tarjeta {name}",
     "copied": "Copiado",
     "cycleDates": "Cierra día {closingDay} · Vence día {dueDay}",
-    "currentBalance": "Factura actual",
-    "available": "Disponible",
+    "currentBalance": "Saldo declarado",
+    "available": "Disponible estimado",
     "debitSubtitle": "Modalidad débito",
     "debitMode": "Débito al contado",
-    "debitNoCredit": "Movimientos vinculados al saldo de la cuenta"
+    "debitNoCredit": "Compras registradas en esta tarjeta"
   },
   "usage": {
     "high": "Uso elevado del límite",
@@ -51,9 +71,13 @@
   },
   "detail": {
     "positionAria": "Posición de la tarjeta",
-    "currentBalance": "Factura actual",
+    "currentBalance": "Saldo declarado",
+    "copy": "Copiar los últimos dígitos",
+    "history": "Ver compras de esta tarjeta",
+    "openPurchase": "Abrir compra",
+    "effect": "Historial completo. Las compras no actualizan el saldo declarado ni modifican ninguna cuenta.",
     "limit": "Límite",
-    "available": "Disponible",
+    "available": "Límite disponible estimado",
     "infoAria": "Datos de la tarjeta",
     "maskedNumber": "Número enmascarado",
     "type": "Tipo",
@@ -83,10 +107,14 @@
     "HIPER": "Hiper"
   },
   "deleteDialog": {
+    "links": "Compras: {purchases} · Transacciones: {transactions} · Planes: {plans} · Recurrencias: {recurring}",
     "title": "¿Eliminar tarjeta?",
-    "description": "Esta acción no se puede deshacer. Se conservará el historial de compras."
+    "description": "Se eliminará la tarjeta. Se conservarán los registros sin su vínculo con la tarjeta. Esta acción no se puede deshacer."
   },
   "editor": {
+    "balance": "Saldo declarado · BRL",
+    "credit": "Las compras no modifican el saldo declarado.",
+    "debit": "En débito, consulta las compras registradas en esta tarjeta.",
     "closeLabel": "Cerrar formulario",
     "editTitle": "Editar Tarjeta",
     "createTitle": "Nueva Tarjeta",

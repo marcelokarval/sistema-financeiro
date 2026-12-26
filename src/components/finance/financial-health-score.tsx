@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useQuietRefresh } from '@/hooks/use-quiet-refresh';
 import { Button } from '@/components/ui/button';
 import { FinanceMetric } from '@/components/shared/finance-metric';
 import { FinanceProgress } from '@/components/shared/finance-progress';
@@ -272,31 +272,9 @@ export function HealthBreakdown({ data, showValues = true }: { data: DashboardDa
   );
 }
 
-export function FinancialHealthScore({ showValues = true }: { showValues?: boolean } = {}) {
-  const locale = useSafeLocale();
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const fetchDashboard = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await fetch('/api/dashboard');
-      if (res.ok) setData(await res.json());
-      else setData(null);
-    } catch (e) {
-      console.error('Erro ao carregar dados da saúde financeira', e);
-      setData(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void locale;
-    fetchDashboard();
-  }, [fetchDashboard, locale]);
-
-  return <FinancialHealthContent data={data} loading={loading} onRetry={fetchDashboard} showValues={showValues} />;
+export function FinancialHealthScore({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
+  const { data, loading, retry } = useQuietRefresh<DashboardData>('/api/dashboard', refreshCounter);
+  return <FinancialHealthContent data={data} loading={loading} onRetry={retry} showValues={showValues} />;
 }
 
 export function FinancialHealthContent({

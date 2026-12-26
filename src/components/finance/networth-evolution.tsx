@@ -119,7 +119,7 @@ export function currentNetworthEvolution(
   return settled?.request === request ? settled.result : { status: 'loading' };
 }
 
-export function NetworthEvolution({ showValues = true }: { showValues?: boolean } = {}) {
+export function NetworthEvolution({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
   const locale = useSafeLocale();
   const [request, setRequest] = useState<NetworthRequest>({ months: 6 });
   const [settled, setSettled] = useState<NetworthResult | null>(null);
@@ -136,7 +136,7 @@ export function NetworthEvolution({ showValues = true }: { showValues?: boolean 
     const controller = new AbortController();
     void requestNetworthEvolution(request, controller.signal, setSettled);
     return () => controller.abort();
-  }, [request, locale]);
+  }, [request, locale, refreshCounter]);
 
   return (
     <NetworthEvolutionContent

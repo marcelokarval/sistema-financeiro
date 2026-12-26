@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setSystemTime, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AchievementBadges } from './achievement-badges';
@@ -181,7 +181,7 @@ test('budget-goals remove emoji do toast, usa grid responsivo e exibe retry em e
 test('savings-challenge remove emojis mortos, exibe retry em erro e persiste desafio em localStorage', () => {
   const src = readFileSync(new URL('./savings-challenge.tsx', import.meta.url), 'utf8');
   expect(src).not.toMatch(/emoji:|🚀|💪|🎯|💡|⚠️/);
-  const Content = (SavingsUI as Record<string, any>).SavingsChallengeContent;
+  const Content = SavingsUI.SavingsChallengeContent;
   expect(typeof Content).toBe('function');
   const errHtml = renderToStaticMarkup(<Content data={null} loading={false} onRetry={() => {}} />);
   expect(errHtml).toContain('Tentar novamente');
@@ -331,14 +331,18 @@ test('budget-goals e financial-health-score usam FinanceProgress com valor deter
 import type { ReactElement, ReactNode } from 'react';
 import { toast } from 'sonner';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent } from '@/components/ui/alert-dialog';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
+import { Select, SelectTrigger } from '@/components/ui/select';
 import { FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
+import { QuietFeedback } from '@/components/shared/quiet-feedback';
 import { BudgetGoalEditor } from './budget-goal-editor';
 import { MonthlyBudgetEditor } from './monthly-budget-editor';
 import { renderWithIntl } from '@/test-utils/intl';
 import { CANONICAL_LOCALES, type CanonicalLocale } from '@/i18n/config';
 import { getMessagesForLocale } from '@/i18n/messages';
 import { AppIntlBridgeContext } from '@/i18n/provider';
+import { useAppStore } from '@/lib/store';
 
 function ptUseContext(ctx: React.Context<unknown>, locale: CanonicalLocale = 'pt') {
   return ctx === AppIntlBridgeContext
@@ -353,7 +357,9 @@ function withPtIntlDispatcher<T>(fn: () => T, locale: CanonicalLocale = 'pt'): T
   const previous = internals.H;
   internals.H = {
     useContext: (ctx: React.Context<unknown>) => ptUseContext(ctx, locale),
+    useSyncExternalStore: (_: unknown, get: () => unknown) => get(),
     useId: () => 'test-id',
+    useRef: (current: unknown) => ({ current }),
     useMemo: (factory: () => unknown) => factory(),
     useCallback: (cb: unknown) => cb,
   };
@@ -393,6 +399,7 @@ async function exerciseWidget<T>(
   renderComponent: () => ReactNode,
   fetchImpl: (url: string, init?: RequestInit) => Promise<Response>,
   run: (render: () => ReactNode, requests: [string, string, BodyInit | null | undefined][], feedback: Array<{ kind: 'success' | 'error'; message: string }>) => Promise<T>,
+  commit?: (view: ReactNode) => void,
 ) {
   const dispatcher = (React as unknown as { __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown } }).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   const { H } = dispatcher;
@@ -417,6 +424,8 @@ async function exerciseWidget<T>(
     const pendingEffects: Array<{ index: number; effect: () => void | (() => void); deps?: readonly unknown[] }> = [];
     dispatcher.H = {
       useId: () => ':qa-budget:',
+      useDebugValue() {},
+      useSyncExternalStore: (_: unknown, get: () => unknown) => get(),
       useState(initial: unknown) {
         const i = stateIndex++;
         if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial;
@@ -443,6 +452,7 @@ async function exerciseWidget<T>(
     };
     try {
       const view = renderComponent();
+      commit?.(view);
       for (const { index, effect, deps } of pendingEffects) {
         effectsState[index]?.cleanup?.();
         const cleanup = effect();
@@ -517,7 +527,9 @@ test('BudgetGoalEditor adota FinanceFormDialogShell preservando retorno de foco,
   expect(fieldChanged).toEqual(['name', 'Nova Reserva']);
 
   dialog?.props.onOpenChange(false);
-  expect(cancelled).toBe(1);
+  expect(cancelled).toBe(0);
+  expect(findElement(element, e => e.props['aria-label'] === 'Fechar formulário')?.props.disabled).toBe(true);
+  expect(findElement(element, e => e.props['data-slot'] === 'finance-dialog-body')?.props.inert).toBe(true);
 });
 
 test('MonthlyBudgetEditor adota FinanceFormDialogShell com closeLabel localizado, sem bloquear autoFocus padrão e com w-full nos triggers', () => {
@@ -571,6 +583,431 @@ test('MonthlyBudgetEditor adota FinanceFormDialogShell com closeLabel localizado
   for (const match of editorSrc.matchAll(/<SelectTrigger\b[^>]*>/g)) {
     expect(match[0]).toContain('w-full');
   }
+});
+
+const goalEditor = (render: () => ReactNode) => findElement(render(), e => e.type === BudgetGoalEditor)!.props;
+const goalPanel = (render: () => ReactNode) => findElement(render(), e => e.type === BudgetUI.BudgetGoalsContent)!.props;
+function createDraft(render: () => ReactNode) {
+  goalPanel(render).onCreate({ currentTarget: null });
+  const editor = goalEditor(render);
+  editor.onFieldChange('name', 'Viagem');
+  editor.onFieldChange('targetAmount', '1.234,56');
+  editor.onFieldChange('currentAmount', '10,21');
+  return goalEditor(render);
+}
+
+test('F2 POST retido impede fechar, abrir outro rascunho e duplicar, inclusive no mesmo tick', async () => {
+  const held = Promise.withResolvers<Response>();
+  await exerciseWidget(() => BudgetGoalsWidget(), async (_, init) => init?.method ? held.promise : Response.json([]), async (render, requests) => {
+    const editor = createDraft(render);
+    const sending = editor.onSubmit();
+    editor.onOpenChange(false);
+    goalPanel(render).onCreate({ currentTarget: null });
+    const duplicate = editor.onSubmit();
+    expect(goalEditor(render).form.name).toBe('Viagem');
+    expect(goalEditor(render).open).toBe(true);
+    expect(requests.filter(([m]) => m === 'POST')).toHaveLength(1);
+    expect(JSON.parse(String(requests.at(-1)?.[2]))).toMatchObject({ targetAmount: 1234.56, currentAmount: 10.21 });
+    held.resolve(Response.json({}, { status: 201 }));
+    await Promise.all([sending, duplicate]);
+    expect(goalEditor(render).open).toBe(false);
+    createDraft(render);
+    await editor.onSubmit();
+    editor.onOpenChange(false);
+    expect(goalEditor(render).open).toBe(true);
+    expect(requests.filter(([m]) => m === 'POST')).toHaveLength(1);
+  });
+});
+
+for (const mode of ['503', 'transporte', 'GET após 201'] as const) {
+  test(`F2 ${mode}: somente releitura recupera a operação`, async () => {
+    let reads = 0;
+    await exerciseWidget(() => BudgetGoalsWidget(), async (url, init) => {
+      if (init?.method) {
+        if (mode === 'transporte') throw new Error('offline');
+        return new Response(null, { status: mode === '503' ? 503 : 201 });
+      }
+      if (url === '/api/budgets' && ++reads === 2) return new Response(null, { status: 503 });
+      return Response.json([]);
+    }, async (render, requests) => {
+      const before = createDraft(render);
+      await before.onSubmit();
+      await before.onSubmit();
+      expect(requests.filter(([m]) => m === 'POST')).toHaveLength(1);
+      expect(reads).toBe(mode === 'GET após 201' ? 2 : 1);
+      const feedback = () => findElement(render(), e => e.type === QuietFeedback)!.props;
+      expect(feedback().status).toBe(mode === 'GET após 201' ? 'readback' : 'uncertain');
+      if (reads === 1) await feedback().onReadback();
+      expect(goalEditor(render).form.name).toBe('Viagem');
+      await feedback().onReadback();
+      expect(reads).toBe(3);
+      expect(goalEditor(render).open).toBe(false);
+      expect(requests.filter(([m]) => m !== 'GET')).toHaveLength(1);
+    });
+  });
+}
+
+const goalF2 = { id: 'g', name: 'Reserva', description: 'Teste', targetAmount: 50.555, currentAmount: 1.235,
+  categoryId: null, category: null, startDate: '2026-01-01', endDate: null, isCompleted: false };
+
+for (const order of ['antes', 'depois'] as const) {
+  test.each([200, 503])(`R5 AC-READBACK: Atualizar lista termina ${order} de Recarregar (GET %i), só a leitura vigente resolve o POST`, async status => {
+    const initial = Array.from({ length: 6 }, (_, i) => ({ ...goalF2, id: `g${i}`, name: `Reserva ${i}` }));
+    const created = { ...goalF2, name: 'Viagem', targetAmount: 1234.56, currentAmount: 10.21 };
+    const updated = [created, ...initial];
+    const stale = Promise.withResolvers<Response>();
+    const latest = Promise.withResolvers<Response>();
+    let refreshCounter = 0, reads = 0;
+    await exerciseWidget(() => BudgetGoalsWidget({ refreshCounter }), async (url, init) => {
+      if (url === '/api/categories') return Response.json([]);
+      if (init?.method) return Response.json(created, { status: 201 });
+      // O transporte não respeita abort: as duas respostas continuam controláveis.
+      switch (++reads) {
+        case 1: return Response.json(initial);
+        case 2: return new Response(null, { status: 503 });
+        case 3: return stale.promise;
+        case 4: return latest.promise;
+        default: return Response.json(updated);
+      }
+    }, async (render, requests) => {
+      const html = () => renderWithIntl(<>{render()}</>, 'pt');
+      const retry = () => findElement(render(), e => e.type === QuietFeedback)!.props.onReadback();
+      const methods = () => requests.filter(([, url]) => url === '/api/budgets').map(([method]) => method);
+      await createDraft(render).onSubmit();
+      goalEditor(render).onOpenChange(false);
+      expect(html()).toContain('Atualizar lista');
+      const recovering = retry();
+      refreshCounter++;
+      render();
+      expect(methods()).toEqual(['GET', 'POST', 'GET', 'GET', 'GET']);
+      const finishStale = async () => {
+        stale.resolve(status === 200 ? new Response(null, { status: 503 }) : Response.json(initial));
+        await settle();
+      };
+      if (order === 'antes') await finishStale();
+      expect(html()).toContain('Gravado. Atualizando a lista');
+      expect(goalPanel(render).blocked).toBe(true);
+      latest.resolve(status === 200 ? Response.json(updated) : new Response(null, { status: 503 }));
+      await settle();
+      const assertCurrent = () => {
+        const content = html();
+        if (status === 200) {
+          expect(content.match(/<li\b/g)).toHaveLength(7);
+          expect(content).toContain('Viagem');
+          expect(content).toContain('Gravado. Lista atualizada.');
+          expect(content).not.toMatch(/Atualizar lista|Não foi possível/);
+          expect(goalPanel(render).blocked).toBe(false);
+        } else {
+          expect(content).toContain('Não foi possível carregar as metas de orçamento.');
+          expect(content).toContain('Atualizar lista');
+          expect(content).not.toMatch(/Lista atualizada|Nova Meta|Reserva 0/);
+          expect(goalPanel(render).blocked).toBe(true);
+        }
+      };
+      assertCurrent(); // Não aguardar o transporte obsoleto para liberar a operação.
+      if (order === 'depois') {
+        await finishStale();
+        assertCurrent();
+      }
+      await recovering;
+      expect(methods()).toEqual(['GET', 'POST', 'GET', 'GET', 'GET']);
+      if (status === 503) {
+        await retry();
+        expect(methods()).toEqual(['GET', 'POST', 'GET', 'GET', 'GET', 'GET']);
+        expect(html()).toContain('Gravado. Lista atualizada.');
+        expect(html()).toContain('Viagem');
+      }
+      goalPanel(render).onCreate({ currentTarget: null });
+      expect(goalEditor(render).open).toBe(true);
+      expect(requests.filter(([method]) => method !== 'GET')).toHaveLength(1);
+    });
+  });
+}
+
+test('R5 AC-WRITE: Recarregar não confirma POST incerto e só conclui a conferência iniciada pela pessoa', async () => {
+  let refreshCounter = 0, reads = 0;
+  const held = Promise.withResolvers<Response>();
+  await exerciseWidget(() => BudgetGoalsWidget({ refreshCounter }), async (url, init) => {
+    if (url === '/api/categories') return Response.json([]);
+    if (init?.method) return new Response(null, { status: 503 });
+    if (++reads === 3) return held.promise;
+    return Response.json([goalF2]);
+  }, async (render, requests) => {
+    const html = () => renderWithIntl(<>{render()}</>, 'pt');
+    await createDraft(render).onSubmit();
+    goalEditor(render).onOpenChange(false);
+    refreshCounter++;
+    render(); await settle();
+    expect(html()).toContain('Conferir registro');
+    expect(goalPanel(render).blocked).toBe(true);
+    const checking = findElement(render(), e => e.type === QuietFeedback)!.props.onReadback();
+    refreshCounter++;
+    render(); await settle();
+    expect(html()).toContain('Lista atualizada. Confira');
+    expect(html()).not.toContain('Gravado.');
+    expect(goalPanel(render).blocked).toBe(false);
+    held.resolve(new Response(null, { status: 503 }));
+    await checking;
+    expect(html()).toContain('Lista atualizada. Confira');
+    expect(requests.filter(([, url]) => url === '/api/budgets').map(([method]) => method)).toEqual(['GET', 'POST', 'GET', 'GET', 'GET']);
+  });
+});
+
+test.each([200, 503])('R4 AC-READBACK: nova atualização após PUT %i resolvido substitui a confirmação desde o início da consulta', async status => {
+  let refreshCounter = 0;
+  const next = Promise.withResolvers<Response>();
+  await exerciseWidget(() => BudgetGoalsWidget({ refreshCounter }), async (url, init) => {
+    if (url === '/api/categories') return Response.json([]);
+    if (init?.method) return new Response(null, { status });
+    return refreshCounter ? next.promise : Response.json([goalF2]);
+  }, async render => {
+    await goalPanel(render).onToggle(goalF2);
+    if (status === 503) await findElement(render(), e => e.type === QuietFeedback)!.props.onReadback();
+    expect(renderWithIntl(<>{render()}</>, 'pt')).toContain('Lista atualizada.');
+    refreshCounter++;
+    render();
+    expect(renderWithIntl(<>{render()}</>, 'pt')).not.toContain('Lista atualizada.');
+    next.resolve(Response.json([{ ...goalF2, name: 'Reserva atual' }]));
+    await settle();
+    const html = renderWithIntl(<>{render()}</>, 'pt');
+    expect(html).toContain('Reserva atual');
+    expect(html).not.toContain('Lista atualizada.');
+  });
+});
+
+// O host liga apenas os botões externos realmente renderizados antes dos efeitos.
+// A entrega dos eventos de Escape e X ao Dialog é verificada nos dois navegadores.
+function budgetFocusHost() {
+  const body = { name: 'BODY' };
+  const doc = { body, activeElement: body };
+  const button = (name: string) => ({ name, isConnected: true, ownerDocument: doc, focus() { doc.activeElement = this; } });
+  const create = button('Nova Meta'), retry = button('Atualizar lista'), other = button('Outro controle');
+  const connected = new Map<typeof create, React.Ref<typeof create>>();
+  const attach = (ref: React.Ref<typeof create> | undefined, node: typeof create | null) => {
+    if (typeof ref === 'function') ref(node);
+    else if (ref) ref.current = node;
+  };
+  const bind = (node: typeof create, control?: ViewElement) => {
+    const previous = connected.get(node);
+    const ref = control?.props.ref;
+    if (previous !== ref) attach(previous, null);
+    node.isConnected = !!control;
+    if (!control && doc.activeElement === node) doc.activeElement = body;
+    if (previous !== ref) attach(ref, node);
+    connected.set(node, ref);
+  };
+  const commit = (tree: ReactNode) => {
+    const feedback = React.Children.toArray((tree as ViewElement).props.children).find(
+      (child): child is ViewElement => React.isValidElement(child) && child.type === QuietFeedback);
+    const content = feedback && withPtIntlDispatcher(() => QuietFeedback(feedback.props as React.ComponentProps<typeof QuietFeedback>));
+    bind(retry, findElement(content, e => e.type === Button) ?? findElement(tree, e => e.type === Button && e.props.children === 'Tentar novamente'));
+    bind(create, findElement(tree, e => e.type === Button && React.Children.toArray(e.props.children).includes('Nova Meta')));
+  };
+  return { doc, create, retry, other, commit };
+}
+
+test('R4 AC-READBACK: Tentar novamente após erro na nova consulta mantém o foco na lista recuperada', async () => {
+  const { doc, create, retry, commit } = budgetFocusHost();
+  let failed = true;
+  await exerciseWidget(() => BudgetGoalsWidget(), async url => {
+    if (url === '/api/categories') return Response.json([]);
+    return failed ? new Response(null, { status: 503 }) : Response.json([goalF2]);
+  }, async render => {
+    expect(renderWithIntl(<>{render()}</>, 'pt')).toContain('Tentar novamente');
+    retry.focus();
+    failed = false;
+    await goalPanel(render).onRetry();
+    expect(goalPanel(render).goals).toEqual([goalF2]);
+    expect(doc.activeElement).toBe(create);
+  }, commit);
+});
+
+for (const exit of ['Escape', 'X'] as const) {
+  test(`R4 AC-READBACK: POST 201 → GET 503 → ${exit} transfere o foco à recuperação, inclusive após novo erro`, async () => {
+    const { doc, create, retry, other, commit } = budgetFocusHost();
+    let reads = 0;
+    const last = Promise.withResolvers<Response>();
+    await exerciseWidget(() => BudgetGoalsWidget(), async (url, init) => {
+      if (url === '/api/categories') return Response.json([]);
+      if (init?.method) return Response.json(goalF2, { status: 201 });
+      if (++reads === 1) return Response.json([]);
+      return reads < 4 ? new Response(null, { status: 503 }) : last.promise;
+    }, async (render, requests) => {
+      goalPanel(render).onCreate({ currentTarget: create });
+      goalEditor(render).onFieldChange('name', 'Reserva');
+      goalEditor(render).onFieldChange('targetAmount', '150');
+      await goalEditor(render).onSubmit();
+      const tree = render();
+      const dialog = findElement(tree, e => e.type === Dialog)!.props;
+      const content = findElement(tree, e => e.type === DialogContent)!.props;
+      expect(dialog.open).toBe(true);
+      expect(create.isConnected).toBe(false);
+      if (exit === 'X') {
+        const close = findElement(tree, e => e.type === DialogClose)!;
+        expect(close.props.children.props['aria-label']).toBe('Fechar formulário');
+        expect(close.props.children.props.disabled).toBe(false);
+      } else {
+        const escape = new Event('keydown', { cancelable: true });
+        content.onEscapeKeyDown?.(escape);
+        expect(escape.defaultPrevented).toBe(false);
+      }
+      dialog.onOpenChange(false);
+      const feedback = () => findElement(render(), e => e.type === QuietFeedback)!.props;
+      expect(renderWithIntl(<>{render()}</>, 'pt')).toContain('Atualizar lista');
+      expect(retry.isConnected).toBe(true);
+      content.onCloseAutoFocus(new Event('close', { cancelable: true }));
+      expect(doc.activeElement).toBe(retry);
+      const again = feedback().onReadback();
+      render();
+      await again;
+      expect(feedback().status).toBe('readback');
+      expect(doc.activeElement).toBe(retry);
+      const reading = feedback().onReadback();
+      render();
+      if (exit === 'X') other.focus();
+      last.resolve(Response.json([goalF2]));
+      await reading;
+      expect(feedback().status).toBe('saved');
+      expect(retry.isConnected).toBe(false);
+      expect(create.isConnected).toBe(true);
+      expect(doc.activeElement).toBe(exit === 'X' ? other : create);
+      expect(goalPanel(render).goals).toEqual([goalF2]);
+      expect(requests.filter(([, url]) => url === '/api/budgets').map(([method]) => method)).toEqual(['GET', 'POST', 'GET', 'GET', 'GET']);
+    }, commit);
+  });
+}
+
+test.each([200, 503])('R4 AC-READBACK: após fechar o editor, GET %i devolve foco a um controle conectado', async status => {
+  const { doc, create, retry, commit } = budgetFocusHost();
+  let reads = 0;
+  await exerciseWidget(() => BudgetGoalsWidget(), async (url, init) => {
+    if (url === '/api/categories') return Response.json([]);
+    if (init?.method) return new Response(null, { status: 201 });
+    if (++reads === 1) return Response.json([]);
+    return reads === 2 || status === 503 ? new Response(null, { status: 503 }) : Response.json([goalF2]);
+  }, async render => {
+    await createDraft(render).onSubmit();
+    goalEditor(render).onOpenChange(false);
+    const feedback = findElement(render(), e => e.type === QuietFeedback)!;
+    expect(retry.isConnected).toBe(true);
+    retry.focus();
+    const reading = feedback.props.onReadback();
+    render();
+    await reading;
+    render();
+    const target = status === 503 ? retry : create;
+    expect(target.isConnected).toBe(true);
+    expect(doc.activeElement).toBe(target);
+  }, commit);
+});
+
+test('R4 AC-READBACK: o retorno normal respeita outra escolha e a reabertura do editor', async () => {
+  const { doc, create, other, commit } = budgetFocusHost();
+  await exerciseWidget(() => BudgetGoalsWidget(), async () => Response.json([]), async render => {
+    const close = () => {
+      goalPanel(render).onCreate({ currentTarget: create });
+      const editor = goalEditor(render);
+      editor.onOpenChange(false);
+      render();
+      return () => editor.onCloseAutoFocus(new Event('close', { cancelable: true }));
+    };
+    close()();
+    expect(doc.activeElement).toBe(create);
+    const delayed = close();
+    other.focus();
+    delayed();
+    expect(doc.activeElement).toBe(other);
+    const previous = close();
+    goalPanel(render).onCreate({ currentTarget: create });
+    doc.activeElement = doc.body;
+    previous();
+    expect(doc.activeElement).toBe(doc.body);
+    expect(goalEditor(render).open).toBe(true);
+  }, commit);
+});
+
+test('F2 o editor ativo tem prioridade sobre ações da lista e a conferência recebe foco', async () => {
+  await exerciseWidget(() => BudgetGoalsWidget(), async (url, init) => init?.method
+    ? new Response(null, { status: 503 }) : Response.json(url === '/api/budgets' ? [goalF2] : []), async (render, requests) => {
+    const draft = createDraft(render);
+    await goalPanel(render).onToggle(goalF2);
+    await goalPanel(render).onDelete(goalF2);
+    expect(requests.every(([method]) => method === 'GET')).toBe(true);
+    await draft.onSubmit();
+    const footer = findElement(render(), e => e.type === FinanceFormDialogShell)!.props.footer;
+    expect(findElement(footer, e => e.type === QuietFeedback)?.props.status).toBe('uncertain');
+    let focused = false;
+    footer.props.ref?.({ querySelector: () => ({ focus: () => { focused = true; } }) });
+    expect(focused).toBe(true);
+  });
+});
+
+for (const operation of ['onDelete', 'onToggle'] as const) {
+  test(`F2 ${operation}: trava durante envio e conferência, não repete mutação`, async () => {
+    const held = Promise.withResolvers<Response>();
+    await exerciseWidget(() => BudgetGoalsWidget(), async (url, init) => init?.method ? held.promise : Response.json(url === '/api/budgets' ? [goalF2] : []), async (render, requests) => {
+      const invoke = goalPanel(render)[operation];
+      const sending = invoke(goalF2);
+      const duplicate = invoke(goalF2);
+      held.resolve(new Response(null, { status: 503 }));
+      await Promise.all([sending, duplicate]);
+      await invoke(goalF2);
+      expect(requests.filter(([m]) => m !== 'GET').map(([m]) => m)).toEqual([operation === 'onDelete' ? 'DELETE' : 'PUT']);
+      await findElement(render(), e => e.type === QuietFeedback)!.props.onReadback();
+      expect(requests.filter(([m, url]) => m === 'GET' && url === '/api/budgets')).toHaveLength(2);
+    });
+  });
+}
+
+test('F2 rejeita decimais parciais e preserva as casas não editadas no PUT nominal', async () => {
+  await exerciseWidget(() => BudgetGoalsWidget(), async (url, init) => init?.method ? Response.json({ error: 'Recusa' }, { status: 422 }) : Response.json(url === '/api/budgets' ? [goalF2] : []), async (render, requests) => {
+    const draft = createDraft(render);
+    draft.onFieldChange('currentAmount', '3,22x');
+    await goalEditor(render).onSubmit();
+    expect(requests.filter(([m]) => m !== 'GET')).toHaveLength(0);
+    draft.onOpenChange(false);
+    goalPanel(render).onEdit(goalF2, null);
+    goalEditor(render).onFieldChange('name', 'Praia');
+    await goalEditor(render).onSubmit();
+    expect(JSON.parse(String(requests.at(-1)?.[2]))).toEqual({ id: 'g', name: 'Praia' });
+    expect(goalEditor(render).form.name).toBe('Praia');
+    goalEditor(render).onFieldChange('name', 'Casa');
+    await goalEditor(render).onSubmit();
+    expect(JSON.parse(String(requests.at(-1)?.[2]))).toEqual({ id: 'g', name: 'Casa' });
+  });
+});
+
+test('BudgetGoalsWidget relê metas sem perder rascunho e uma resposta antiga não reverte o evento', async () => {
+  const base = { id: 'g1', name: 'Reserva', description: 'Inicial', targetAmount: 100, currentAmount: 30,
+    categoryId: null, category: null, startDate: '2026-01-01', endDate: null, isCompleted: false };
+  const previous = Promise.withResolvers<Response>();
+  let refreshCounter = 0;
+  let reads = 0;
+  await exerciseWidget(() => BudgetGoalsWidget({ refreshCounter }), async url => {
+    if (url === '/api/categories') return Response.json([]);
+    if (++reads === 2) return previous.promise;
+    return Response.json([{ ...base, currentAmount: reads === 1 ? 30 : 70 }]);
+  }, async (render, requests) => {
+    const row = () => findElement(render(), node => node.type === BudgetUI.BudgetGoalRow)!;
+    const editor = () => findElement(render(), node => node.type === BudgetGoalEditor)!;
+    row().props.onEdit(base, null);
+    editor().props.onFieldChange('name', 'Minha reserva');
+    editor().props.onFieldChange('targetAmount', '350');
+    refreshCounter++;
+    render();
+    expect(editor().props.open).toBe(true);
+    refreshCounter++;
+    render();
+    await settle();
+    expect(row().props.goal.currentAmount).toBe(70);
+    previous.resolve(Response.json([{ ...base, currentAmount: 40 }]));
+    await settle();
+    expect(row().props.goal.currentAmount).toBe(70);
+    expect(editor().props.open).toBe(true);
+    expect(editor().props.form).toMatchObject({ name: 'Minha reserva', targetAmount: '350' });
+    expect(requests.filter(([method, url]) => method === 'GET' && url === '/api/budgets')).toHaveLength(3);
+    expect(requests.every(([method]) => method === 'GET')).toBe(true);
+  });
 });
 
 test('BudgetGoalsWidget preserva diálogo, rascunho e ausência de GET em POST/PUT para 3 classes de falha', async () => {
@@ -631,6 +1068,44 @@ test('BudgetGoalsWidget preserva diálogo, rascunho e ausência de GET em POST/P
       );
     }
   }
+});
+
+test.each([
+  ['igual', 0.10 + 0.20, 'R$ 0,00 de folga', false],
+  ['abaixo', 0.29, 'R$ 0,01 de folga', false],
+  ['acima', 0.31, 'R$ 0,01 acima do limite', true],
+] as const)('orçamento soma e compara centavos na categoria e no mês: %s', async (_, spent, label, exceeded) => {
+  const item = { id: 'b', categoryId: 'c', categoryName: 'Livros', categoryColor: '', categoryIcon: '', amount: 0.30,
+    spent, remaining: 0.30 - spent, percentage: 100, isOverBudget: spent > 0.30 };
+  const other = { ...item, id: 'b2', categoryId: 'c2', categoryName: 'Outra', amount: 0.30, spent: 0.30, remaining: 0, isOverBudget: false };
+  await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(),
+    async url => Response.json(url === '/api/categories' ? [] : { budgets: [item, other] }),
+    async render => {
+      const html = renderWithIntl(<>{render()}</>, 'pt');
+      expect(html).toContain(label);
+      expect(html).not.toMatch(/0,00 acima|ultrapassado em R\$\s0,00|-R\$\s0,00/);
+      expect(html.includes('ultrapassado em R$ 0,01')).toBe(exceeded);
+    });
+});
+
+test.each([
+  ['gasto fracionário', 1.005, 1, '101% utilizado', 'R$ 0,01 acima do limite', '1,01', '1,00', true],
+  ['limite fracionário', 1, 1.005, '99% utilizado', 'R$ 0,01 de folga', '1,00', '1,01', false],
+  ['iguais após arredondamento', 1.005, 1.01, '100% utilizado', 'R$ 0,00 de folga', '1,01', '1,01', false],
+] as const)('orçamento compara o BRL exibido na linha e no total: %s', async (_, spent, amount, percent, difference, totalSpent, totalLimit, exceeded) => {
+  const item = { id: 'b', categoryId: 'c', categoryName: 'Livros', categoryColor: '', categoryIcon: '', amount,
+    spent, remaining: amount - spent, percentage: 100, isOverBudget: spent > amount };
+  await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(),
+    async url => Response.json(url === '/api/categories' ? [] : { budgets: [item] }),
+    async render => {
+      const html = renderWithIntl(<>{render()}</>, 'pt').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+      expect(html).toContain(`R$ ${totalSpent} / R$ ${totalLimit}`);
+      expect(html).toContain(percent);
+      expect(html).toContain(difference.replace(' ', ' '));
+      expect(html).toContain(`Gasto nas categorias R$ ${totalSpent}`);
+      expect(html).toContain(`Orçamento total R$ ${totalLimit}`);
+      expect(html.includes('ultrapassado em R$ 0,01')).toBe(exceeded);
+    });
 });
 
 test('MonthlyBudgetTracker retém diálogo e rascunho sem GET em HTTP não OK (JSON ou não-JSON) e erro de transporte em POST/PUT', async () => {
@@ -727,6 +1202,7 @@ test('GoalsDashboard, SavingsChallenge e AchievementBadges adotam FinanceProgres
       loading={false}
       onRetry={() => {}}
       data={{
+        activeMonthKey: '2027-02', localCutoffDay: '2027-02-20', recurringCutoffDay: '2027-02-20', otherMonth: null,
         currentMonthSavings: 0,
         dailyAverageExpense: 0,
         projectedMonthExpense: 0,
@@ -791,6 +1267,630 @@ test('Task 1.3: MonthlyBudgetTracker handleDelete trata resposta 503 não-JSON c
       expect(requests.filter(([m, u]) => m === 'GET' && u.startsWith('/api/monthly-budgets')).length).toBe(initialGets);
     },
   );
+});
+
+const monthlyLimit = { id: 'limite/1', categoryId: 'cat-casa', categoryName: 'Aluguel R$ 1.234,56',
+  categoryColor: '', categoryIcon: '', amount: 1234.56, spent: 100, remaining: 1134.56, percentage: 8, isOverBudget: false };
+
+function monthlyFocusHost() {
+  const body = { name: 'body' };
+  const doc = { body, activeElement: body, querySelector: () => null };
+  const control = (name: string) => ({ name, isConnected: false, disabled: false, ownerDocument: doc,
+    focus() { if (this.isConnected && !this.disabled) doc.activeElement = this; } });
+  const create = control('Novo limite');
+  const origin = control('Excluir da linha');
+  const section = control('Orçamento mensal');
+  const confirm = control('Excluir da confirmação');
+  const pending = control('Anúncio interno');
+  const other = control('Outra escolha');
+  other.isConnected = true;
+  let pendingRef: ((node: typeof pending | null) => void) | undefined;
+
+  function bind(node: typeof create, element?: ViewElement) {
+    node.isConnected = !!element;
+    node.disabled = !!element?.props.disabled;
+    if ((!node.isConnected || node.disabled) && doc.activeElement === node) doc.activeElement = body;
+    const ref = element?.props.ref;
+    if (ref && typeof ref !== 'function') ref.current = node;
+  }
+
+  function commit(tree: ReactNode) {
+    bind(section, findElement(tree, e => e.type === 'section'));
+    bind(create, findElement(tree, e => e.type === Button && React.Children.toArray(e.props.children).includes('Novo limite')));
+    bind(origin, findElement(tree, e => e.type === MonthlyBudgetUI.BudgetRow));
+    const dialog = findElement(tree, e => e.type === AlertDialog && e.props.open);
+    bind(confirm, findElement(dialog, e => e.type === AlertDialogAction));
+    const announcement = findElement(dialog, e => e.props.role === 'status' && typeof e.props.tabIndex === 'number');
+    bind(pending, announcement);
+    if (pendingRef !== announcement?.props.ref) {
+      pendingRef?.(null);
+      pendingRef = announcement?.props.ref;
+      pendingRef?.(pending);
+    }
+  }
+
+  const dialog = (tree: ReactNode) => findElement(tree, e => e.type === AlertDialog)!;
+  const content = (tree: ReactNode) => findElement(dialog(tree), e => e.type === AlertDialogContent)!;
+  const remove = (render: () => ReactNode) => {
+    origin.focus();
+    findElement(render(), e => e.type === MonthlyBudgetUI.BudgetRow)!.props.onDelete(origin);
+    const tree = render();
+    expect(dialog(tree).props.open).toBe(true);
+    return tree;
+  };
+  const submit = (tree: ReactNode) => {
+    confirm.focus();
+    findElement(dialog(tree), e => e.type === AlertDialogAction)!.props.onClick(new Event('click', { cancelable: true }));
+  };
+  const restore = (tree: ReactNode) => content(tree).props.onCloseAutoFocus(new Event('close', { cancelable: true }));
+  return { doc, create, origin, confirm, pending, other, commit, dialog, remove, submit, restore };
+}
+
+test('1.6 AC-BUDGET-RETURN: o anúncio focável da confirmação recebe o foco durante DELETE retido', async () => {
+  const host = monthlyFocusHost();
+  const write = Promise.withResolvers<Response>();
+  await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async (url, init) => init?.method === 'DELETE'
+    ? write.promise : Response.json(url === '/api/categories' ? [] : { budgets: [monthlyLimit] }), async (render, requests) => {
+    const opened = host.remove(render);
+    host.submit(opened);
+    const blocked = render();
+    expect(host.confirm.disabled).toBe(true);
+    expect(findElement(blocked, e => e.type === AlertDialogCancel)?.props.disabled).toBe(true);
+    expect(host.doc.activeElement).toBe(host.pending);
+    expect(host.pending.isConnected).toBe(true);
+    const announcement = findElement(host.dialog(blocked), e => e.props.role === 'status' && e.props.tabIndex === 0)!;
+    expect(renderWithIntl(announcement, 'pt')).toContain('Registrando…');
+    host.dialog(blocked).props.onOpenChange(false); // Escape entregue pelo Radix.
+    host.submit(opened); // Mesmo acionador, callback anterior ao bloqueio do DOM.
+    expect(host.dialog(render()).props.open).toBe(true);
+    expect(host.doc.activeElement).toBe(host.pending);
+    write.resolve(new Response(null, { status: 422 }));
+    await settle();
+    expect(host.dialog(render()).props.open).toBe(true);
+    expect(host.confirm.disabled).toBe(false);
+    expect(requests.filter(([method]) => method !== 'GET').map(([method, url]) => [method, url])).toEqual([
+      ['DELETE', '/api/monthly-budgets?id=limite%2F1'],
+    ]);
+  }, host.commit);
+});
+
+test.each(['imediato', 'retido', 'outra escolha no fechamento', 'outra escolha após fechar', 'erro'] as const)(
+  '1.6 AC-BUDGET-RETURN: Novo limite continua conectado e preserva a escolha com GET %s', async mode => {
+    const host = monthlyFocusHost();
+    const read = Promise.withResolvers<Response>();
+    let reads = 0;
+    await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async (url, init) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (url === '/api/categories') return Response.json([]);
+      if (++reads === 1) return Response.json({ budgets: [monthlyLimit] });
+      return reads === 2 && mode !== 'imediato' ? read.promise : Response.json({ budgets: [] });
+    }, async (render, requests) => {
+      const opened = host.remove(render);
+      host.submit(opened);
+      await settle();
+      const closed = render();
+      expect(host.dialog(closed).props.open).toBe(false);
+      const create = () => findElement(render(), e => e.type === Button && React.Children.toArray(e.props.children).includes('Novo limite'))!;
+      const assertBlocked = () => {
+        const button = create();
+        expect(button.props['aria-disabled']).toBe(true);
+        for (const detail of [0, 0, 1]) {
+          // Enter e Espaço nativos culminam em click com detail=0; ponteiro usa detail=1.
+          button.props.onClick({ detail, currentTarget: host.create, preventDefault() {} });
+        }
+        expect(findElement(render(), e => e.type === MonthlyBudgetEditor)?.props.open).toBe(false);
+      };
+      expect(host.create.isConnected).toBe(true);
+      expect(host.create.disabled).toBe(false);
+      if (mode === 'outra escolha no fechamento') host.other.focus();
+      host.restore(opened);
+      expect(host.doc.activeElement).toBe(mode === 'outra escolha no fechamento' ? host.other : host.create);
+      if (mode !== 'imediato') assertBlocked();
+      if (mode === 'outra escolha após fechar') host.other.focus();
+      read.resolve(mode === 'erro' ? new Response('corpo privado', { status: 503 }) : Response.json({ budgets: [] }));
+      await settle();
+      if (mode === 'erro') {
+        expect(host.doc.activeElement).toBe(host.create);
+        assertBlocked();
+        const tree = render();
+        const html = renderWithIntl(<>{tree}</>, 'pt');
+        expect(html).toContain('Atualizar lista');
+        expect(html).not.toMatch(/Nenhum orçamento definido|Defina limites de gastos|corpo privado/);
+        await findElement(tree, e => e.type === QuietFeedback && e.props.status === 'readback')!.props.onReadback();
+        expect(reads).toBe(3);
+      }
+      expect(create().props['aria-disabled']).not.toBe(true);
+      expect(host.create.isConnected).toBe(true);
+      expect(host.doc.activeElement).toBe(mode.startsWith('outra escolha') ? host.other : host.create);
+      expect(findElement(render(), e => e.type === MonthlyBudgetUI.BudgetRow)).toBeUndefined();
+      expect(requests.filter(([method]) => method !== 'GET')).toHaveLength(1);
+    }, host.commit);
+  },
+);
+
+test('1.6 AC-BUDGET-RETURN: Cancelar retorna à linha, sem gravação; callback antigo respeita outra abertura', async () => {
+  const host = monthlyFocusHost();
+  await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async url => Response.json(url === '/api/categories' ? [] : { budgets: [monthlyLimit] }), async (render, requests) => {
+    const opened = host.remove(render);
+    host.dialog(opened).props.onOpenChange(false);
+    render();
+    host.doc.activeElement = host.doc.body;
+    host.restore(opened);
+    expect(host.doc.activeElement).toBe(host.origin);
+    const old = host.remove(render);
+    host.dialog(old).props.onOpenChange(false);
+    render();
+    host.remove(render);
+    host.other.focus();
+    host.restore(old);
+    expect(host.doc.activeElement).toBe(host.other);
+    expect(host.dialog(render()).props.open).toBe(true);
+    expect(requests.filter(([method]) => method !== 'GET')).toHaveLength(0);
+  }, host.commit);
+});
+
+test('1.6 AC-BUDGET-RETURN: ocultar durante o DELETE não restaura a confirmação nem transfere o foco', async () => {
+  const host = monthlyFocusHost();
+  const write = Promise.withResolvers<Response>();
+  const before = useAppStore.getState();
+  try {
+    await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker({ showValues: useAppStore.getState().showValues }), async (url, init) => {
+      if (init?.method === 'DELETE') return write.promise;
+      return Response.json(url === '/api/categories' ? [] : { budgets: [monthlyLimit] });
+    }, async (render, requests) => {
+      const opened = host.remove(render);
+      host.submit(opened);
+      useAppStore.getState().setShowValues(false);
+      const masked = render();
+      expect(host.dialog(masked).props.open).toBe(false);
+      expect(renderWithIntl(<>{masked}</>, 'pt')).not.toMatch(/1\.234,56|Aluguel R\$ 1/);
+      host.other.focus();
+      host.restore(opened);
+      expect(host.doc.activeElement).toBe(host.other);
+      useAppStore.getState().setShowValues(true);
+      expect(host.dialog(render()).props.open).toBe(false);
+      write.resolve(new Response('resposta privada', { status: 503 }));
+      await settle();
+      const afterUncertain = render();
+      expect(host.dialog(afterUncertain).props.open).toBe(false);
+      expect(host.doc.activeElement).toBe(host.other);
+      const recovery = findElement(afterUncertain, e => e.type === QuietFeedback && e.props.status === 'uncertain')!;
+      expect(renderWithIntl(<>{afterUncertain}</>, 'pt')).toContain('Conferir registro');
+      expect(requests.filter(([, url]) => url.startsWith('/api/monthly-budgets')).map(([method]) => method)).toEqual(['GET', 'DELETE']);
+      await recovery.props.onReadback();
+      expect(host.doc.activeElement).toBe(host.other);
+      expect(requests.filter(([, url]) => url.startsWith('/api/monthly-budgets')).map(([method]) => method)).toEqual(['GET', 'DELETE', 'GET']);
+    }, host.commit);
+  } finally {
+    useAppStore.setState(before, true);
+  }
+});
+
+test('1.6 AC-BUDGET-RETURN: confirmação tardia do mês anterior não toma foco nem substitui o orçamento atual', async () => {
+  const host = monthlyFocusHost();
+  const write = Promise.withResolvers<Response>();
+  const february = { ...monthlyLimit, id: 'limite-2', categoryName: 'Fevereiro' };
+  setSystemTime(new Date('2026-01-15T12:00:00Z'));
+  try {
+    await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async (url, init) => {
+      if (init?.method === 'DELETE') return write.promise;
+      if (url === '/api/categories') return Response.json([]);
+      return Response.json({ budgets: url.includes('month=2&') ? [february] : [monthlyLimit] });
+    }, async (render, requests) => {
+      const opened = host.remove(render);
+      host.submit(opened);
+      setSystemTime(new Date('2026-02-15T12:00:00Z'));
+      render(); await settle();
+      expect(host.dialog(render()).props.open).toBe(false);
+      write.resolve(new Response(null, { status: 204 }));
+      await settle();
+      host.restore(opened);
+      expect(host.doc.activeElement).toBe(host.doc.body);
+      expect(findElement(render(), e => e.type === MonthlyBudgetUI.BudgetRow)?.props.budget.id).toBe('limite-2');
+      expect(renderWithIntl(<>{render()}</>, 'pt')).not.toContain('Limite não encontrado na consulta.');
+      expect(requests.filter(([method]) => method !== 'GET')).toHaveLength(1);
+    }, host.commit);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test.each([
+  { scenario: 'GET de janeiro bem-sucedido, fevereiro indisponível', outcome: 'saved', februaryFailed: true },
+  { scenario: 'GET de janeiro frustrado, fevereiro vazio válido', outcome: 'readback', februaryFailed: false },
+  { scenario: 'DELETE de janeiro inconclusivo, fevereiro vazio válido', outcome: 'uncertain', februaryFailed: false },
+  { scenario: 'troca durante GET de janeiro retido, fevereiro vazio válido', outcome: 'held', februaryFailed: false },
+] as const)('1.6 r1 AC-BUDGET-RETURN: $scenario', async ({ outcome, februaryFailed }) => {
+  const host = monthlyFocusHost();
+  const write = Promise.withResolvers<Response>();
+  const heldJanuary = Promise.withResolvers<Response>();
+  const january = '/api/monthly-budgets?month=1&year=2026';
+  const february = '/api/monthly-budgets?month=2&year=2026';
+  const januaryDate = new Date('2026-01-15T12:00:00Z');
+  let januaryReads = 0;
+  let recoveryReady = false;
+  setSystemTime(januaryDate);
+  try {
+    await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async (url, init) => {
+      if (init?.method === 'DELETE') return write.promise;
+      if (url === '/api/categories') return Response.json([]);
+      if (url === february) return februaryFailed ? new Response(null, { status: 503 }) : Response.json({ budgets: [] });
+      if (url !== january) throw new Error(`Consulta fora da fixture: ${url}`);
+      if (++januaryReads === 1) return Response.json({ budgets: [monthlyLimit] });
+      if (outcome === 'held' && januaryReads === 2) return heldJanuary.promise; // Transporte ignora cancelamento.
+      if ((outcome === 'held' || outcome === 'readback') && !recoveryReady) return new Response(null, { status: 503 });
+      return Response.json({ budgets: [] });
+    }, async (render, requests) => {
+      const calls = () => requests.filter(([, url]) => url.startsWith('/api/monthly-budgets')).map(([method, url]) => [method, url]);
+      const html = () => renderWithIntl(<>{render()}</>, 'pt');
+      const create = () => findElement(render(), e => e.type === Button && React.Children.toArray(e.props.children).includes('Novo limite'))!;
+      const editor = () => findElement(render(), e => e.type === MonthlyBudgetEditor)!;
+      const opened = host.remove(render);
+      host.submit(opened);
+      const deletion = ['DELETE', '/api/monthly-budgets?id=limite%2F1'];
+      if (outcome === 'held') {
+        write.resolve(new Response(null, { status: 204 }));
+        await settle();
+        expect(html()).toContain('Gravado. Atualizando a lista…');
+        expect(calls()).toEqual([['GET', january], deletion, ['GET', january]]);
+      }
+
+      setSystemTime(new Date('2026-02-15T12:00:00Z'));
+      render(); await settle();
+      expect(host.dialog(render()).props.open).toBe(false);
+      host.other.focus();
+      host.restore(opened);
+      expect(host.doc.activeElement).toBe(host.other);
+
+      if (outcome === 'held') heldJanuary.resolve(Response.json({ budgets: [] }));
+      else write.resolve(new Response(null, { status: outcome === 'uncertain' ? 503 : 204 }));
+      await settle();
+      const current = html();
+      expect(current).not.toMatch(/Gravado\.|Lista atualizada|Atualizar lista|Conferir registro|Registrando…|Aluguel|1\.234,56/);
+      if (februaryFailed) {
+        expect(current).toContain('Não foi possível carregar o orçamento.');
+        expect(current).not.toContain('Nenhum orçamento definido.');
+        expect(current).toContain('Tentar novamente');
+      } else {
+        expect(current).toContain('Nenhum orçamento definido.');
+        expect(current).not.toContain('Não foi possível carregar o orçamento.');
+      }
+      expect(host.doc.activeElement).toBe(host.other);
+      expect(host.create.disabled).toBe(false);
+      expect(create().props['aria-disabled']).not.toBe(true);
+      create().props.onClick({ currentTarget: host.create });
+      expect(editor().props.open).toBe(true);
+      expect(editor().props.form.month).toBe('2');
+      editor().props.onOpenChange(false);
+
+      const februaryCalls = outcome === 'held' ? [['GET', january], deletion, ['GET', january], ['GET', february]]
+        : [['GET', january], deletion, ['GET', february], ...(outcome === 'uncertain' ? [] : [['GET', january]])];
+      expect(calls()).toEqual(februaryCalls);
+      setSystemTime(januaryDate);
+      render(); await settle();
+      expect(calls()).toEqual([...februaryCalls, ['GET', january]]);
+      if (outcome === 'saved') {
+        expect(html()).toContain('Nenhum orçamento definido.');
+      } else {
+        const expected = outcome === 'uncertain' ? 'uncertain' : 'readback';
+        expect(html()).toContain(outcome === 'uncertain' ? 'Conferir registro' : 'Atualizar lista');
+        expect(html()).not.toMatch(/Nenhum orçamento definido|Defina limites de gastos/);
+        create().props.onClick({ currentTarget: host.create });
+        expect(editor().props.open).toBe(false);
+        findElement(render(), e => e.type === AlertDialogAction)!.props.onClick(new Event('click', { cancelable: true }));
+        recoveryReady = true;
+        const feedback = findElement(render(), e => e.type === QuietFeedback && e.props.status === expected)!;
+        await feedback.props.onReadback();
+        expect(calls()).toEqual([...februaryCalls, ['GET', january], ['GET', january]]);
+        expect(html()).toContain('Nenhum orçamento definido.');
+        expect(html()).not.toMatch(/Atualizar lista|Conferir registro/);
+      }
+      expect(calls().filter(([method]) => method !== 'GET')).toEqual([deletion]);
+      expect(host.doc.activeElement).toBe(host.other);
+    }, host.commit);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test('1.6 r1 AC-BUDGET-RETURN: uma exclusão de fevereiro não descarta a conferência de janeiro', async () => {
+  const host = monthlyFocusHost();
+  const january = '/api/monthly-budgets?month=1&year=2026';
+  const february = '/api/monthly-budgets?month=2&year=2026';
+  const januaryDate = new Date('2026-01-15T12:00:00Z');
+  const februaryLimit = { ...monthlyLimit, id: 'limite-2', categoryName: 'Fevereiro' };
+  setSystemTime(januaryDate);
+  try {
+    await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async (url, init) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 503 });
+      if (url === '/api/categories') return Response.json([]);
+      return Response.json({ budgets: [url === january ? monthlyLimit : februaryLimit] });
+    }, async (render, requests) => {
+      host.submit(host.remove(render));
+      await settle();
+      setSystemTime(new Date('2026-02-15T12:00:00Z'));
+      render(); await settle();
+      expect(findElement(render(), e => e.type === MonthlyBudgetUI.BudgetRow)?.props.disabled).toBe(false);
+      const februaryDialog = host.remove(render);
+      host.submit(februaryDialog);
+      await settle();
+      host.dialog(render()).props.onOpenChange(false);
+
+      setSystemTime(januaryDate);
+      render(); await settle();
+      expect(findElement(render(), e => e.type === MonthlyBudgetUI.BudgetRow)?.props.disabled).toBe(true);
+      await findElement(render(), e => e.type === QuietFeedback && e.props.status === 'uncertain')!.props.onReadback();
+      expect(findElement(render(), e => e.type === QuietFeedback && e.props.status === 'checked')).toBeDefined();
+
+      setSystemTime(new Date('2026-02-15T12:00:00Z'));
+      render(); await settle();
+      expect(findElement(render(), e => e.type === MonthlyBudgetUI.BudgetRow)?.props.disabled).toBe(true);
+      await findElement(render(), e => e.type === QuietFeedback && e.props.status === 'uncertain')!.props.onReadback();
+      expect(requests.filter(([, url]) => url.startsWith('/api/monthly-budgets')).map(([method, url]) => [method, url])).toEqual([
+        ['GET', january], ['DELETE', '/api/monthly-budgets?id=limite%2F1'],
+        ['GET', february], ['DELETE', '/api/monthly-budgets?id=limite-2'],
+        ['GET', january], ['GET', january], ['GET', february], ['GET', february],
+      ]);
+    }, host.commit);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test('1.6 r1 AC-BUDGET-RETURN: o editor de fevereiro não grava no mês ainda bloqueado de janeiro', async () => {
+  const host = monthlyFocusHost();
+  const write = Promise.withResolvers<Response>();
+  setSystemTime(new Date('2026-01-15T12:00:00Z'));
+  try {
+    await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async (url, init) => {
+      if (init?.method === 'DELETE') return write.promise;
+      if (init?.method === 'POST') return new Response(null, { status: 422 });
+      if (url === '/api/categories') return Response.json([{ id: 'cat-casa', name: 'Aluguel', color: '', icon: '', type: 'EXPENSE' }]);
+      return Response.json({ budgets: url.includes('month=1&') ? [monthlyLimit] : [] });
+    }, async (render, requests) => {
+      host.submit(host.remove(render));
+      setSystemTime(new Date('2026-02-15T12:00:00Z'));
+      render(); await settle();
+      findElement(render(), e => e.type === MonthlyBudgetUI.BudgetHeader)!.props.openCreateDialog(host.create);
+      const editor = () => findElement(render(), e => e.type === MonthlyBudgetEditor)!.props;
+      expect(editor().open).toBe(true);
+      editor().onFieldChange('categoryId', 'cat-casa');
+      editor().onFieldChange('amount', '200');
+      editor().onFieldChange('month', '1');
+      await editor().onSubmit();
+      expect(requests.filter(([method]) => method !== 'GET').map(([method]) => method)).toEqual(['DELETE']);
+      expect(editor().open).toBe(true);
+      host.other.focus();
+      write.resolve(new Response(null, { status: 503 }));
+      await settle();
+      expect(editor().open).toBe(true);
+      expect(editor().status).toBe('idle');
+      expect(editor().form.amount).toBe('200');
+      expect(host.doc.activeElement).toBe(host.other);
+      editor().onFieldChange('month', '2');
+      await editor().onSubmit();
+      expect(requests.filter(([method]) => method !== 'GET').map(([method]) => method)).toEqual(['DELETE', 'POST']);
+      expect(JSON.parse(String(requests.find(([method]) => method === 'POST')?.[2]))).toEqual({ categoryId: 'cat-casa', amount: 200, month: 2, year: 2026 });
+    }, host.commit);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test('1.6 AC-BUDGET-RETURN: concluir DELETE depois de desmontar não consulta nem interfere na nova visita', async () => {
+  const first = monthlyFocusHost();
+  const next = monthlyFocusHost();
+  const write = Promise.withResolvers<Response>();
+  const reads = (url: string) => Response.json(url === '/api/categories' ? [] : { budgets: [monthlyLimit] });
+  let previousDialog: ReactNode;
+  await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async (url, init) => init?.method === 'DELETE' ? write.promise : reads(url), async render => {
+    previousDialog = first.remove(render);
+    first.submit(previousDialog);
+    render();
+    first.commit(null); // Desmontagem do host e do portal da primeira visita.
+  }, first.commit);
+
+  await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async url => reads(url), async (render, requests) => {
+    next.remove(render);
+    next.confirm.focus();
+    write.resolve(new Response(null, { status: 204 }));
+    await settle();
+    first.restore(previousDialog);
+    expect(first.doc.activeElement).toBe(first.doc.body);
+    expect(next.doc.activeElement).toBe(next.confirm);
+    expect(next.dialog(render()).props.open).toBe(true);
+    expect(requests.filter(([, url]) => url.startsWith('/api/monthly-budgets')).map(([method]) => method)).toEqual(['GET']);
+  }, next.commit);
+});
+
+const destinationLabels = {
+  pt: { create: 'Criar', cancel: 'Cancelar', uncertain: 'A exclusão de Janeiro de 2026 ainda não foi confirmada.', readback: 'A exclusão de Janeiro de 2026 foi confirmada, mas não foi possível atualizar a lista.', check: 'Conferir registro', refresh: 'Atualizar lista' },
+  es: { create: 'Crear', cancel: 'Cancelar', uncertain: 'La eliminación de Enero de 2026 aún no se ha confirmado.', readback: 'La eliminación de Enero de 2026 se confirmó, pero no se pudo actualizar la lista.', check: 'Comprobar registro', refresh: 'Actualizar lista' },
+  en: { create: 'Create', cancel: 'Cancel', uncertain: 'The deletion for January 2026 has not been confirmed.', readback: 'The deletion for January 2026 was confirmed, but the list could not be refreshed.', check: 'Check record', refresh: 'Refresh list' },
+} as const;
+
+function budgetCreateUi(render: () => ReactNode, locale: CanonicalLocale = 'pt') {
+  const editor = () => (findElement(render(), e => e.type === MonthlyBudgetEditor) as ReactElement<React.ComponentProps<typeof MonthlyBudgetEditor>>).props;
+  const shell = () => {
+    const props = editor();
+    return withPtIntlDispatcher(() => MonthlyBudgetEditor(props), locale);
+  };
+  const select = (field: 'category' | 'month' | 'year') => findElement(shell().props.children, e => e.type === Select &&
+    !!findElement(e.props.children, node => node.type === SelectTrigger && node.props.id.endsWith(`-${field}`)))!;
+  const entry = (name: string) => findElement(shell().props.footer, e => e.type === Button && e.props.children === name)!;
+  const feedback = (name: string) => findElement(shell().props.children, e => e.type === Button && React.Children.toArray(e.props.children).includes(name));
+  const text = () => renderWithIntl(<>{shell().props.children}</>, locale);
+  return { editor, shell, select, entry, feedback, text };
+}
+
+const january26 = '/api/monthly-budgets?month=1&year=2026';
+const january25 = '/api/monthly-budgets?month=1&year=2025';
+const february26 = '/api/monthly-budgets?month=2&year=2026';
+const budgetDeleteCall = ['DELETE', '/api/monthly-budgets?id=limite%2F1'];
+const fixtureCategory = { id: 'cat-casa', name: 'Moradia', type: 'EXPENSE', color: '', icon: '' };
+const februaryFixture = { ...monthlyLimit, id: 'limite-fev', categoryName: 'Só fevereiro' };
+const budgetCalls = (requests: [string, string, BodyInit | null | undefined][]) =>
+  requests.filter(([, url]) => url.startsWith('/api/monthly-budgets')).map(([method, url]) => [method, url]);
+
+for (const mode of ['uncertain', 'readback'] as const) {
+  test.each(CANONICAL_LOCALES.map(locale => [locale] as const))(`1.6 r2 AC-BUDGET-DESTINATION: recupera ${mode} pelo mês e ano no editor (%s)`, async locale => {
+    const host = monthlyFocusHost();
+    const write = Promise.withResolvers<Response>();
+    const labels = destinationLabels[locale];
+    let januaryReads = 0;
+    setSystemTime(new Date('2026-01-15T12:00:00Z'));
+    try {
+      await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker(), async (url, init) => {
+        if (init?.method === 'DELETE') return write.promise;
+        if (url === '/api/categories') return Response.json([fixtureCategory]);
+        if (url === february26) return Response.json({ budgets: [februaryFixture] });
+        if (url !== january26) throw new Error(`Consulta não esperada: ${url}`);
+        if (++januaryReads === 1) return Response.json({ budgets: [monthlyLimit] });
+        return januaryReads <= (mode === 'readback' ? 3 : 2)
+          ? new Response('corpo privado', { status: 503 }) : Response.json({ budgets: [] });
+      }, async (render, requests) => {
+        host.submit(host.remove(render));
+        setSystemTime(new Date('2026-02-15T12:00:00Z'));
+        render(); await settle();
+        write.resolve(new Response(null, { status: mode === 'uncertain' ? 503 : 204 }));
+        await settle();
+        findElement(render(), e => e.type === MonthlyBudgetUI.BudgetHeader)!.props.openCreateDialog(host.create);
+        const ui = budgetCreateUi(render, locale);
+        expect(ui.editor().open).toBe(true);
+        ui.select('category').props.onValueChange('cat-casa');
+        findElement(ui.shell().props.children, e => typeof e.props.id === 'string' && e.props.id.endsWith('-amount'))!
+          .props.onChange({ target: { value: '200' } });
+        ui.select('month').props.onValueChange('1');
+        const before = [['GET', january26], budgetDeleteCall, ['GET', february26], ...(mode === 'readback' ? [['GET', january26]] : [])];
+        expect(budgetCalls(requests)).toEqual(before);
+        await ui.entry(labels.create).props.onClick(); // Exercita a guarda mesmo chamando o callback do botão desabilitado.
+        expect(budgetCalls(requests)).toEqual(before);
+        expect(ui.entry(labels.create).props.disabled).toBe(true);
+        expect(ui.text()).toContain(labels[mode]);
+        expect(ui.entry(labels.cancel).props.disabled).toBe(false);
+        expect(ui.select('month').props.disabled).toBe(false);
+        expect(ui.select('year').props.disabled).toBe(false);
+        const recover = mode === 'uncertain' ? labels.check : labels.refresh;
+        expect(ui.feedback(mode === 'uncertain' ? labels.refresh : labels.check)).toBeUndefined();
+        ui.select('year').props.onValueChange('2025');
+        expect(ui.entry(labels.create).props.disabled).toBe(false);
+        expect(ui.feedback(recover)).toBeUndefined();
+        ui.select('year').props.onValueChange('2026');
+        const controls = ui.shell().props.children;
+        findElement(controls, e => e.type === SelectTrigger && e.props.id.endsWith('-month'))!.props.ref.current = host.other;
+        const recoveryButton = findElement(controls, e => e.type === Button && React.Children.toArray(e.props.children).includes(recover))!;
+        host.create.focus();
+        const retry = recoveryButton.props.onClick({ currentTarget: host.create });
+        expect(host.doc.activeElement).toBe(host.other); // O mês permanece focável enquanto o botão de recuperação sai.
+        await retry;
+        expect(budgetCalls(requests)).toEqual([...before, ['GET', january26]]);
+        expect(ui.text()).toContain(labels[mode]);
+        expect(ui.text()).not.toContain('corpo privado');
+        expect(ui.entry(labels.create).props.disabled).toBe(true);
+        await ui.feedback(recover)!.props.onClick({ currentTarget: host.create });
+        expect(budgetCalls(requests)).toEqual([...before, ['GET', january26], ['GET', january26]]);
+        expect(ui.entry(labels.create).props.disabled).toBe(false);
+        expect(ui.feedback(recover)).toBeUndefined();
+        expect(ui.editor().form).toEqual({ amount: '200', categoryId: 'cat-casa', month: '1', year: '2026' });
+        expect(host.doc.activeElement).toBe(host.other);
+        expect(findElement(render(), e => e.type === MonthlyBudgetUI.BudgetRow)?.props.budget.id).toBe(februaryFixture.id);
+        expect(new Date().getMonth()).toBe(1);
+      }, host.commit);
+    } finally {
+      setSystemTime();
+    }
+  });
+}
+
+test('1.6 r2 AC-BUDGET-DESTINATION-SCOPE: leitura retida não libera outro ano nem toma foco da nova abertura', async () => {
+  const host = monthlyFocusHost();
+  const oldRead = Promise.withResolvers<Response>();
+  const actualWrite = Promise.withResolvers<Response>();
+  const previousStore = useAppStore.getState();
+  let januaryReads = 0;
+  setSystemTime(new Date('2025-01-15T12:00:00Z'));
+  try {
+    await exerciseWidget(() => MonthlyBudgetUI.MonthlyBudgetTracker({ showValues: useAppStore.getState().showValues }), async (url, init) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 503 });
+      if (init?.method === 'POST') return actualWrite.promise;
+      if (url === '/api/categories') return Response.json([fixtureCategory]);
+      if (url === january26 && ++januaryReads === 2) return oldRead.promise;
+      if (url === january25) return Response.json({ budgets: [{ ...monthlyLimit, id: 'limite-25' }] });
+      return Response.json({ budgets: url === february26 ? [februaryFixture] : [monthlyLimit] });
+    }, async (render, requests) => {
+      host.submit(host.remove(render));
+      await settle();
+      setSystemTime(new Date('2026-01-15T12:00:00Z'));
+      render(); await settle();
+      host.submit(host.remove(render));
+      await settle();
+      setSystemTime(new Date('2026-02-15T12:00:00Z'));
+      render(); await settle();
+      const begin = () => findElement(render(), e => e.type === MonthlyBudgetUI.BudgetHeader)!.props.openCreateDialog(host.create);
+      const ui = budgetCreateUi(render);
+      begin();
+      ui.select('month').props.onValueChange('1');
+      expect(ui.text()).toContain(destinationLabels.pt.uncertain);
+      const oldControls = ui.shell().props.children;
+      findElement(oldControls, e => e.type === SelectTrigger && e.props.id.endsWith('-month'))!.props.ref.current = host.other;
+      const stale = findElement(oldControls, e => e.type === Button && e.props.children === 'Conferir registro')!.props.onClick;
+      const read = stale({ currentTarget: host.create });
+      expect(ui.text()).toMatch(/Conferindo a exclusão.*2026/);
+      expect(ui.entry('Cancelar').props.disabled).toBe(false);
+      ui.select('year').props.onValueChange('2025');
+      ui.select('category').props.onValueChange('cat-casa');
+      findElement(ui.shell().props.children, e => typeof e.props.id === 'string' && e.props.id.endsWith('-amount'))!
+        .props.onChange({ target: { value: '719,35' } });
+      expect(ui.text()).toMatch(/exclusão de Janeiro de 2025/);
+      expect(ui.entry('Criar').props.disabled).toBe(true);
+      useAppStore.getState().setShowValues(false);
+      expect(ui.editor().open).toBe(false);
+      expect(ui.editor().form.amount).toBe('');
+      expect(ui.text()).not.toMatch(/719,35|exclusão de Janeiro/);
+      expect(renderWithIntl(<>{render()}</>, 'pt')).not.toMatch(/719,35|1\.234,56|exclusão de Janeiro/);
+      useAppStore.getState().setShowValues(true);
+      expect(ui.editor().form.amount).toBe('719,35');
+      ui.entry('Cancelar').props.onClick();
+      expect(ui.editor().open).toBe(false);
+      begin();
+      ui.select('month').props.onValueChange('1');
+      ui.select('year').props.onValueChange('2025');
+      host.other.focus();
+      oldRead.resolve(new Response(null, { status: 503 }));
+      await read;
+      expect(host.doc.activeElement).toBe(host.other);
+      host.create.focus();
+      await stale({ currentTarget: host.create });
+      expect(host.doc.activeElement).toBe(host.create);
+      expect(ui.editor().open).toBe(true);
+      expect(ui.editor().form).toEqual({ categoryId: '', amount: '', month: '1', year: '2025' });
+      expect(ui.text()).toMatch(/exclusão de Janeiro de 2025/);
+      expect(ui.feedback('Conferir registro')).toBeDefined();
+      const reads = [['GET', january25], ['DELETE', '/api/monthly-budgets?id=limite-25'], ['GET', january26], budgetDeleteCall, ['GET', february26], ['GET', january26]];
+      expect(budgetCalls(requests)).toEqual(reads);
+
+      ui.select('month').props.onValueChange('2');
+      ui.select('year').props.onValueChange('2026');
+      ui.select('category').props.onValueChange('cat-casa');
+      findElement(ui.shell().props.children, e => typeof e.props.id === 'string' && e.props.id.endsWith('-amount'))!
+        .props.onChange({ target: { value: '200' } });
+      expect(ui.entry('Criar').props.disabled).toBe(false);
+      const sent = ui.entry('Criar').props.onClick();
+      expect(ui.select('month').props.disabled).toBe(true);
+      expect(ui.select('year').props.disabled).toBe(true);
+      expect(ui.entry('Cancelar').props.disabled).toBe(true);
+      ui.entry('Cancelar').props.onClick();
+      expect(ui.editor().open).toBe(true);
+      expect(budgetCalls(requests)).toEqual([...reads, ['POST', '/api/monthly-budgets']]);
+      actualWrite.resolve(new Response(null, { status: 422 }));
+      await sent;
+      expect(ui.editor().form.amount).toBe('200');
+      expect(new Date().getMonth()).toBe(1);
+    }, host.commit);
+  } finally {
+    setSystemTime();
+    useAppStore.setState(previousStore, true);
+  }
 });
 
 test('renderiza orçamento, metas e saúde financeira em pt, es e en sem chaves cruas', () => {
@@ -862,13 +1962,14 @@ test('desafios, metas, conquistas, saúde financeira e orçamento mascaram valor
   expect(challengeVisibleHtml).toContain('Meta R$500.00');
   expect(challengeVisibleHtml).toContain('Atual R$0.00 (0.0%) até R$1,000.00');
 
-  const ChallengeContent = (SavingsUI as Record<string, any>).SavingsChallengeContent;
+  const ChallengeContent = SavingsUI.SavingsChallengeContent;
   const challengeHtml = renderToStaticMarkup(
     <ChallengeContent
       loading={false}
       onRetry={() => {}}
       showValues={false}
       data={{
+        activeMonthKey: '2027-02', localCutoffDay: '2027-02-20', recurringCutoffDay: '2027-02-20', otherMonth: null,
         currentMonthSavings: 1500, dailyAverageExpense: 45.5, projectedMonthExpense: 1365,
         projectedSavings: 1800, savingsRate: 33, daysRemaining: 10, daysInMonth: 30, daysElapsed: 20,
         income: 3000, totalExpenses: 910, todaySpending: 25, dailyTarget: 60, challengeTargets: [],

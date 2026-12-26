@@ -1,4 +1,16 @@
 {
+  "quiet": {
+    "value": "Recorded value", "registered": "Recorded payments", "difference": "Recorded difference", "basis": "Not the schedule balance",
+    "paid": "Sum of paid installments", "mismatch": "Recorded payments minus the sum of paid installments:",
+    "search": "Search consortiums", "name": "Consortium", "next": "Next installment", "status": "Status", "assembly": "Assembly", "action": "Action",
+    "notSet": "Not specified", "today": "Today", "view": "Open consortium", "agenda": "Full schedule", "more": "More actions for {description}",
+    "progress": "Recorded payments as a share of the recorded value of {description}", "notFound": "Consortium not found.",
+    "editHint": "Changes to registration and assembly details do not change payments or the schedule.", "invalidCount": "Enter a whole number from zero to 2,147,483,647.",
+    "estimatedRange": "First due date and estimated last due date",
+    "schedule": "This estimate uses your local time zone and may differ from the server calculation. Check the generated schedule after saving. The account is for reference only.",
+    "effect": "This adds the installment amount to recorded payments and updates the count without debiting an account or sending a bank payment.",
+    "remove": "The schedule and assembly details will be removed. Account balances will not change."
+  },
   "title": "Consortiums",
   "subtitle": "Track installments, payments, and assemblies.",
   "loading": "Loading consortiums…",

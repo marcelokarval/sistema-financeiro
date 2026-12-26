@@ -39,6 +39,24 @@ const get = async (query = "") => {
   return response.json();
 };
 
+test("carteira traz só a primeira aberta por data, sem deduzir número ou valor do plano", async () => {
+  await db.installmentPlan.create({ data: {
+    id: "p", description: "Plano", totalAmount: 300, installmentCount: 3, monthlyValue: 100,
+    installments: { create: [
+      { id: "paid", number: 1, amount: 100, status: "PAID", dueDate: new Date("2026-01-31") },
+      { id: "later", number: 2, amount: 105, dueDate: new Date("2026-03-31") },
+      { id: "first", number: 3, amount: 95, status: "OVERDUE", dueDate: new Date("2026-02-28") },
+    ] },
+  } });
+  const [row] = await get();
+  expect(row.nextInstallment).toEqual({ id: "first", installmentNumber: 3, amount: 95, dueDate: "2026-02-28T00:00:00.000Z" });
+  expect(row).not.toHaveProperty("installments");
+  expect(row._count.installments).toBe(3);
+  await db.installmentPlan.update({ where: { id: "p" }, data: { status: "CANCELLED" } });
+  expect((await get())[0]).toMatchObject({ status: "CANCELLED", nextInstallment: null });
+  expect((await get("?id=p")).installments).toHaveLength(3);
+});
+
 test("soma os valores reais sem confundir principal, parcelas pagas e saldo em aberto", async () => {
   await db.installmentPlan.create({ data: {
     id: "a", description: "Plano sintético", totalAmount: 1000, installmentCount: 10, monthlyValue: 120, paidInstallments: 9,
@@ -55,7 +73,38 @@ test("soma os valores reais sem confundir principal, parcelas pagas e saldo em a
   await db.installmentPlan.update({ where: { id: "a" }, data: { status: "COMPLETED", paidInstallments: 10 } });
   const complete = { totalAmount: 1000, metrics: { paidAmount: 1180, remainingAmount: 0, overdueCount: 0 } };
   expect((await get())[0]).toMatchObject(complete);
+  expect((await get())[0].nextInstallment).toBeNull();
   expect(await get("?id=a")).toMatchObject(complete);
+});
+
+test.each([
+  ["CANCELLED", true], ["COMPLETED", true], ["ACTIVE", false], ["OVERDUE", false],
+] as const)("plano %s com isActive=%o preserva histórico e somas sem sinalizar atraso operacional", async (status, isActive) => {
+  for (const id of ["closed", "active"]) {
+    await db.installmentPlan.create({ data: {
+      id, description: "Plano", totalAmount: 200, installmentCount: 2, monthlyValue: 100,
+      ...(id === "closed" ? { status, isActive } : {}),
+      installments: { create: [
+        { number: 1, status: "PAID", dueDate: new Date("2026-01-19"), amount: 95 },
+        { number: 2, status: "PENDING", dueDate: new Date("2026-02-19"), amount: 105 },
+      ] },
+    } });
+  }
+  const before = await db.installment.findMany({ orderBy: { id: "asc" } });
+  const rows = await get();
+  const metrics = { paidAmount: 95, remainingAmount: 105, overdueCount: 0 };
+  const closed = rows.find((row: { id: string }) => row.id === "closed");
+  const overdueIds = (await get("?status=OVERDUE")).map((row: { id: string }) => row.id);
+  const detail = await get("?id=closed");
+  expect({ overdueIds, list: closed.metrics, detail: detail.metrics, isOverdue: detail.installments[1].isOverdue })
+    .toEqual({ overdueIds: ["active"], list: metrics, detail: metrics, isOverdue: false });
+  expect(closed).toMatchObject({ status, isActive, metrics, nextInstallment: null });
+  expect(detail).toMatchObject({ status, isActive, metrics });
+  expect(detail.installments[1]).toMatchObject({ status: "PENDING", isOverdue: false });
+  const active = await get("?id=active");
+  expect(active.metrics).toEqual({ ...metrics, overdueCount: 1 });
+  expect(active.installments[1].isOverdue).toBe(true);
+  expect(await db.installment.findMany({ orderBy: { id: "asc" } })).toEqual(before);
 });
 
 test("atraso civil ignora hoje, futuras e pagas mesmo com status legado divergente", async () => {

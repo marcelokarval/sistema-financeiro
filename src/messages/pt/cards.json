@@ -1,7 +1,16 @@
 {
   "loading": "Carregando cartões…",
   "title": "Cartões",
-  "subtitle": "Acompanhe faturas, limites e compras.",
+  "subtitle": "Limites, saldos informados e histórico de compras.",
+  "filters": {
+    "search": "Buscar em Cartões",
+    "all": "Todos",
+    "type": "Tipo",
+    "sort": "Ordenar",
+    "default": "Ordem padrão",
+    "name": "Nome",
+    "amount": "Maior valor"
+  },
   "actions": {
     "newCard": "Novo cartão",
     "backToCards": "Voltar para cartões",
@@ -10,6 +19,10 @@
     "delete": "Excluir"
   },
   "errors": {
+    "changed": "O cartão mudou. Feche e confira os dados atuais.",
+    "missing": "Cartão não encontrado.",
+    "invalidBalance": "Confira o saldo informado.",
+    "copy": "Não foi possível copiar o final do cartão.",
     "loadCards": "Não foi possível carregar os cartões.",
     "loadPurchases": "Não foi possível carregar as compras do cartão.",
     "nameRequired": "Nome do cartão é obrigatório",
@@ -27,23 +40,30 @@
   },
   "summary": {
     "ariaLabel": "Posição dos cartões",
-    "totalBalance": "Total em faturas",
+    "totalBalance": "Saldo informado",
+    "credit": "Apenas crédito",
+    "formula": "Limite menos saldo informado",
     "totalLimit": "Limite total"
   },
   "list": {
     "title": "Cartões cadastrados",
     "empty": "Nenhum cartão cadastrado. Use “Novo cartão” para começar.",
     "openCardAria": "Abrir cartão {name}",
-    "copyNumberAria": "Copiar número mascarado de {name}",
+    "copyNumberAria": "Copiar final de {name}",
+    "more": "Mais ações de {name}",
+    "card": "Cartão",
+    "cycle": "Ciclo cadastrado",
+    "action": "Ação",
+    "open": "Abrir",
     "editCardAria": "Editar cartão {name}",
     "deleteCardAria": "Excluir cartão {name}",
     "copied": "Copiado",
     "cycleDates": "Fecha dia {closingDay} · Vence dia {dueDay}",
-    "currentBalance": "Fatura atual",
-    "available": "Disponível",
+    "currentBalance": "Saldo informado",
+    "available": "Disponível estimado",
     "debitSubtitle": "Modalidade débito",
     "debitMode": "Débito à vista",
-    "debitNoCredit": "Movimentação vinculada ao saldo da conta"
+    "debitNoCredit": "Compras registradas neste cartão"
   },
   "usage": {
     "high": "Uso elevado do limite",
@@ -51,9 +71,13 @@
   },
   "detail": {
     "positionAria": "Posição do cartão",
-    "currentBalance": "Fatura atual",
+    "currentBalance": "Saldo informado",
+    "copy": "Copiar final do cartão",
+    "history": "Ver compras deste cartão",
+    "openPurchase": "Abrir compra",
+    "effect": "Histórico completo. As compras não atualizam o saldo informado nem movimentam uma conta.",
     "limit": "Limite",
-    "available": "Disponível",
+    "available": "Limite disponível estimado",
     "infoAria": "Dados do cartão",
     "maskedNumber": "Número mascarado",
     "type": "Tipo",
@@ -83,10 +107,14 @@
     "HIPER": "Hiper"
   },
   "deleteDialog": {
+    "links": "Compras: {purchases} · Transações: {transactions} · Planos: {plans} · Recorrências: {recurring}",
     "title": "Excluir cartão?",
-    "description": "Esta ação não pode ser desfeita. O histórico de compras será preservado."
+    "description": "O cartão será removido. Os registros vinculados serão preservados sem o vínculo com este cartão. Não é possível desfazer."
   },
   "editor": {
+    "balance": "Saldo informado · BRL",
+    "credit": "As compras não alteram o saldo informado.",
+    "debit": "No débito, acompanhe as compras registradas neste cartão.",
     "closeLabel": "Fechar formulário",
     "editTitle": "Editar Cartão",
     "createTitle": "Novo Cartão",

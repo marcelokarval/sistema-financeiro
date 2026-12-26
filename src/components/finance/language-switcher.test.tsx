@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CANONICAL_LOCALES, LOCALE_COOKIE, LOCALE_METADATA } from '@/i18n/config';
-import { AppIntlBridgeContext, AppIntlProvider, AppLocaleSwitchContext, useSafeLocale } from '@/i18n/provider';
+import { AppIntlProvider, AppLocaleSwitchContext, useSafeLocale } from '@/i18n/provider';
 import { renderWithIntl } from '@/test-utils/intl';
 import { LocaleFlagIcon } from '@/components/shared/locale-flag-icon';
 import {
@@ -14,6 +14,16 @@ import {
   LanguageSwitcherOptionRow,
   applyLocaleSelection,
 } from './language-switcher';
+
+function installDocument(value: object) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value });
+  return () => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else Reflect.deleteProperty(globalThis, 'document');
+    expect(Object.getOwnPropertyDescriptor(globalThis, 'document')).toEqual(previous);
+  };
+}
 
 describe('LocaleFlagIcon e bandeiras SVG', () => {
   test('arquivos SVG decorativos existem em public/locale-flags/{pt,es,en}.svg', () => {
@@ -103,12 +113,8 @@ describe('LanguageSwitcher acessível e Quiet Financial OS', () => {
   test('applyLocaleSelection grava cookie apenas quando muda de idioma e dispara callback ou refresh', () => {
     const selected: string[] = [];
     let refreshed = 0;
-    const prevDoc = globalThis.document;
     const fakeDoc = { cookie: '' };
-    Object.defineProperty(globalThis, 'document', {
-      configurable: true,
-      value: fakeDoc,
-    });
+    const restoreDocument = installDocument(fakeDoc);
 
     try {
       applyLocaleSelection('es', 'es', (next) => selected.push(next), () => {
@@ -131,10 +137,7 @@ describe('LanguageSwitcher acessível e Quiet Financial OS', () => {
       expect(refreshed).toBe(1);
       expect(fakeDoc.cookie).toContain(`${LOCALE_COOKIE}=pt`);
     } finally {
-      Object.defineProperty(globalThis, 'document', {
-        configurable: true,
-        value: prevDoc,
-      });
+      restoreDocument();
     }
   });
 
@@ -160,9 +163,8 @@ describe('LanguageSwitcher acessível e Quiet Financial OS', () => {
       __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown };
     }).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
     const prevDispatcher = internals.H;
-    const prevDoc = globalThis.document;
     const fakeDoc = { cookie: '', documentElement: { lang: 'pt-BR' } };
-    Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDoc });
+    const restoreDocument = installDocument(fakeDoc);
 
     const states: unknown[] = [];
     const memos: Array<{ deps?: readonly unknown[]; value: unknown }> = [];
@@ -244,7 +246,7 @@ describe('LanguageSwitcher acessível e Quiet Financial OS', () => {
       expect(useSafeLocale()).toBe('pt');
     } finally {
       internals.H = prevDispatcher;
-      Object.defineProperty(globalThis, 'document', { configurable: true, value: prevDoc });
+      restoreDocument();
     }
   });
 });

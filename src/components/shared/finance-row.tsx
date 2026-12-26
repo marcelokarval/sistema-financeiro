@@ -1,12 +1,26 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt } from '@/lib/helpers';
+import { maskQuietText } from '@/lib/quiet-format';
 import { cn } from '@/lib/utils';
+import { QuietSensitive } from './quiet-feedback';
 
 export type FinanceRowTone = 'positive' | 'negative' | 'neutral';
 export type FinanceRowVariant = 'compact' | 'default' | 'timeline';
+
+/** Alternativas públicas: apenas conteúdo sem montantes, inclusive nos atributos e portais.
+ * Ações que revelam valores devem usar guard. Slots únicos também aparecem sem máscara. */
+export interface FinanceRowSafeSlots {
+  description?: string;
+  /** Acionador exclusivamente público, com o próprio rótulo protegido por QuietSensitive. */
+  publicTrigger?: boolean;
+  metadata?: string;
+  leading?: ReactNode;
+  actions?: ReactNode;
+  children?: ReactNode;
+}
 
 export interface FinanceRowProps {
   description: ReactNode;
@@ -17,6 +31,7 @@ export interface FinanceRowProps {
   leading?: ReactNode;
   actions?: ReactNode;
   children?: ReactNode;
+  safeSlots?: FinanceRowSafeSlots;
   showValues?: boolean;
   maskedValue?: string;
   showSign?: boolean;
@@ -27,7 +42,7 @@ export interface FinanceRowProps {
 const rowVariants: Record<FinanceRowVariant, string> = {
   compact: 'flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5',
   default: 'flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3',
-  timeline: 'flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-muted/30',
+  timeline: 'flex flex-wrap items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-muted/30',
 };
 
 const leadingWrapperVariants: Record<FinanceRowVariant, string> = {
@@ -51,7 +66,7 @@ const metadataVariants: Record<FinanceRowVariant, string> = {
 const amountVariants: Record<FinanceRowVariant, string> = {
   compact: 'ml-auto font-mono text-sm font-medium tabular-nums tracking-tight',
   default: 'mr-1 wrap-anywhere font-mono text-sm font-medium tabular-nums',
-  timeline: 'ml-2 whitespace-nowrap font-mono text-sm font-semibold tabular-nums',
+  timeline: 'ml-2 wrap-anywhere font-mono text-sm font-semibold tabular-nums',
 };
 
 const toneClasses: Record<FinanceRowTone, string> = {
@@ -59,10 +74,6 @@ const toneClasses: Record<FinanceRowTone, string> = {
   negative: 'text-[var(--ds-accent-danger)]',
   neutral: 'text-foreground',
 };
-
-function sanitizeMaskedLabel(label: string): string {
-  return label.replace(/\d+(?:[.,]\d+)*/g, '••••••');
-}
 
 /** Shared financial activity/transaction row with semantic tones, privacy mask, and optional action slots. */
 export function FinanceRow({
@@ -74,7 +85,8 @@ export function FinanceRow({
   leading,
   actions,
   children,
-  showValues = true,
+  safeSlots,
+  showValues: localValues = true,
   maskedValue,
   showSign = true,
   ariaLabel,
@@ -82,39 +94,54 @@ export function FinanceRow({
 }: FinanceRowProps) {
   const locale = useSafeLocale();
   const t = useSafeTranslations('shared');
-  const resolvedMaskedValue = maskedValue ?? (t.has('maskedValue') ? t('maskedValue') : 'R$ ••••••');
+  const resolvedMaskedValue = maskedValue && !/\d/.test(maskedValue) ? maskedValue : t('maskedValue');
   const resolvedTone: FinanceRowTone = tone ?? (amount >= 0 ? 'positive' : 'negative');
   const sign = !showSign || resolvedTone === 'neutral' ? '' : resolvedTone === 'positive' ? '+' : '−';
-  const displayAmount = showValues ? `${sign}${currencyFmt(Math.abs(amount), locale)}` : resolvedMaskedValue;
-  const resolvedAriaLabel = ariaLabel ? (showValues ? ariaLabel : sanitizeMaskedLabel(ariaLabel)) : undefined;
-  const hasActions = Boolean(actions) || Boolean(children);
 
-  const amountNode = (
-    <span className={cn(amountVariants[variant], toneClasses[resolvedTone])}>
-      {displayAmount}
-    </span>
-  );
+  function renderRow(showValues: boolean) {
+    // Não tentar sanitizar uma árvore React opaca: os próprios componentes podem criar portais.
+    const publicDescription = safeSlots?.description ?? (typeof description === 'string' ? description : t('privacy.title'));
+    const publicMetadata = safeSlots?.metadata ?? (typeof metadata === 'string' ? metadata : '');
+    const rowDescription = showValues || safeSlots?.publicTrigger ? description : maskQuietText(publicDescription);
+    const rowMetadata = showValues ? metadata ?? safeSlots?.metadata : maskQuietText(publicMetadata);
+    // Separar a identidade de cada alternativa evita herdar estado privado, inclusive
+    // em portais. Um slot exclusivamente público mantém a mesma identidade.
+    function slot(name: 'leading' | 'actions' | 'children', original: ReactNode) {
+      const privateSlot = showValues && original != null;
+      const content = privateSlot ? original : safeSlots?.[name];
+      if (content == null || typeof content === 'boolean') return null;
+      return <Fragment key={`${name}:${privateSlot ? 'private' : 'public'}`}>{content}</Fragment>;
+    }
+    const rowLeading = slot('leading', leading);
+    const rowActions = slot('actions', actions);
+    const rowChildren = slot('children', children);
+    const hasActions = Boolean(rowActions) || Boolean(rowChildren);
+    const amountNode = (
+      <span className={cn('min-w-0 wrap-anywhere', amountVariants[variant], toneClasses[resolvedTone])}>
+        {showValues ? `${sign}${currencyFmt(Math.abs(amount), locale)}` : resolvedMaskedValue}
+      </span>
+    );
 
-  return (
-    <li aria-label={resolvedAriaLabel} className={cn(rowVariants[variant], className)}>
-      <div className={leadingWrapperVariants[variant]}>
-        {leading}
-        <div className="min-w-0">
-          <p className={descriptionVariants[variant]}>{description}</p>
-          {metadata != null && metadata !== '' && (
-            <div className={metadataVariants[variant]}>{metadata}</div>
-          )}
+    return (
+      <li aria-label={showValues ? ariaLabel : undefined} className={cn('quiet-row min-w-0 wrap-anywhere', rowVariants[variant], className)}>
+        <div className={leadingWrapperVariants[variant]}>
+          {rowLeading}
+          <div className="min-w-0">
+            <p className={descriptionVariants[variant]}>{rowDescription}</p>
+            {rowMetadata != null && rowMetadata !== '' && (
+              <div className={metadataVariants[variant]}>{rowMetadata}</div>
+            )}
+          </div>
         </div>
-      </div>
-      {hasActions ? (
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          {amountNode}
-          {actions}
-          {children}
-        </div>
-      ) : (
-        amountNode
-      )}
-    </li>
-  );
+        {hasActions ? (
+          <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
+            {amountNode}
+            {rowActions}
+            {rowChildren}
+          </div>
+        ) : amountNode}
+      </li>
+    );
+  }
+  return <QuietSensitive>{visible => renderRow(visible && localValues)}</QuietSensitive>;
 }

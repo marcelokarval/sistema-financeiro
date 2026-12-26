@@ -34,17 +34,35 @@ function contrast(a: RGB, b: RGB): number {
 }
 
 describe('contrato de tokens Quiet', () => {
+  test('resolve a tipografia no body que recebe next/font, inclusive para filhos portados', () => {
+    const body = [...`${theme}\n${globals}`.matchAll(/(?:^|\n)\s*body\s*\{([^}]*)\}/g)].map(m => m[1]).join('\n');
+    expect(token(body, 'ds-font-mono')).toMatch(/^var\(--font-geist-mono,\s*[^)]*monospace\)$/);
+    expect(token(body, 'ds-font-sans')).toMatch(/^var\(--font-geist-sans,\s*[^)]*sans-serif\)$/);
+    expect(token(body, 'mono')).toMatch(/^var\(--ds-font-mono/);
+    expect(token(body, 'font')).toMatch(/^var\(--ds-font-sans/);
+    const amount = globals.match(/\.quiet-amount\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(amount).toMatch(/font-family:\s*var\(--ds-font-mono,\s*[^)]*monospace\)/);
+  });
+
   test('usa grafite neutro e ação ciano no escuro conforme o conceito', () => {
-    expect(token(dark, 'ds-bg')).toBe('oklch(0.145 0 0)');
-    expect(token(dark, 'ds-surface')).toBe('oklch(0.205 0 0)');
-    expect(token(dark, 'ds-primary')).toBe('oklch(0.72 0.14 232)');
+    expect(token(dark, 'ds-bg')).toBe('#0c0d0e');
+    expect(token(dark, 'ds-surface')).toBe('#171819');
+    expect(token(dark, 'ds-overlay')).toBe('#1c1d1f');
+    expect(token(dark, 'ds-primary')).toBe('#55c6f5');
+    expect(token(dark, 'ds-primary-fg')).toBe('#08161c');
+    expect(token(dark, 'ds-destructive')).toBe('#ff8397');
+    expect(token(dark, 'ds-destructive-fg')).toBe('#23060c');
     expect(token(dark, 'ds-accent-positive')).not.toBe(token(dark, 'ds-primary'));
   });
 
   test('usa superfícies neutras e ação ciano no claro', () => {
-    expect(token(light, 'ds-bg')).toBe('oklch(0.98 0 0)');
-    expect(token(light, 'ds-surface')).toBe('oklch(1 0 0)');
-    expect(token(light, 'ds-primary')).toBe('oklch(0.47 0.12 232)');
+    expect(token(light, 'ds-bg')).toBe('#f7f8f9');
+    expect(token(light, 'ds-surface')).toBe('#ffffff');
+    expect(token(light, 'ds-overlay')).toBe('#ffffff');
+    expect(token(light, 'ds-primary')).toBe('#006d91');
+    expect(token(light, 'ds-primary-fg')).toBe('#ffffff');
+    expect(token(light, 'ds-destructive')).toBe('#b4324e');
+    expect(token(light, 'ds-destructive-fg')).toBe('#ffffff');
     expect(token(light, 'ds-accent-positive')).not.toBe(token(light, 'ds-primary'));
   });
 
@@ -54,6 +72,32 @@ describe('contrato de tokens Quiet', () => {
   });
 
   for (const [mode, block] of [['claro', light], ['escuro', dark]] as const) {
+    test(`pares de texto, ações, trilhas e controles no portal em ${mode}`, () => {
+      const rgb = (name: string) => color(token(block, `ds-${name}`));
+      for (const bg of ['surface', 'overlay', 'bg']) {
+        for (const fg of ['fg', 'muted-fg', 'primary', 'accent-positive', 'accent-danger', 'accent-warning']) {
+          expect(contrast(rgb(fg), rgb(bg))).toBeGreaterThanOrEqual(4.5);
+        }
+        expect(contrast(rgb('focus'), rgb(bg))).toBeGreaterThanOrEqual(3);
+        expect(contrast(rgb('input'), rgb(bg))).toBeGreaterThanOrEqual(3);
+        const control = token(block, 'ds-control') === 'var(--ds-input)' ? rgb('input') : rgb('control');
+        expect(contrast(control, rgb(bg))).toBeGreaterThanOrEqual(3);
+      }
+      const selection = rgb('surface').map((channel, i) => channel * 0.89 + rgb('primary')[i] * 0.11) as RGB;
+      expect(contrast(rgb('primary'), selection)).toBeGreaterThanOrEqual(4.5);
+      for (const action of ['primary', 'destructive']) {
+        expect(contrast(rgb(action), rgb(`${action}-fg`))).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const fill of ['primary', 'accent-positive', 'accent-danger', 'accent-warning']) {
+        expect(contrast(rgb(fill), rgb('track'))).toBeGreaterThanOrEqual(3);
+      }
+      if (mode === 'escuro') {
+        const input = rgb('input');
+        const fill = rgb('overlay').map((v, i) => v * 0.7 + input[i] * 0.3) as RGB;
+        expect(contrast(input, fill)).toBeGreaterThanOrEqual(3);
+      }
+    });
+
     test(`borda funcional e foco visível têm contraste em ${mode}`, () => {
       const surface = color(token(block, 'ds-surface'));
       const border = color(token(block, 'ds-input'), surface);

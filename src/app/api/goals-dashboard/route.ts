@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { addMonths } from 'date-fns';
+import { savingsGoalState } from '@/lib/savings-goal-state';
 import {
   apiErrorResponse,
   formatServerMonthLabel,
@@ -45,13 +46,14 @@ export async function GET(request?: NextRequest) {
     // ── Savings Goals ─────────────────────────────────────────────
     const mappedSavingsGoals = savingsGoals.map((g) => {
       const progress = g.targetAmount > 0 ? Math.min((g.currentAmount / g.targetAmount) * 100, 100) : 0;
+      const { isCompleted } = savingsGoalState(g.currentAmount, g.targetAmount);
       return {
         id: g.id,
         name: g.name,
         targetAmount: g.targetAmount,
         currentAmount: g.currentAmount,
         progress: Math.round(progress * 10) / 10,
-        isCompleted: g.isCompleted || g.currentAmount >= g.targetAmount,
+        isCompleted,
         monthlyContribution: g.monthlyContribution || 0,
         type: g.type,
         color: g.color,

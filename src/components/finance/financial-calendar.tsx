@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { FinanceMetric } from '@/components/shared/finance-metric';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
-import { currencyFmt } from '@/lib/helpers';
+import { currencyFmt, dateFmt } from '@/lib/helpers';
 import { cn } from '@/lib/utils';
 import {
   CALENDAR_DATE_FORMATS,
@@ -99,7 +99,7 @@ export function currentFinancialCalendar(
   return settled?.request === request ? settled.result : { status: 'loading' };
 }
 
-export function FinancialCalendar({ showValues = true }: { showValues?: boolean } = {}) {
+export function FinancialCalendar({ showValues = true, refreshCounter }: { showValues?: boolean; refreshCounter?: number } = {}) {
   const locale = useSafeLocale();
   const [request, setRequest] = useState<FinancialCalendarRequest>({ days: 30 });
   const [settled, setSettled] = useState<FinancialCalendarResult | null>(null);
@@ -118,7 +118,7 @@ export function FinancialCalendar({ showValues = true }: { showValues?: boolean 
     const controller = new AbortController();
     void requestFinancialCalendar(request, controller.signal, setSettled);
     return () => controller.abort();
-  }, [request, locale]);
+  }, [request, locale, refreshCounter]);
 
   const handleToday = () => {
     setSelectedDate(null);
@@ -285,15 +285,18 @@ export function FinancialCalendarContent({
 
         <CardContent className="min-w-0 space-y-4 px-4 sm:px-5">
           <dl aria-label={t('calendar.summaryAria')} className="grid grid-cols-1 gap-x-4 gap-y-2 border-y border-border py-3 sm:grid-cols-2 xl:grid-cols-5">
-            <FinanceMetric variant="compact" className={metricClass} valueClassName="text-sm" label={t('calendar.metrics.billsToPay')} value={summary.totalBills} />
+            <FinanceMetric variant="compact" kind="count" className={metricClass} valueClassName="text-sm" label={t('calendar.metrics.outflowEvents')} value={summary.totalBills} />
             <FinanceMetric variant="compact" className={metricClass} valueClassName="text-sm" label={t('calendar.metrics.intervalExpense')} value={currencyFmt(summary.totalExpense, locale)} showValues={showValues} maskedValue={maskedValue} />
             <FinanceMetric variant="compact" className={metricClass} valueClassName="text-sm" label={t('calendar.metrics.intervalIncome')} value={currencyFmt(summary.totalIncome, locale)} showValues={showValues} maskedValue={maskedValue} />
             <FinanceMetric
               variant="compact"
+              kind="date"
               className={metricClass}
               valueClassName="text-sm"
-              label={t('calendar.metrics.nextPayment')}
-              value={summary.nextPaymentDate ? format(parseCivilDate(summary.nextPaymentDate), dateFormats.dayShortMonth, { locale: dateFnsLocale }) : '—'}
+              label={t('calendar.metrics.nextOutflow')}
+              value={!summary.nextPaymentDate ? '—' : showValues
+                ? format(parseCivilDate(summary.nextPaymentDate), dateFormats.dayShortMonth, { locale: dateFnsLocale })
+                : dateFmt(summary.nextPaymentDate, locale)}
             />
             {summary.upcomingBiggestExpense && (
               <FinanceMetric

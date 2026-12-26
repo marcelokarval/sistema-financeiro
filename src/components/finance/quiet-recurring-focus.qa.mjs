@@ -1,674 +1,571 @@
-// Execute somente dentro do preflight de navegador de 0019. O executor prova
-// a fronteira do SO, não este script. Disponibilize QUIET_QA_SCRATCH (tmpfs privado)
-// e QUIET_QA_BASELINE_RECURRING (arquivo RO do commit 70ed596250a2182d869b31fb0560a5bcfce04a5c).
-// Não monte .git, o checkout inteiro, HOME do host, .env ou banco.
-import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+// Controle PT (70ed5962 → 938d867) executado separadamente por quiet-qa.py control.
+import { runQuiet } from './quiet-qa-support.mjs';
 
-const baseRef = '70ed596250a2182d869b31fb0560a5bcfce04a5c';
-const baselineSpec = {
-  env: 'QUIET_QA_BASELINE_RECURRING',
-  file: 'recurring-transactions.tsx',
-  hash: '4788452fcf7490d5eed898379e0f201863eb35b595e6366fa9a8327ee5b3650c',
-};
+const cases = [
+  'testemunha do tema e viewport',
+  'recorrencias/foco-inicial-escape-cancelar',
+  'recorrencias/gravacao/falhas-preservam-rascunho',
+  'recorrencias/gravacao/A-tardia-nao-fecha-B',
+  'recorrencias/exclusao/falhas',
+  'recorrencias/exclusao/early',
+  'recorrencias/exclusao/late',
+  'recorrencias/gravacao/primeira-criacao-e-releitura',
+  'recorrencias/incerteza/cancelar-antes-de-conferir',
+  'recorrencias/exclusao/recuperacao-na-ferramenta',
+];
 
-const source = fileURLToPath(import.meta.url);
-const financeDir = dirname(source);
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const recurringPath = join(financeDir, 'recurring-transactions.tsx');
-const editorPath = join(financeDir, 'recurring-transaction-editor.tsx');
-const deletePath = join(financeDir, 'recurring-delete-confirmation.tsx');
-const shellPath = join(root, 'src/components/shared/finance-dialog-shell.tsx');
+const entry = `
+  import { createRoot } from 'react-dom/client';
+  import { FinanceToaster } from './finance-toaster';
+  import { AppIntlProvider } from '@/i18n/provider';
+  import { getMessagesForLocale } from '@/i18n/messages';
+  import { RecurringTransactionsWidget, createRecurringOperations } from './recurring-transactions';
+  import { QuietTools } from './quiet-tools';
+  import { useAppStore } from '@/lib/store';
 
-function installFixture(RecurringTransactionsWidget, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster) {
-  const initialEntries = [
-    {
-      id: 'a',
-      description: 'Assinatura A',
-      amount: 50,
-      type: 'EXPENSE',
-      frequency: 'MONTHLY',
-      nextDate: '2026-12-01T00:00:00.000Z',
-      isActive: true,
-      categoryId: 'cat-1',
-      accountId: 'acc-1',
-      cardId: null,
-      category: { id: 'cat-1', name: 'Serviços', color: '#888', icon: 'Tag' },
-      account: { id: 'acc-1', name: 'Conta A', color: '#888', icon: 'Wallet' },
-      card: null,
-    },
-    {
-      id: 'b',
-      description: 'Receita B',
-      amount: 200,
-      type: 'INCOME',
-      frequency: 'MONTHLY',
-      nextDate: '2026-12-05T00:00:00.000Z',
-      isActive: true,
-      categoryId: null,
-      accountId: null,
-      cardId: null,
-      category: null,
-      account: null,
-      card: null,
-    },
+  const category = {id:'cat-1', name:'Serviços', type:'EXPENSE', color:'#888', icon:'Tag'};
+  const account = {id:'acc-1', name:'Conta A', color:'#888', icon:'Wallet'};
+  const lookups = {
+    '/api/categories': [category], '/api/accounts': [account],
+    '/api/cards': [{id:'card-1', name:'Cartão A', color:'#888', lastFourDigits:'1234'}],
+  };
+  const entries = [
+    {id:'a', description:'Assinatura A', amount:50, type:'EXPENSE', frequency:'MONTHLY',
+      nextDate:'2026-12-01T00:00:00.000Z', isActive:true, categoryId:'cat-1', accountId:'acc-1',
+      cardId:null, category, account, card:null},
+    {id:'b', description:'Receita B', amount:200, type:'INCOME', frequency:'MONTHLY',
+      nextDate:'2026-12-05T00:00:00.000Z', isActive:true, categoryId:null, accountId:null,
+      cardId:null, category:null, account:null, card:null},
   ];
-
-  const qa = window.qa = {
-    calls: [],
-    pending: {},
-    unexpected: [],
-    mode: null,
-    deleted: false,
-    readReleased: false,
-    closePoint: null,
-  };
-
-  const held = (label) => new Promise((resolve, reject) => {
-    qa.pending[label] = { resolve, reject };
-  });
-
-  const currentEntries = () => initialEntries.filter(({ id }) => !qa.deleted || id !== 'a');
-
+  const qa = window.qa = {calls:[], unexpected:[], pending:{}, reads:[], rows:entries};
+  function hold(label) {
+    if (qa.pending[label]) throw new Error('Duplicidade: ' + label);
+    return new Promise(resolve => { qa.pending[label] = resolve; });
+  }
   qa.reply = (label, outcome) => {
-    const slot = qa.pending[label];
-    if (!slot) throw new Error(`Sem resposta pendente: ${label}`);
+    const resolve = qa.pending[label];
     delete qa.pending[label];
-    if (outcome === 'transport') return slot.reject(new Error('Rejeição sintética'));
-    if (outcome === 'http') return slot.resolve(Response.json({ error: 'Indisponível' }, { status: 503 }));
-    if (label === 'write') {
-      if (qa.mode?.startsWith('delete-')) qa.deleted = true;
-      return slot.resolve(Response.json({ success: true }, { status: 200 }));
-    }
-    if (label === 'read') {
-      qa.readReleased = true;
-      return slot.resolve(Response.json(currentEntries()));
-    }
-    throw new Error(`Reply não tratado: ${label}`);
+    resolve(outcome);
   };
-
   window.fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
-    qa.calls.push({
-      method,
-      url,
-      ...(init?.body ? { rawBody: init.body, body: JSON.parse(init.body) } : {}),
+    const body = init?.body && JSON.parse(init.body);
+    qa.calls.push([method,url,...(body ? [body] : [])]);
+    if (method === 'GET' && lookups[url]) return Response.json(lookups[url]);
+    if (url !== '/api/recurring' || !['GET','PUT','POST','DELETE'].includes(method)) {
+      qa.unexpected.push(method+' '+url);
+      throw new Error('Chamada inesperada');
+    }
+    if (method === 'GET') {
+      const label = qa.reads.shift();
+      const result = label ? await hold(label) : 'ok';
+      if (result === 'fail') return new Response(null,{status:503});
+      return Response.json(result === 'old' ? entries : qa.rows);
+    }
+    const result = await hold('write');
+    if (result === 'transport') throw new Error('Rejeição sintética');
+    if (result !== 200 && result !== 201) return Response.json({error:'Falha sintética'},{status:result});
+    if (method === 'DELETE') qa.rows = qa.rows.filter(row => row.id !== body.id);
+    if (method === 'PUT') qa.rows = qa.rows.map(row => row.id === body.id ? {...row,...body} : row);
+    if (method === 'POST') qa.rows = [...qa.rows, {...body,id:'c',isActive:true,category:null,account:null,card:null}];
+    return Response.json({success:true},{status:result});
+  };
+  const root = createRoot(document.getElementById('root'));
+  const {locale} = window.quietCell;
+  const operations = createRecurringOperations();
+  let version = 0;
+  qa.mount = (empty = false, tool = false) => {
+    if (empty) qa.rows = [];
+    if (tool) useAppStore.getState().navigateTo({view:'dashboard',tool:'recurring'});
+    root.render(<AppIntlProvider locale={locale} messages={getMessagesForLocale(locale)}>
+      <main id="fixture" className="min-h-screen bg-background p-3">
+        {tool ? <QuietTools /> : <RecurringTransactionsWidget refreshCounter={++version} operations={operations} />}
+      </main>
+      <FinanceToaster />
+    </AppIntlProvider>);
+  };
+`;
+
+await runQuiet({ cases, entry, run: async (page, {locale, width, theme}, {scenario, control, focus, money, ensure}) => {
+  const tr = (pt, es, en) => ({pt, es, en})[locale];
+  const create = tr('Nova transação recorrente', 'Nueva transacción recurrente', 'New recurring transaction');
+  const edit = tr('Editar', 'Editar', 'Edit');
+  const remove = tr('Excluir', 'Eliminar', 'Delete');
+  const cancel = tr('Cancelar', 'Cancelar', 'Cancel');
+  const close = tr('Fechar', 'Cerrar', 'Close');
+  const save = tr('Salvar', 'Guardar', 'Save');
+  const add = tr('Criar', 'Crear', 'Create');
+  const title = {
+    create: tr('Nova Transação Recorrente', 'Nueva Transacción Recurrente', 'New Recurring Transaction'),
+    edit: tr('Editar Transação Recorrente', 'Editar Transacción Recurrente', 'Edit Recurring Transaction'),
+    delete: tr('Excluir Transação Recorrente', 'Eliminar Transacción Recurrente', 'Delete Recurring Transaction'),
+  };
+  const check = tr('Conferir registro', 'Comprobar registro', 'Check record');
+  const refresh = tr('Atualizar lista', 'Actualizar lista', 'Refresh list');
+  const pending = tr('Registrando…', 'Guardando…', 'Saving…');
+  const loading = tr('Carregando recorrências…', 'Cargando recurrencias…', 'Loading recurring transactions…');
+  const rejected = tr('Não foi possível gravar. Confira os dados e tente novamente.', 'No se pudo guardar. Revisa los datos e inténtalo de nuevo.', 'Could not save. Check the details and try again.');
+  const uncertain = tr('Não foi possível confirmar a gravação. Confira o registro antes de repetir.', 'No se pudo confirmar la operación. Comprueba el registro antes de repetirla.', 'Could not confirm the operation. Check the record before trying again.');
+  const checked = tr('Lista atualizada. Confira se a operação foi registrada antes de repetir.', 'Lista actualizada. Comprueba si la operación se registró antes de repetirla.', 'List updated. Check whether the operation was recorded before trying again.');
+  const saved = tr('Gravado. Lista atualizada.', 'Guardado. Lista actualizada.', 'Saved. List updated.');
+  const valid = locale === 'en' ? '77.50' : '77,50';
+  const invalid = locale === 'en' ? '77,50' : '77.50';
+  const button = (name, scope = page) => scope.getByRole('button', {name, exact:true});
+  const text = (name, scope = page) => scope.getByText(name, {exact:true});
+  const field = (dialog, name) => dialog.getByLabel(name, {exact:true});
+  const description = dialog => field(dialog, tr('Descrição', 'Descripción', 'Description'));
+  const amount = dialog => field(dialog, tr('Valor (R$)', 'Valor (R$)', 'Amount (BRL)'));
+  const nextDate = dialog => field(dialog, tr('Próxima Data', 'Próxima Fecha', 'Next Date'));
+  const record = dialog => dialog.locator('[data-slot="alert-dialog-description"] strong');
+  const same = (actual, expected, label) => ensure(JSON.stringify(actual) === JSON.stringify(expected), `${label}: ${JSON.stringify(actual)} ≠ ${JSON.stringify(expected)}`);
+  const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const calls = () => page.evaluate(() => window.qa.calls);
+  const read = ['GET','/api/recurring'];
+  const initial = [read, ['GET','/api/categories'], ['GET','/api/accounts'], ['GET','/api/cards']];
+  const holdReads = (...labels) => page.evaluate(queue => window.qa.reads.push(...queue), labels);
+  const held = label => page.waitForFunction(key => Boolean(window.qa.pending[key]), label);
+  const reply = (label, result) => page.evaluate(args => window.qa.reply(...args), [label,result]);
+  const toast = (type, message) => text(message, page.locator(`[data-sonner-toast][data-type="${type}"]`)).waitFor({state:'attached'});
+  const reflow = async locator => {
+    await frame();
+    const box = await locator.evaluate(node => {
+      const {left,right} = node.getBoundingClientRect();
+      return {left,right,viewport:innerWidth,page:document.documentElement.scrollWidth,content:node.scrollWidth,client:node.clientWidth};
     });
-
-    if (url === '/api/categories') {
-      return Response.json([{ id: 'cat-1', name: 'Serviços', type: 'EXPENSE', color: '#888', icon: 'Tag' }]);
-    }
-    if (url === '/api/accounts') {
-      return Response.json([{ id: 'acc-1', name: 'Conta A', color: '#888', icon: 'Wallet' }]);
-    }
-    if (url === '/api/cards') {
-      return Response.json([{ id: 'card-1', name: 'Cartão A', color: '#888', lastFourDigits: '1234' }]);
-    }
-
-    if (url === '/api/recurring' && method === 'GET') {
-      if (qa.mode === 'delete-late' && qa.deleted) {
-        return held('read');
-      }
-      if (qa.mode === 'hold-read-after-write') {
-        return held('read');
-      }
-      if (qa.deleted) {
-        qa.readReleased = true;
-      }
-      return Response.json(currentEntries());
-    }
-
-    if (url === '/api/recurring' && ['POST', 'PUT', 'DELETE'].includes(method)) {
-      if (qa.mode === 'http') return Response.json({ error: 'Falha sintética' }, { status: 503 });
-      if (qa.mode === 'transport') throw new Error('Rejeição sintética');
-      if (qa.mode === 'hold-write' || qa.mode === 'delete-late' || qa.mode === 'delete-early') {
-        return held('write');
-      }
-      return Response.json({ success: true }, { status: method === 'POST' ? 201 : 200 });
-    }
-
-    qa.unexpected.push(`${method} ${url}`);
-    throw new Error(`Requisição inesperada na fixture: ${method} ${url}`);
+    ensure(box.viewport === width && box.page <= width && box.left >= -1 && box.right <= width + 1 && box.content <= box.client + 1, `overflow: ${JSON.stringify(box)}`);
   };
-
-  qa.mount = (theme) => {
-    qa.calls = [];
-    qa.pending = {};
-    qa.unexpected = [];
-    qa.mode = null;
-    qa.deleted = false;
-    qa.readReleased = false;
-    qa.closePoint = null;
-
-    createRoot(document.getElementById('root')).render(
-      createElement(
-        ThemeProvider,
-        { attribute: 'class', forcedTheme: theme, disableTransitionOnChange: true },
-        createElement(
-          AppIntlProvider,
-          { locale: 'pt', messages: getMessagesForLocale('pt') },
-          createElement(
-            'main',
-            { className: 'min-h-screen bg-background p-3', id: 'fixture' },
-            createElement(RecurringTransactionsWidget),
-            createElement(Toaster, { theme }),
-          ),
-        ),
-      ),
-    );
+  const rows = () => page.locator('[data-quiet-focus]').evaluateAll(nodes => nodes.map(node => node.dataset.quietFocus));
+  const panel = page.locator('[data-testid="quiet-recurring"]');
+  const listReady = async () => {
+    await control('button', `${edit} Assinatura A`, panel.locator('[data-quiet-focus="recurring-a"]'));
+    await control('button', `${edit} Receita B`, panel.locator('[data-quiet-focus="recurring-b"]'));
+    same(await rows(), ['recurring-a','recurring-b'], 'IDs da lista');
   };
-
-  qa.focus = (node = document.activeElement) => ({
-    role: node?.getAttribute('role') || (node?.tagName === 'BUTTON' ? 'button'
-      : /^H[1-6]$/.test(node?.tagName) ? 'heading' : node?.tagName === 'BODY' ? 'body' : node?.tagName.toLowerCase() ?? null),
-    name: node === document.body ? '' : (node?.getAttribute('aria-label') ?? node?.textContent ?? '').trim(),
-    connected: !!node?.isConnected,
-    focused: !!node && document.activeElement === node,
-  });
-}
-
-// Serializado pelo CLI no sandbox. Não depende de globals Node na VM.
-async function runCases(page, html, width, theme) {
-  const url = 'https://finance-qa.invalid/';
-  const rejected = [];
-  const errors = [];
-  const onError = (error) => errors.push(error.message);
-  const routeAll = (route) => {
-    const req = route.request();
-    if (req.url() === url && req.method() === 'GET' && req.isNavigationRequest()) {
-      return route.fulfill({ path: html, contentType: 'text/html; charset=utf-8' });
-    }
-    rejected.push(req.url());
-    return route.abort();
+  const start = async (empty = false, tool = false) => {
+    await page.reload();
+    await page.evaluate(args => window.qa.mount(...args), [empty,tool]);
+    await control('button', create);
+    if (!empty) await listReady();
+    await reflow(panel);
+    same(await calls(), initial, 'Leitura inicial');
   };
-
-  await page.route('**/*', routeAll);
-  page.on('pageerror', onError);
-
-  try {
-    await page.setViewportSize({ width, height: 900 });
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
-    page.setDefaultTimeout(4000);
-
-    const results = [];
-    const require = (value, message) => { if (!value) throw new Error(message); };
-    const same = (value, want, message) => require(JSON.stringify(value) === JSON.stringify(want), `${message}: ${JSON.stringify(value)}`);
-    const btn = (rootNode, name) => rootNode.getByRole('button', { name, exact: true });
-    const frame = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const calls = () => page.evaluate(() => window.qa.calls);
-    const sameFocus = (want, got) => want.role === got.role && want.name === got.name && got.connected && got.focused;
-
-    const geometry = (selector) => page.evaluate((sel) => {
-      const el = document.querySelector(sel);
-      if (!el) throw new Error(`Superfície ausente: ${sel}`);
-      const box = el.getBoundingClientRect();
-      return {
-        viewport: window.innerWidth,
-        page: document.documentElement.scrollWidth,
-        left: box.left,
-        right: box.right,
-        width: el.clientWidth,
-        content: el.scrollWidth,
-      };
-    }, selector);
-
-    const assertReflow = async (selector) => {
-      const box = await geometry(selector);
-      require(
-        box.viewport === width && box.page <= width && box.left >= -1 && box.right <= width + 1 && box.content <= box.width + 1,
-        `overflow: ${selector} ${JSON.stringify(box)}`,
-      );
-    };
-
-    async function attachUnmountWatch(dialog) {
-      await dialog.evaluate((portal) => {
-        window.qa.closePoint = null;
-        portal.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
-          window.qa.closePoint = {
-            focus: window.qa.focus(),
-            portalConnected: portal.isConnected,
-            readReleased: window.qa.readReleased,
-            pendingRead: !!window.qa.pending.read,
-            aInList: Array.from(document.querySelectorAll('p')).some((el) => el.textContent?.trim() === 'Assinatura A'),
-            bInList: Array.from(document.querySelectorAll('p')).some((el) => el.textContent?.trim() === 'Receita B'),
-          };
-        }), { once: true });
-      });
-    }
-
-    async function closed(dialog) {
-      await dialog.waitFor({ state: 'detached' });
-      await page.waitForFunction(() => window.qa.closePoint !== null);
-      await frame();
-      const point = await page.evaluate(() => window.qa.closePoint);
-      require(!point.portalConnected, `Portal ainda conectado em ${JSON.stringify(point)}`);
-      return point;
-    }
-
-    async function scenario(name, run) {
-      try {
-        await page.goto(url);
-        await page.waitForFunction(() => Boolean(window.qa));
-        await page.evaluate((selectedTheme) => window.qa.mount(selectedTheme), theme);
-        await btn(page, 'Editar Assinatura A').waitFor();
-        await btn(page, 'Editar Receita B').waitFor();
-        const observation = await run();
-        same(await page.evaluate(() => window.qa.unexpected), [], 'requisições inesperadas');
-        same(errors, [], 'erros no DOM');
-        same(rejected, [], 'rede não autorizada');
-        results.push({ name, ...observation });
-      } catch (error) {
-        throw new Error(`${width}/${theme} ${name}: ${error.message}`);
-      }
-    }
-
-    // 1. Testemunha do tema e viewport
-    await scenario('testemunha do tema e viewport', async () => {
-      await assertReflow('#fixture');
-      const witness = await page.evaluate((selected) => {
-        const outer = document.getElementById('fixture');
-        const rendered = getComputedStyle(outer).backgroundColor;
-        const tokenProbe = document.createElement('i');
-        tokenProbe.style.backgroundColor = 'var(--background)';
-        outer.appendChild(tokenProbe);
-        const expected = getComputedStyle(tokenProbe).backgroundColor;
-        tokenProbe.remove();
-        if (!document.documentElement.classList.contains(selected) || rendered !== expected || ['transparent', 'rgba(0, 0, 0, 0)'].includes(rendered)) {
-          throw new Error('CSS real de tema não aplicado');
-        }
-        return {
-          width: window.innerWidth,
-          theme: selected,
-          background: rendered,
-          overflow: document.documentElement.scrollWidth > window.innerWidth,
+  const finish = async expected => {
+    await frame();
+    const trace = await calls();
+    same(trace, [...initial,...expected], 'Sequência de operações');
+    same(await page.evaluate(() => [...window.qa.unexpected,...Object.keys(window.qa.pending),...window.qa.reads]), [], 'Pendências');
+    return trace.slice(initial.length);
+  };
+  const watch = async (dialog, target) => {
+    const handle = target?.elementHandle ? await target.elementHandle() : target;
+    await dialog.evaluate((node, origin) => {
+      window.qa.closed = null;
+      node.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
+        const panel = document.querySelector('[data-testid="quiet-recurring"]');
+        window.qa.closed = {
+          detached: !node.isConnected, returned: origin.isConnected && document.activeElement === origin,
+          tag: document.activeElement.localName, reading: Boolean(window.qa.pending.read),
+          loading: !!panel.querySelector('p[role=status]'),
+          ids: [...document.querySelectorAll('[data-quiet-focus]')].map(row => row.dataset.quietFocus),
         };
-      }, theme);
-      return { witness, violations: [] };
-    });
-
-    // 2. Foco inicial, Escape / Cancelar com iniciador conectado e zero mutações
-    await scenario('recorrencias/foco-inicial-escape-cancelar', async () => {
-      const observations = [];
-      const cases = [
-        { label: 'criar', trigger: btn(page, 'Nova transação recorrente'), role: 'dialog', title: 'Nova Transação Recorrente', ways: ['Escape', 'Cancelar', 'Fechar'] },
-        { label: 'editar', trigger: btn(page, 'Editar Assinatura A'), role: 'dialog', title: 'Editar Transação Recorrente', ways: ['Escape', 'Cancelar'] },
-        { label: 'excluir', trigger: btn(page, 'Excluir Assinatura A'), role: 'alertdialog', title: 'Excluir Transação Recorrente', ways: ['Escape', 'Cancelar'] },
-      ];
-      for (const item of cases) {
-        for (const how of item.ways) {
-          await item.trigger.focus();
-          const before = await item.trigger.evaluate((node) => window.qa.focus(node));
-          await page.keyboard.press('Enter');
-          const dialog = page.getByRole(item.role, { name: item.title, exact: true });
-          await dialog.waitFor();
-          await assertReflow(`[role=${item.role}]`);
-          const initialFocus = await page.evaluate(() => window.qa.focus());
-          const insideDialog = await dialog.evaluate((node) => node.contains(document.activeElement));
-          require(insideDialog, `${item.label}/${how}: foco inicial fora do diálogo: ${JSON.stringify(initialFocus)}`);
-          if (item.role === 'dialog') {
-            same(await dialog.getByRole('button', { name: 'Fechar', exact: true }).count(), 1, 'botão Fechar ausente');
-          }
-          await attachUnmountWatch(dialog);
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await btn(dialog, how).click();
-          const point = await closed(dialog);
-          observations.push({
-            case: `${item.label}/${how}`,
-            initialFocus,
-            returnedFocus: point.focus,
-            matched: sameFocus(before, point.focus),
-          });
-        }
-      }
-      same((await calls()).filter((c) => c.method !== 'GET'), [], 'Escape/Cancelar gravou');
-      return {
-        observations,
-        violations: observations.some((o) => !o.matched) ? ['retorno de foco não correspondeu ao iniciador conectado'] : [],
-      };
-    });
-
-    // 3. Falha de gravação (http, transport) preservando diálogo e rascunho em POST e PUT
-    await scenario('recorrencias/gravacao/falhas-preservam-rascunho', async () => {
-      const points = [];
-      for (const flow of ['create', 'edit']) {
-        const trigger = btn(page, flow === 'create' ? 'Nova transação recorrente' : 'Editar Assinatura A');
-        await trigger.focus();
-        const beforeTrigger = await trigger.evaluate((node) => window.qa.focus(node));
-        await trigger.click();
-        const dialog = page.getByRole('dialog', {
-          name: flow === 'create' ? 'Nova Transação Recorrente' : 'Editar Transação Recorrente',
-          exact: true,
-        });
-        await dialog.waitFor();
-        await dialog.getByLabel('Descrição', { exact: true }).fill('Rascunho preservado');
-        await dialog.getByLabel('Valor (R$)', { exact: true }).fill('77.50');
-
-        for (const mode of ['http', 'transport']) {
-          const offset = (await calls()).length;
-          await page.evaluate((m) => { window.qa.mode = m; }, mode);
-          await btn(dialog, flow === 'create' ? 'Criar' : 'Salvar').click();
-          await page.locator('[data-sonner-toast][data-type=error]').first().waitFor({ state: 'attached' });
-          require(await dialog.isVisible(), `${flow}/${mode}: erro fechou diálogo`);
-          same(await dialog.getByLabel('Descrição', { exact: true }).inputValue(), 'Rascunho preservado', `${flow}/${mode}: perdeu descrição`);
-          same(await dialog.getByLabel('Valor (R$)', { exact: true }).inputValue(), '77.50', `${flow}/${mode}: perdeu valor`);
-          same((await calls()).slice(offset).map((c) => c.method), [flow === 'create' ? 'POST' : 'PUT'], `${flow}/${mode}: disparou GET`);
-          points.push({ flow, mode, open: true, focus: await page.evaluate(() => window.qa.focus()) });
-        }
-
-        await attachUnmountWatch(dialog);
-        await btn(dialog, 'Cancelar').click();
-        const closedPoint = await closed(dialog);
-        require(sameFocus(beforeTrigger, closedPoint.focus), `${flow}: Cancelar após erro não retornou à origem`);
-      }
-      return { points, violations: [] };
-    });
-
-    // 4. Resposta tardia de A não fecha B já aberto e preserva rascunho de B
-    await scenario('recorrencias/gravacao/A-tardia-nao-fecha-B', async () => {
-      await btn(page, 'Editar Assinatura A').click();
-      const dialogA = page.getByRole('dialog', { name: 'Editar Transação Recorrente', exact: true });
-      await dialogA.waitFor();
-      await dialogA.getByLabel('Descrição', { exact: true }).fill('Rascunho A');
-      await page.evaluate(() => { window.qa.mode = 'hold-write'; });
-      await btn(dialogA, 'Salvar').click();
-      await page.waitForFunction(() => Boolean(window.qa.pending.write));
-
-      await attachUnmountWatch(dialogA);
-      await page.keyboard.press('Escape');
-      await closed(dialogA);
-
-      await btn(page, 'Editar Receita B').click();
-      const dialogB = page.getByRole('dialog', { name: 'Editar Transação Recorrente', exact: true });
-      await dialogB.waitFor();
-      await dialogB.getByLabel('Descrição', { exact: true }).fill('Rascunho B');
-
-      await page.evaluate(() => {
-        window.qa.mode = 'hold-read-after-write';
-        window.qa.reply('write', 'ok');
-      });
-      await page.waitForFunction(() => Boolean(window.qa.pending.read));
-      await page.getByText('Transação recorrente atualizada!', { exact: true }).waitFor({ state: 'attached' });
-      await frame();
-      require(await dialogB.isVisible(), 'Resposta OK de A fechou diálogo B antes do GET');
-      same(await dialogB.getByLabel('Descrição', { exact: true }).inputValue(), 'Rascunho B', 'B perdeu rascunho antes do GET');
-      const focusWhileReadPending = await page.evaluate(() => window.qa.focus());
-      require(await dialogB.evaluate((node) => node.contains(document.activeElement)), 'Foco saiu do diálogo B com GET pendente');
-
-      await page.evaluate(() => window.qa.reply('read', 'ok'));
-      await frame();
-      require(await dialogB.isVisible(), 'Resposta OK de A fechou diálogo B após GET');
-      same(await dialogB.getByLabel('Descrição', { exact: true }).inputValue(), 'Rascunho B', 'B perdeu rascunho após GET');
-      const focusAfterRead = await page.evaluate(() => window.qa.focus());
-
-      return { focusWhileReadPending, focusAfterRead, violations: [] };
-    });
-
-    // 5. Exclusão: falha HTTP/transporte preserva confirmação; early/late testam fallback e foco pós-GET
-    await scenario('recorrencias/exclusao/falhas', async () => {
-      const trigger = btn(page, 'Excluir Assinatura A');
+      }), {once:true});
+    }, handle);
+    if (handle !== target) await handle.dispose();
+  };
+  const closed = async (dialog, target) => {
+    await dialog.waitFor({state:'detached'});
+    await page.waitForFunction(() => window.qa.closed);
+    await frame();
+    const point = await page.evaluate(() => window.qa.closed);
+    ensure(point.detached && point.returned, `Retorno no fechamento: ${JSON.stringify(point)}`);
+    await focus(target);
+    return point;
+  };
+  const open = async (flow, name, keyboard = false) => {
+    const trigger = await control('button', name);
+    const origin = await trigger.elementHandle();
+    if (keyboard) {
       await trigger.focus();
-      const before = await trigger.evaluate((node) => window.qa.focus(node));
-      await trigger.click();
-      const dialog = page.getByRole('alertdialog', { name: 'Excluir Transação Recorrente', exact: true });
-      await dialog.waitFor();
-
-      const failurePoints = [];
-      for (const mode of ['http', 'transport']) {
-        const offset = (await calls()).length;
-        await page.evaluate((m) => { window.qa.mode = m; }, mode);
-        await btn(dialog, 'Excluir').click();
-        await page.locator('[data-sonner-toast][data-type=error]').first().waitFor({ state: 'attached' });
-        require(await dialog.isVisible(), `DELETE ${mode}: fechou confirmação`);
-        same((await calls()).slice(offset).map((c) => c.method), ['DELETE'], `DELETE ${mode}: disparou GET`);
-        failurePoints.push({ mode, open: true, focus: await page.evaluate(() => window.qa.focus()) });
-      }
-
-      await attachUnmountWatch(dialog);
-      await btn(dialog, 'Cancelar').click();
-      const cancelled = await closed(dialog);
-      require(sameFocus(before, cancelled.focus), 'Cancelar após falha de DELETE não retornou à origem');
-      return { failurePoints, cancelledFocus: cancelled.focus, violations: [] };
-    });
-
-    for (const order of ['early', 'late']) {
-      await scenario(`recorrencias/exclusao/${order}`, async () => {
-        const trigger = btn(page, 'Excluir Assinatura A');
-        await trigger.focus();
-        await trigger.click();
-        const dialog = page.getByRole('alertdialog', { name: 'Excluir Transação Recorrente', exact: true });
-        await dialog.waitFor();
-        await attachUnmountWatch(dialog);
-        await page.evaluate((mode) => { window.qa.mode = mode; }, `delete-${order}`);
-
-        const offset = (await calls()).length;
-        await btn(dialog, 'Excluir').click();
-        await page.waitForFunction(() => Boolean(window.qa.pending.write));
-        require(await dialog.isVisible(), `${order}: DELETE pendente fechou confirmação`);
-
-        await page.evaluate(() => window.qa.reply('write', 'ok'));
-        const closePoint = await closed(dialog);
-        const createFocus = await btn(page, 'Nova transação recorrente').evaluate((node) => window.qa.focus(node));
-
-        if (order === 'late') {
-          require(closePoint.pendingRead && !closePoint.readReleased && closePoint.aInList, `late: GET não ficou retido no fechamento: ${JSON.stringify(closePoint)}`);
-          await page.evaluate(() => window.qa.reply('read', 'ok'));
-        }
-
-        await btn(page, 'Editar Assinatura A').waitFor({ state: 'detached' });
-        await btn(page, 'Editar Receita B').waitFor();
-        await frame();
-        const afterReadFocus = await page.evaluate(() => window.qa.focus());
-
-        const trace = (await calls()).slice(offset).map((c) => ({ method: c.method, url: c.url, ...(c.body ? { body: c.body } : {}) }));
-        same(trace, [
-          { method: 'DELETE', url: '/api/recurring', body: { id: 'a' } },
-          { method: 'GET', url: '/api/recurring' },
-        ], `${order}: sequência DELETE+GET`);
-
-        const violations = [];
-        if (!sameFocus(createFocus, closePoint.focus)) {
-          violations.push('fechamento após limpar origem não focou fallback Nova transação recorrente');
-        }
-        if (!afterReadFocus.connected || !afterReadFocus.focused || afterReadFocus.role === 'body') {
-          violations.push('foco não sobreviveu após GET de exclusão');
-        }
-        return { closePoint, afterReadFocus, createFocus, violations };
-      });
+      await focus(trigger);
+      await page.keyboard.press('Enter');
+    } else await trigger.click();
+    const dialog = await control(flow === 'delete' ? 'alertdialog' : 'dialog', title[flow]);
+    await reflow(dialog);
+    const initialFocus = button(flow === 'delete' ? cancel : close, dialog);
+    await focus(initialFocus);
+    if (flow === 'delete') ensure((await record(dialog).innerText()).startsWith('Assinatura A · '), 'Exclusão sem identidade de A');
+    if (flow === 'edit') {
+      same(await description(dialog).inputValue(), name.slice(edit.length + 1), 'Origem da edição');
+      ensure(await button(save, dialog).isDisabled(), 'Edição sem alterações liberada');
     }
+    return {trigger:origin,dialog,initialFocus:await initialFocus.evaluate(node => node.localName)};
+  };
+  const pendingWrite = async (dialog, action, expected) => {
+    await button(action, dialog).click();
+    await held('write');
+    const status = dialog.locator('p[role="status"]').filter({hasText:pending});
+    await status.waitFor();
+    same(await status.innerText(), pending, 'Pendência');
+    await focus(status);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Enter');
+    await frame();
+    ensure(await dialog.isVisible(), 'Escape encerrou envio em andamento');
+    await focus(status);
+    same((await calls()).slice(initial.length), [expected], 'Escrita única pendente');
+  };
 
-    return results;
-  } finally {
-    page.off('pageerror', onError);
-    await page.unroute('**/*', routeAll);
-  }
-}
-
-const { QUIET_QA_SCRATCH, HOME, TMPDIR, CI } = process.env;
-assert(isAbsolute(QUIET_QA_SCRATCH ?? '') && CI === '1',
-  'Forneça scratch privado e CI=1 no sandbox aprovado; não execute no host.');
-assert(isAbsolute(process.env[baselineSpec.env] ?? ''),
-  `Forneça ${baselineSpec.env} absoluto com a fonte RO do ref ${baseRef}`);
-const scratch = await realpath(QUIET_QA_SCRATCH);
-for (const key of ['HOME', 'TMPDIR', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR']) {
-  const val = process.env[key];
-  assert(val && (await realpath(val)).startsWith(`${scratch}/`), `${key} fora do scratch privado`);
-}
-assert(HOME !== TMPDIR);
-for (const forbidden of ['.git', '.env', 'prisma/.env', 'db']) {
-  await assert.rejects(access(join(root, forbidden)), { code: 'ENOENT' }, `${forbidden} não deve ser montado`);
-}
-assert(!('DATABASE_URL' in process.env), 'Fixture não usa banco');
-
-const digest = (contents) => createHash('sha256').update(contents).digest('hex');
-const baselineContents = await readFile(process.env[baselineSpec.env], 'utf8');
-assert.equal(digest(baselineContents), baselineSpec.hash, `SHA-256 inválido em ${baselineSpec.env} (${baselineSpec.file})`);
-
-const dir = await mkdtemp(join(scratch, 'quiet-recurring-focus-'));
-const session = `quiet-recurring-focus-${randomUUID()}`;
-const failures = [];
-let attemptedOpen = false;
-let daemonPid;
-const deadline = Date.now() + 420_000;
-
-async function cli(...args) {
-  const cleanup = ['close', 'list'].includes(args[0]);
-  const timeout = cleanup ? 5000 : Math.min(120_000, deadline - Date.now());
-  assert(timeout > 0, 'Prazo do controlador encerrado');
-  const cmd = Bun.spawn(['playwright-cli', `-s=${session}`, ...args], {
-    cwd: dir, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout,
+  await scenario('testemunha do tema e viewport', async () => {
+    await start();
+    const fixture = page.locator('#fixture');
+    await reflow(fixture);
+    const witness = await fixture.evaluate(node => ({width:innerWidth,theme:document.documentElement.className,
+      background:getComputedStyle(node).backgroundColor,body:getComputedStyle(document.body).backgroundColor}));
+    ensure(witness.width === width && witness.theme === theme && witness.background === witness.body, JSON.stringify(witness));
+    const expenses = tr('Despesas ativas','Gastos activos','Active expenses');
+    await money(panel.locator('.quiet-metric').filter({has:text(expenses)}).locator('dd'), 50);
+    return {...witness, ids:await rows(), calls:await finish([])};
   });
-  const [stdout, stderr, exit] = await Promise.all([
-    new Response(cmd.stdout).text(), new Response(cmd.stderr).text(), cmd.exited,
-  ]);
-  assert(exit === 0 && !/^### Error\b/m.test(stdout), `${args[0]} (exit ${exit}): ${stdout}\n${stderr}`);
-  return stdout;
-}
 
-try {
-  assert.equal(JSON.parse(await cli('--version', '--json')).version, '0.1.22', 'Versão do CLI exige revisão de capacidades');
-  assert.match(await cli('open', '--help'), /--idle-timeout/);
-
-  const { default: postcss } = await import('postcss');
-  const { default: tailwindcss } = await import('@tailwindcss/postcss');
-  const cssFile = join(root, 'src/app/globals.css');
-  const { css } = await postcss([tailwindcss({ base: root })]).process(await readFile(cssFile, 'utf8'), { from: cssFile, map: false });
-  assert(css.includes('--ds-focus') && css.includes('.bg-background'), 'CSS compilado sem tokens/utilitários');
-
-  const entry = `import { RecurringTransactionsWidget } from ${JSON.stringify(recurringPath)};
-    import { AppIntlProvider } from ${JSON.stringify(join(root, 'src/i18n/provider.tsx'))};
-    import { getMessagesForLocale } from ${JSON.stringify(join(root, 'src/i18n/messages.ts'))};
-    import { createElement } from 'react';
-    import { createRoot } from 'react-dom/client';
-    import { ThemeProvider } from 'next-themes';
-    import { Toaster } from 'sonner';
-    (${installFixture.toString()})(RecurringTransactionsWidget, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster);`;
-
-  async function htmlFor(label, useBaseline) {
-    let intercepted = false;
-    const bundle = await Bun.build({
-      entrypoints: [source],
-      target: 'browser',
-      format: 'iife',
-      minify: true,
-      define: { 'process.env.NODE_ENV': '"production"' },
-      plugins: [{
-        name: 'fixture-recurring-focus',
-        setup(build) {
-          build.onLoad({ filter: /quiet-recurring-focus\.qa\.mjs$/ }, () => ({ contents: entry, loader: 'ts' }));
-          if (useBaseline) {
-            build.onLoad(
-              { filter: /\/recurring-transactions\.tsx$/ },
-              (args) => {
-                if (args.path !== recurringPath) return undefined;
-                intercepted = true;
-                return { contents: baselineContents, loader: 'tsx' };
-              },
-            );
-          }
-        },
-      }],
-    });
-    assert(bundle.success && bundle.outputs.length === 1, `Bundle incompleto: ${label}`);
-    if (useBaseline) assert(intercepted, 'Baseline não interceptou recurring-transactions.tsx');
-    const file = join(dir, `${label}.html`);
-    const script = (await bundle.outputs[0].text()).replace(/<\/script/gi, '<\\/script');
-    await writeFile(
-      file,
-      `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><style>${css.replace(/<\/style/gi, '<\\/style')}</style><body class="antialiased bg-background text-foreground"><div id="root"></div><script>${script}</script></body></html>`,
-    );
-    return file;
-  }
-
-  const html = { baseline: await htmlFor('baseline', true), candidate: await htmlFor('candidate', false) };
-  const candidateHashes = {
-    'recurring-transactions.tsx': digest(await readFile(recurringPath)),
-    'recurring-transaction-editor.tsx': digest(await readFile(editorPath)),
-    'recurring-delete-confirmation.tsx': digest(await readFile(deletePath)),
-    'finance-dialog-shell.tsx': digest(await readFile(shellPath)),
-  };
-  console.log(JSON.stringify({ session, baseRef, candidateHashes }));
-
-  attemptedOpen = true;
-  const opened = JSON.parse(await cli('open', 'about:blank', '--browser=chrome', '--idle-timeout=120000', '--json'));
-  assert.equal(opened.session, session);
-  assert(Number.isInteger(opened.pid) && opened.pid > 1, 'Daemon sem PID verificável');
-  daemonPid = opened.pid;
-  await cli('snapshot');
-
-  const gaps = [];
-  let count = 0;
-  const expectedCount = 7;
-
-  for (const width of [360, 390, 1440]) {
-    const backgrounds = [];
-    for (const theme of ['light', 'dark']) {
-      const observed = {};
-      for (const label of ['baseline', 'candidate']) {
-        const outcome = await cli('run-code', `(page) => (${runCases.toString()})(page, ${JSON.stringify(html[label])}, ${width}, ${JSON.stringify(theme)})`);
-        const result = outcome.match(/^### Result\s*\n([^\n]+)/m)?.[1];
-        assert(result, `${label}: ausência de resultado do DOM`);
-        observed[label] = JSON.parse(result);
-        assert.equal(observed[label].length, expectedCount, `${label}: cenário incompleto (${observed[label].length} vs ${expectedCount})`);
+  await scenario('recorrencias/foco-inicial-escape-cancelar', async () => {
+    await start();
+    const actions = [];
+    for (const [flow,name,ways] of [
+      ['create',create,['Escape',cancel,close]], ['edit',`${edit} Assinatura A`,['Escape',cancel]],
+      ['delete',`${remove} Assinatura A`,['Escape',cancel]],
+    ]) {
+      for (const how of ways) {
+        const {dialog,trigger,initialFocus} = await open(flow,name,true);
+        await watch(dialog,trigger);
+        if (how === 'Escape') await page.keyboard.press(how);
+        else await button(how,dialog).click();
+        const point = await closed(dialog,trigger);
+        actions.push([flow,how === close ? 'X' : how === cancel ? 'cancel' : 'Escape',initialFocus,point.tag]);
       }
-
-      count += observed.candidate.length;
-      console.log(JSON.stringify({ session, baseRef, width, theme, scenarios: observed.candidate.length }));
-
-      if (!Bun.deepEquals(observed.baseline, observed.candidate)) {
-        gaps.push(`${width}/${theme}: divergência de paridade`);
-      }
-
-      for (const entryResult of observed.candidate) {
-        const baseEntry = observed.baseline.find(({ name }) => name === entryResult.name);
-        for (const violation of entryResult.violations) {
-          gaps.push(`${width}/${theme} ${entryResult.name}: ${baseEntry?.violations.includes(violation) ? 'preexistente: ' : ''}${violation}`);
-        }
-      }
-
-      const witness = observed.candidate.find(({ name }) => name === 'testemunha do tema e viewport')?.witness;
-      assert(witness && witness.width === width && witness.theme === theme && !witness.overflow, `Testemunha inválida em ${width}/${theme}`);
-      backgrounds.push(witness.background);
     }
-    if (backgrounds[0] === backgrounds[1]) gaps.push(`${width}: fundo claro/escuro idêntico`);
-  }
+    return {actions,trace:await finish([])};
+  });
 
-  assert.deepEqual(gaps, [], 'Falha no contrato Quiet/paridade');
-  console.log(`${count} cenários pareados; 0 skips.`);
-} catch (error) {
-  failures.push(error);
-} finally {
-  const cleanup = async (label, action) => {
-    try { await action(); } catch (error) { failures.push(new Error(`${label}: ${error.message}`, { cause: error })); }
-  };
-  if (attemptedOpen) {
-    const beforeCleanup = failures.length;
-    await cleanup('close', async () => {
-      const closed = JSON.parse(await cli('close', '--json'));
-      assert.equal(closed.session, session);
-      assert.equal(closed.status, 'closed', 'Fechamento da sessão não comprovado');
-    });
-    await cleanup('list', async () => {
-      const { browsers } = JSON.parse(await cli('list', '--json'));
-      assert(Array.isArray(browsers) && !browsers.some(({ name }) => name === session), 'Sessão ainda ativa');
-    });
-    await cleanup('daemon', async () => {
-      assert(Number.isInteger(daemonPid), 'PID não observado ao abrir');
-      for (let attempt = 0; attempt < 20; attempt++) {
-        try { await access(`/proc/${daemonPid}`); } catch (error) {
-          if (error.code === 'ENOENT') return;
-          throw error;
-        }
-        await delay(50);
+  const draft = async dialog => dialog.evaluate(node => [...node.querySelectorAll('input, [role=combobox]')]
+    .map(field => field.tagName === 'INPUT' ? field.value : field.innerText));
+  const failure = async (flow, result, cancelFirst = false) => {
+    await start();
+    const deleting = flow === 'delete';
+    const creating = flow === 'create';
+    const {dialog,trigger} = await open(flow, creating ? create : `${deleting ? remove : edit} Assinatura A`);
+    const action = deleting ? remove : creating ? add : save;
+    const method = deleting ? 'DELETE' : creating ? 'POST' : 'PUT';
+    const body = deleting ? {id:'a'} : creating ? {
+      description:'Rascunho preservado', amount:77.5, type:'EXPENSE', frequency:'MONTHLY',
+      nextDate:'2027-02-12', categoryId:null, accountId:null, cardId:null,
+    } : {id:'a',description:'Rascunho preservado',amount:77.5};
+    const operation = [method,'/api/recurring',body];
+    let before;
+    if (deleting) before = await record(dialog).innerText();
+    else {
+      await description(dialog).fill(body.description);
+      if (creating) await nextDate(dialog).fill(body.nextDate);
+      await amount(dialog).fill(invalid);
+      await button(action,dialog).click();
+      const validation = tr('Informe descrição, valor positivo e próxima data.', 'Indica la descripción, un importe positivo y la próxima fecha.', 'Enter a description, a positive amount and the next date.');
+      await text(validation, dialog).waitFor();
+      same(await amount(dialog).getAttribute('aria-invalid'),'true','Separador inválido');
+      same(await amount(dialog).inputValue(),invalid,'Entrada inválida alterada');
+      same(await calls(),initial,'Envio com separador incorreto');
+      await amount(dialog).fill(valid);
+      await money(dialog.locator('.quiet-amount'),77.5);
+      before = await draft(dialog);
+    }
+    await pendingWrite(dialog,action,operation);
+    await reply('write', result);
+    const refused = result === 422;
+    await toast('error',refused ? rejected : uncertain);
+    await text(refused ? rejected : uncertain,dialog).waitFor();
+    await reflow(dialog);
+    same(await calls(),[...initial,operation],'GET prematuro');
+    const preserved = async () => {
+      ensure(await dialog.isVisible(),'Falha fechou editor');
+      same(deleting ? await record(dialog).innerText() : await draft(dialog), before, 'Rascunho sobrescrito');
+      if (!deleting) {
+        same(await amount(dialog).inputValue(),valid,'Decimal alterado');
+        same(await description(dialog).inputValue(),body.description,'Descrição perdida');
       }
-      throw new Error('Daemon ainda presente');
-    });
-    if (failures.length === beforeCleanup) console.log(`Sessão exclusiva encerrada: ${session}`);
-  }
-  await cleanup('scratch', () => rm(dir, { recursive: true, force: true }));
-}
+    };
+    await preserved();
+    const verifyLock = async () => {
+      if (deleting) same(await button(action,dialog).count(),0,'DELETE ainda oferecido');
+      else ensure(await button(action,dialog).isDisabled(),'Envio inconclusivo liberado');
+    };
+    const expected = [operation];
+    const active = await dialog.evaluate(node => node.contains(document.activeElement) && document.activeElement.localName);
+    ensure(active,'Foco fora do portal em erro');
+    if (cancelFirst) {
+      await verifyLock();
+      const recovery = panel.locator('..').locator('.quiet-feedback button');
+      await watch(dialog,recovery);
+      await button(cancel,dialog).click();
+      const point = await closed(dialog,recovery);
+      const verify = await control('button',check);
+      await focus(verify);
+      ensure(await verify.isEnabled() && point.tag === 'button','Conferência não utilizável');
+      for (const name of [create,`${edit} Assinatura A`,`${remove} Assinatura A`,`${edit} Receita B`]) {
+        ensure(await button(name,panel).isDisabled(),`Ação liberada sem conferir: ${name}`);
+      }
+      same(await calls(),[...initial,operation],'Cancelar antes da conferência consultou ou reenviou');
+      await holdReads('read');
+      await page.keyboard.press('Enter');
+      await held('read');
+      await text(loading,panel).waitFor();
+      same(await calls(),[...initial,operation,read],'Conferência não foi GET único');
+      await reply('read','ok');
+      await text(checked).waitFor();
+      await listReady();
+      ensure(await button(create,panel).isEnabled() && await button(`${edit} Assinatura A`,panel).isEnabled(),'Lista ainda bloqueada após conferir');
+      const trace = await finish([operation,read]);
+      return [trace[0][0],result,point.tag,trace[1][0]];
+    }
+    if (refused) {
+      await focus(dialog.getByRole('alert'));
+      ensure(await button(action,dialog).isEnabled() && !await button(check,dialog).count(),'Recusa bloqueou correção');
+      if (!deleting) {
+        await description(dialog).fill('Correção do rascunho');
+        same(await description(dialog).inputValue(),'Correção do rascunho','Recusa impediu correção');
+      }
+    } else {
+      await verifyLock();
+      await holdReads('read');
+      await button(check,dialog).click();
+      await held('read');
+      await text(loading,panel).waitFor();
+      await focus(dialog.locator('p[role=status][aria-atomic=true]'));
+      await reply('read','ok');
+      await text(checked,dialog).waitFor();
+      await preserved();
+      await verifyLock();
+      expected.push(read);
+    }
+    // Após a releitura a lista é remontada: a origem antiga desconectou.
+    const target = refused ? trigger : panel.locator('[data-recurring-create]');
+    await watch(dialog, target);
+    await button(cancel,dialog).click();
+    const point = await closed(dialog,target);
+    if (!refused) {
+      ensure(!await trigger.evaluate(node => node.isConnected),'A consulta não remontou a origem');
+      await focus(await control('button',create,panel));
+    }
+    await listReady();
+    const trace = await finish(expected);
+    return {result,f:`${active}>${point.tag}`,trace:trace.map(([method]) => method),v:trace[0][2].amount ?? trace[0][2].id};
+  };
+  await scenario('recorrencias/gravacao/falhas-preservam-rascunho', async () => {
+    const points = [];
+    for (const flow of ['create','edit']) {
+      for (const result of [422,503,'transport',202]) points.push(await failure(flow,result));
+    }
+    return {points};
+  });
+  await scenario('recorrencias/incerteza/cancelar-antes-de-conferir', async () => {
+    const points = [];
+    for (const flow of ['create','edit','delete']) {
+      for (const result of [503,'transport']) points.push(await failure(flow,result,true));
+    }
+    return {points};
+  });
 
-if (failures.length) throw new AggregateError(failures, 'QA de Recorrências não concluído');
+  await scenario('recorrencias/gravacao/A-tardia-nao-fecha-B', async () => {
+    await start();
+    const bAction = panel.locator(`[data-quiet-focus="recurring-b"] button[aria-label="${edit} Receita B"]`);
+    ensure(await bAction.isEnabled(),'B já indisponível antes do PUT');
+    const {dialog:a} = await open('edit',`${edit} Assinatura A`);
+    await description(a).fill('Rascunho A');
+    const draftA = await draft(a);
+    const put = ['PUT','/api/recurring',{id:'a',description:'Rascunho A'}];
+    await pendingWrite(a,save,put);
+    same(await description(a).inputValue(),'Rascunho A','Escape perdeu A');
+    same(await draft(a),draftA,'Mudança em A durante a escrita');
+    ensure(await bAction.evaluate(node => node.isConnected && node.disabled),'B liberada antes de A');
+    same(await page.getByRole('dialog').count(),1,'Outra abertura durante PUT');
+    await holdReads('old','latest');
+    const owner = panel.locator('..');
+    await watch(a,owner);
+    await reply('write',200);
+    await held('old');
+    await toast('success',tr('Transação recorrente atualizada!', '¡Transacción recurrente actualizada!', 'Recurring transaction updated!'));
+    const closing = await closed(a,owner);
+    await text(loading,panel).waitFor();
+    // O shell atual impede Escape enquanto o PUT está pendente. Recarregar
+    // substitui o GET de A, permitindo abrir B com a resposta antiga em voo.
+    await page.evaluate(() => window.qa.mount());
+    await held('latest');
+    await reply('latest','ok');
+    await text(saved).waitFor();
+    await control('button',`${edit} Rascunho A`);
+    const {dialog:b,trigger} = await open('edit',`${edit} Receita B`);
+    const portalB = await b.elementHandle();
+    const inputB = await description(b).elementHandle();
+    same(await amount(b).inputValue(),'200','Valor de B');
+    same(await nextDate(b).inputValue(),'2026-12-05','Data de B');
+    await amount(b).fill(locale === 'en' ? '239.78' : '239,78');
+    await money(b.locator('.quiet-amount'),239.78);
+    await description(b).fill('Rascunho B');
+    const before = await draft(b);
+    const observeB = async () => {
+      await frame();
+      ensure(await b.isVisible(),'Resposta de A fechou B');
+      same(await description(b).inputValue(),'Rascunho B','B perdeu descrição');
+      same(await draft(b),before,'B perdeu rascunho');
+      await focus(inputB);
+      ensure(await portalB.evaluate(node => node.isConnected && node.contains(document.activeElement)),'Portal de B foi trocado');
+      same(await trigger.evaluate(node => node.isConnected && node.closest('li').dataset.quietFocus),'recurring-b','Origem de B substituída');
+      same(await rows(),['recurring-a','recurring-b'],'Lista de A/B alterada');
+      await money(b.locator('.quiet-amount'),239.78);
+      same(await panel.locator('[data-quiet-focus="recurring-a"] p').filter({hasText:/^Rascunho A$/}).count(),1,'Resposta obsoleta substituiu A');
+      return {value:await description(b).inputValue(),ids:await rows(),held:await page.evaluate(() => !!window.qa.pending.old)};
+    };
+    const during = await observeB();
+    ensure(during.held,'GET de A já liberado');
+    await reply('old','old');
+    const after = await observeB();
+    await watch(b,trigger);
+    await button(cancel,b).click();
+    const returned = await closed(b,trigger);
+    return {closing:closing.tag,during,after,returned:returned.tag,trace:(await finish([put,read,...initial])).map(([method]) => method)};
+  });
+
+  await scenario('recorrencias/exclusao/falhas', async () => {
+    const points = [];
+    for (const result of [422,503,'transport',202]) points.push(await failure('delete',result));
+    return {points};
+  });
+  const checkLockedCreator = async target => {
+    await focus(target);
+    ensure(await target.evaluate(node => !node.disabled && node.getAttribute('aria-disabled') === 'true'),'Criador não focável ou sem trava');
+    const before = await calls();
+    for (const key of ['Enter','Space','click']) {
+      if (key === 'click') {
+        await target.scrollIntoViewIfNeeded();
+        const [x,y] = await target.evaluate(node => {
+          const r = node.getBoundingClientRect();
+          const x = r.left + r.width/2, y = r.top + r.height/2;
+          if (!node.contains(document.elementFromPoint(x,y))) throw new Error('Criador não atingível');
+          return [x,y];
+        });
+        await page.mouse.click(x,y);
+      } else await page.keyboard.press(key);
+      await frame();
+      await focus(target);
+      same(await page.getByRole('dialog',{name:title.create,exact:true}).count(),0,`Abriu criação via ${key}`);
+      same(await calls(),before,`Tráfego indevido via ${key}`);
+    }
+  };
+  for (const order of ['early','late']) {
+    await scenario(`recorrencias/exclusao/${order}`, async () => {
+      await start();
+      const target = await button(create,panel).elementHandle();
+      const {dialog} = await open('delete',`${remove} Assinatura A`);
+      const operation = ['DELETE','/api/recurring',{id:'a'}];
+      await pendingWrite(dialog,remove,operation);
+      const late = order === 'late';
+      if (late) await holdReads('read');
+      await watch(dialog,target);
+      await reply('write',200);
+      const point = await closed(dialog,target);
+      same(point.reading,late,'Ordem da releitura');
+      same(point.ids,point.loading ? [] : ['recurring-b'],'Lista ao fechar');
+      same(point.tag,'button','Criador no fechamento');
+      if (late) {
+        await text(loading,panel).waitFor();
+        same(point.ids,[],'Linhas velhas durante atualização');
+        await checkLockedCreator(target);
+        await reply('read','ok');
+      }
+      await control('button',`${edit} Receita B`);
+      await text(saved).waitFor();
+      await frame();
+      same(await rows(),['recurring-b'],'Remoção por identidade');
+      same(await button(`${edit} Assinatura A`).count(),0,'A sobreviveu');
+      await focus(target);
+      await focus(await control('button',create,panel));
+      ensure(await target.isEnabled(),'Criador continuou travado após GET');
+      return {returned:point.returned,tag:point.tag,reading:point.reading,ids:await rows(),trace:await finish([operation,read])};
+    });
+  }
+
+  await scenario('recorrencias/exclusao/recuperacao-na-ferramenta', async () => {
+    const targets = [];
+    for (const changeFocus of [false,true]) {
+      await start(false,true);
+      const creator = await button(create,panel).elementHandle();
+      const other = await button(tr('Fechar ferramenta','Cerrar herramienta','Close tool')).elementHandle();
+      const {dialog} = await open('delete',`${remove} Assinatura A`);
+      const operation = ['DELETE','/api/recurring',{id:'a'}];
+      await pendingWrite(dialog,remove,operation);
+      await holdReads('read','retry');
+      await watch(dialog,creator);
+      await reply('write',200);
+      await held('read');
+      const point = await closed(dialog,creator);
+      ensure(point.reading && point.tag === 'button','Criador ausente no portal externo');
+      if (changeFocus) {
+        await page.keyboard.press('Shift+Tab');
+        await focus(other);
+      }
+      await reply('read','fail');
+      const retry = await control('button',refresh);
+      await frame();
+      ensure(!await creator.evaluate(node => node.isConnected),'Criador sobreviveu a GET frustrado');
+      await focus(changeFocus ? other : retry);
+      same(await button(create,panel).count(),0,'Recadastro sugerido em erro');
+      same(await calls(),[...initial,operation,read],'Consulta de recuperação não solicitada');
+      await retry.click();
+      await held('retry');
+      await reply('retry','ok');
+      await text(saved).waitFor();
+      await control('button',`${edit} Receita B`);
+      same(await rows(),['recurring-b'],'Recuperação não removeu A');
+      const trace = await finish([operation,read,read,...initial.slice(1)]);
+      targets.push([point.tag,trace.length,await rows()]);
+    }
+    return {targets};
+  });
+
+  await scenario('recorrencias/gravacao/primeira-criacao-e-releitura', async () => {
+    await start(true);
+    const empty = tr('Nenhuma transação recorrente','Ninguna transacción recurrente','No recurring transactions');
+    await text(empty,panel).waitFor();
+    const {dialog} = await open('create',create);
+    await description(dialog).fill('Academia');
+    await amount(dialog).fill(valid);
+    await nextDate(dialog).fill('2027-02-12');
+    const post = ['POST','/api/recurring',{description:'Academia',amount:77.5,type:'EXPENSE',frequency:'MONTHLY',nextDate:'2027-02-12',categoryId:null,accountId:null,cardId:null}];
+    await pendingWrite(dialog,add,post);
+    await watch(dialog,panel.locator('..'));
+    await holdReads('read','retry');
+    await reply('write',201);
+    await held('read');
+    const point = await closed(dialog,panel.locator('..'));
+    const noEmpty = async () => {
+      same(await text(empty,panel).count(),0,'Vazio após criação');
+      same(await panel.locator('dd,li').count(),0,'Saldos ou registros antigos');
+      same(await button(create).count(),0,'Novo cadastro oferecido durante recuperação');
+    };
+    await text(loading,panel).waitFor();
+    await noEmpty();
+    await reply('read','fail');
+    const retry = await control('button',refresh);
+    await noEmpty();
+    await text(tr('Gravado. Não foi possível atualizar a lista.', 'Guardado. No se pudo actualizar la lista.', 'Saved. Could not update the list.')).waitFor();
+    same(await button(check).count(),0,'Confirmação tratada como incerta');
+    await retry.click();
+    await held('retry');
+    await text(loading,panel).waitFor();
+    await noEmpty();
+    await reply('retry','ok');
+    await text(saved).waitFor();
+    await control('button',`${edit} Academia`);
+    await money(panel.locator('.quiet-metric').filter({has:text(tr('Despesas ativas','Gastos activos','Active expenses'))}).locator('dd'),77.5);
+    ensure(await button(create).isEnabled(),'Ação não liberada após GET');
+    same(await rows(),['recurring-c'],'Primeira criação');
+    return {returned:point.tag,ids:await rows(),trace:(await finish([post,read,read])).map(([method]) => method)};
+  });
+} });

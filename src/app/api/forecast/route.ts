@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { normalizeRecurringToMonthly } from "@/lib/api-validation";
+import { bahiaToday } from "@/lib/recurring-calendar";
+import { civilMonthEdge, monthKeysBetween, readTransactionSnapshot, transactionDayWhere, transactionMonthKey, transactionOrigin, unionPeriodKeys } from "@/lib/transaction-day";
 import {
   apiErrorResponse,
   formatServerMonthLabel,
@@ -33,61 +35,50 @@ export async function GET(request: NextRequest) {
 
     const now = new Date();
     const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 6, 1);
+    const recurringMonth = bahiaToday(now).slice(0, 7);
+    const firstRecurringMonth = civilMonthEdge(recurringMonth, -5).slice(0, 7);
+    const localKeys = monthKeysBetween(toMonthKey(new Date(now.getFullYear(), now.getMonth() - 5, 1)), toMonthKey(now));
+    const recurringKeys = monthKeysBetween(firstRecurringMonth, recurringMonth);
+    const range = transactionDayWhere({ civil: { gte: civilMonthEdge(recurringMonth, -6) }, legacy: { gte: sixMonthsAgo } });
+    const scope = { type: { in: ["INCOME", "EXPENSE"] } };
 
     // Parallel fetch: historical transactions, purchases, categories, recurring transactions
     const [transactions, purchases, categories, recurringTransactions] =
-      await Promise.all([
-        db.transaction.findMany({
+      await readTransactionSnapshot(db, scope, tx => Promise.all([
+        tx.transaction.findMany({
+          where: { AND: [scope, range] },
+          include: { category: true, recurringOrigin: transactionOrigin },
+          orderBy: { date: "asc" },
+        }),
+        tx.purchase.findMany({
           where: {
             date: { gte: sixMonthsAgo },
           },
           include: { category: true },
           orderBy: { date: "asc" },
         }),
-        db.purchase.findMany({
-          where: {
-            date: { gte: sixMonthsAgo },
-          },
-          include: { category: true },
-          orderBy: { date: "asc" },
-        }),
-        db.category.findMany({
+        tx.category.findMany({
           where: { isActive: true },
           select: { id: true, name: true, color: true, type: true },
         }),
-        db.recurringTransaction.findMany({
+        tx.recurringTransaction.findMany({
           where: { isActive: true },
           include: { category: true },
         }),
-      ]);
+      ]));
 
     // ─── Historical analysis by month ─────────────────────────────────
-    const monthBuckets: {
-      year: number;
-      month: number;
+    const buckets = new Map<string, {
       income: number;
       expense: number;
       categoryExpense: Record<string, number>;
-    }[] = [];
-
-    // Build 6 month buckets
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      monthBuckets.push({
-        year: d.getFullYear(),
-        month: d.getMonth(),
-        income: 0,
-        expense: 0,
-        categoryExpense: {},
-      });
-    }
+    }>(unionPeriodKeys(localKeys, recurringKeys).map(key => [key, { income: 0, expense: 0, categoryExpense: {} }]));
 
     // Populate buckets from transactions
     for (const t of transactions) {
-      const b = monthBuckets.find(
-        (b) =>
-          t.date.getFullYear() === b.year && t.date.getMonth() === b.month
-      );
+      const key = transactionMonthKey(t);
+      const keys = t.recurringOrigin === null ? localKeys : recurringKeys;
+      const b = keys.includes(key) ? buckets.get(key) : undefined;
       if (!b) continue;
       if (t.type === "INCOME") {
         b.income += t.amount;
@@ -102,10 +93,8 @@ export async function GET(request: NextRequest) {
 
     // Populate buckets from purchases
     for (const p of purchases) {
-      const b = monthBuckets.find(
-        (b) =>
-          p.date.getFullYear() === b.year && p.date.getMonth() === b.month
-      );
+      const key = toMonthKey(p.date);
+      const b = localKeys.includes(key) ? buckets.get(key) : undefined;
       if (!b) continue;
       b.expense += p.totalAmount;
       if (p.categoryId) {
@@ -115,7 +104,7 @@ export async function GET(request: NextRequest) {
     }
 
     // Remove months with zero activity from average calculation
-    const activeMonths = monthBuckets.filter(
+    const activeMonths = [...buckets.values()].filter(
       (b) => b.income > 0 || b.expense > 0
     );
     const totalActiveMonths = activeMonths.length || 1;

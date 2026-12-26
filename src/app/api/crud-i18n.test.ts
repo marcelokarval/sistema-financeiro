@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { installRecurringScheduleFixture } from "@/test-utils/recurring-sqlite";
 
 describe("CRUD routes i18n, códigos de erro e guarda test:sqlite", () => {
   let tempDir: string;
@@ -34,13 +35,13 @@ describe("CRUD routes i18n, códigos de erro e guarda test:sqlite", () => {
 
     const ddl = [
       `PRAGMA foreign_keys = ON`,
+      `CREATE TABLE "AchievementMilestone" ("id" TEXT NOT NULL PRIMARY KEY, "unlockedAt" DATETIME)`,
       `CREATE TABLE "Account" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "type" TEXT NOT NULL DEFAULT 'CASH', "balance" REAL NOT NULL DEFAULT 0, "color" TEXT NOT NULL DEFAULT '#6366f1', "icon" TEXT NOT NULL DEFAULT 'wallet', "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "Card" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "type" TEXT NOT NULL DEFAULT 'CREDIT', "brand" TEXT NOT NULL DEFAULT 'VISA', "lastFourDigits" TEXT NOT NULL, "creditLimit" REAL NOT NULL DEFAULT 0, "currentBalance" REAL NOT NULL DEFAULT 0, "closingDay" INTEGER NOT NULL DEFAULT 1, "dueDay" INTEGER NOT NULL DEFAULT 10, "color" TEXT NOT NULL DEFAULT '#8b5cf6', "flag" TEXT NOT NULL DEFAULT '', "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "Category" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "icon" TEXT NOT NULL DEFAULT 'tag', "type" TEXT NOT NULL DEFAULT 'EXPENSE', "color" TEXT NOT NULL DEFAULT '#6b7280', "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "Transaction" ("id" TEXT NOT NULL PRIMARY KEY, "type" TEXT NOT NULL, "amount" REAL NOT NULL, "description" TEXT NOT NULL, "date" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "notes" TEXT NOT NULL DEFAULT '', "categoryId" TEXT REFERENCES "Category"("id") ON DELETE SET NULL, "accountId" TEXT REFERENCES "Account"("id") ON DELETE SET NULL, "cardId" TEXT REFERENCES "Card"("id") ON DELETE SET NULL, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "Purchase" ("id" TEXT NOT NULL PRIMARY KEY, "merchant" TEXT NOT NULL, "totalAmount" REAL NOT NULL, "date" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "notes" TEXT NOT NULL DEFAULT '', "installmentNumber" INTEGER NOT NULL DEFAULT 1, "installmentTotal" INTEGER NOT NULL DEFAULT 1, "cardId" TEXT REFERENCES "Card"("id") ON DELETE SET NULL, "accountId" TEXT REFERENCES "Account"("id") ON DELETE SET NULL, "categoryId" TEXT REFERENCES "Category"("id") ON DELETE SET NULL, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "PurchaseItem" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "quantity" INTEGER NOT NULL DEFAULT 1, "unitPrice" REAL NOT NULL, "totalPrice" REAL NOT NULL, "purchaseId" TEXT NOT NULL REFERENCES "Purchase"("id") ON DELETE CASCADE, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-      `CREATE TABLE "RecurringTransaction" ("id" TEXT NOT NULL PRIMARY KEY, "description" TEXT NOT NULL, "amount" REAL NOT NULL, "type" TEXT NOT NULL, "frequency" TEXT NOT NULL, "nextDate" DATETIME NOT NULL, "categoryId" TEXT REFERENCES "Category"("id") ON DELETE SET NULL, "accountId" TEXT REFERENCES "Account"("id") ON DELETE SET NULL, "cardId" TEXT REFERENCES "Card"("id") ON DELETE SET NULL, "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "MonthlyBudget" ("id" TEXT NOT NULL PRIMARY KEY, "categoryId" TEXT NOT NULL REFERENCES "Category"("id") ON DELETE CASCADE, "amount" REAL NOT NULL, "month" INTEGER NOT NULL, "year" INTEGER NOT NULL, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE UNIQUE INDEX "MonthlyBudget_categoryId_month_year_key" ON "MonthlyBudget"("categoryId", "month", "year")`,
       `CREATE TABLE "InstallmentPlan" ("id" TEXT NOT NULL PRIMARY KEY, "description" TEXT NOT NULL, "totalAmount" REAL NOT NULL, "installmentCount" INTEGER NOT NULL, "paidInstallments" INTEGER NOT NULL DEFAULT 0, "monthlyValue" REAL NOT NULL, "interestRate" REAL NOT NULL DEFAULT 0, "startDate" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "nextPaymentDate" DATETIME, "type" TEXT NOT NULL DEFAULT 'FINANCING', "status" TEXT NOT NULL DEFAULT 'ACTIVE', "cardId" TEXT REFERENCES "Card"("id") ON DELETE SET NULL, "accountId" TEXT REFERENCES "Account"("id") ON DELETE SET NULL, "categoryId" TEXT REFERENCES "Category"("id") ON DELETE SET NULL, "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
@@ -54,6 +55,7 @@ describe("CRUD routes i18n, códigos de erro e guarda test:sqlite", () => {
     for (const sql of ddl) {
       await localDb.$executeRawUnsafe(sql);
     }
+    await installRecurringScheduleFixture(localDb);
 
     mock.module("@/lib/db", () => ({ db: localDb }));
 
@@ -75,6 +77,7 @@ describe("CRUD routes i18n, códigos de erro e guarda test:sqlite", () => {
   });
 
   beforeEach(async () => {
+    await localDb.achievementMilestone.deleteMany();
     await localDb.investmentTransaction.deleteMany();
     await localDb.investment.deleteMany();
     await localDb.savingsGoal.deleteMany();
@@ -385,23 +388,28 @@ describe("CRUD routes i18n, códigos de erro e guarda test:sqlite", () => {
       code: "VALIDATION_ERROR",
     });
 
-    const procDefaultPt = await recurringProcessHandlers.POST();
-    expect(procDefaultPt.status).toBe(200);
-    expect(await procDefaultPt.json()).toMatchObject({
-      success: true,
-      processed: 0,
-      message: "Nenhuma transação recorrente pendente",
-    });
+    const processUrl = "http://localhost/api/recurring/process";
+    for (const [query, error] of [
+      ["", "Confirmação de processamento de recorrências inválida."],
+      ["?locale=es", "La confirmación de procesamiento de transacciones recurrentes no es válida."],
+      ["?locale=en", "Invalid recurring transaction processing confirmation."],
+    ]) {
+      const response = await recurringProcessHandlers.POST(new NextRequest(`${processUrl}${query}`, { method: "POST" }));
+      expect(response.status).toBe(400);
+      expect(response.headers.get("X-Error-Code")).toBe("VALIDATION_ERROR");
+      expect(await response.json()).toEqual({ error, code: "VALIDATION_ERROR" });
+    }
 
-    const procEn = await recurringProcessHandlers.POST(
-      new NextRequest("http://localhost/api/recurring/process?locale=en", { method: "POST" })
-    );
-    expect(procEn.status).toBe(200);
-    expect(await procEn.json()).toMatchObject({
-      success: true,
-      processed: 0,
-      message: "No pending recurring transactions",
-    });
+    const preview = await recurringProcessHandlers.GET(new NextRequest(`${processUrl}?locale=en`));
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("Cache-Control")).toBe("no-store");
+    expect(await preview.json()).toEqual({ cutoffDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), selection: [], remaining: false });
+    const missing = await recurringProcessHandlers.GET(new NextRequest(
+      `${processUrl}?locale=en&commandId=00000000-0000-4000-8000-000000000001`,
+    ));
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("X-Error-Code")).toBe("NOT_FOUND");
+    expect(await missing.json()).toEqual({ error: "The outcome of this processing has not yet been confirmed.", code: "NOT_FOUND" });
 
     const invErrEn = await investmentsHandlers.POST(
       new NextRequest("http://localhost/api/investments?locale=en", {

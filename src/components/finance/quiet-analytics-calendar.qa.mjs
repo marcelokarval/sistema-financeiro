@@ -1,62 +1,4 @@
-// Execute somente dentro do preflight único de navegador de 0018.
-// QUIET_QA_SCRATCH: tmpfs privado, também pai de HOME/TMPDIR/XDG_*; sem .git ou banco.
-// Variáveis RO do ref 30147767ffd244b7167ab817525086d5be6e9bf7:
-// QUIET_QA_BASELINE_DEBT (debt-overview.tsx),
-// QUIET_QA_BASELINE_CALENDAR (financial-calendar.tsx),
-// QUIET_QA_BASELINE_REPORTS (financial-reports.tsx),
-// QUIET_QA_BASELINE_EXPENSE (expense-breakdown.tsx),
-// QUIET_QA_BASELINE_TIMELINE (spending-timeline.tsx),
-// QUIET_QA_BASELINE_ANALYTICS (transaction-analytics.tsx),
-// QUIET_QA_BASELINE_BILLS (upcoming-bills.tsx).
-import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
-
-const baseRef = '30147767ffd244b7167ab817525086d5be6e9bf7';
-const baselineSpecs = [
-  {
-    env: 'QUIET_QA_BASELINE_DEBT',
-    file: 'debt-overview.tsx',
-    hash: 'ccc494330d5ed2fd461ae8db8b870c89810b9a2269733a2708366f09cad3317c',
-  },
-  {
-    env: 'QUIET_QA_BASELINE_CALENDAR',
-    file: 'financial-calendar.tsx',
-    hash: 'a80829fd68030290b759db8691066b61c002f7c62725188089521af07de696f8',
-  },
-  {
-    env: 'QUIET_QA_BASELINE_REPORTS',
-    file: 'financial-reports.tsx',
-    hash: 'ef22d5ad944d07b8723c1ec3d3431fb0ffaecd0c3fb4a62f2730cfbbeb320c92',
-  },
-  {
-    env: 'QUIET_QA_BASELINE_EXPENSE',
-    file: 'expense-breakdown.tsx',
-    hash: '8f492182e7802a546efeca460edcbcf24c37f7cc210a34f669d1244353d2132a',
-  },
-  {
-    env: 'QUIET_QA_BASELINE_TIMELINE',
-    file: 'spending-timeline.tsx',
-    hash: '0effd8ad29f670c23e9158b60c4579a7d2acb90a7817a1444282526127479ddc',
-  },
-  {
-    env: 'QUIET_QA_BASELINE_ANALYTICS',
-    file: 'transaction-analytics.tsx',
-    hash: '4cefb15cd999da78dac40e7c40f89635906687d661d3c61ee390e4392ba4f68d',
-  },
-  {
-    env: 'QUIET_QA_BASELINE_BILLS',
-    file: 'upcoming-bills.tsx',
-    hash: 'ae7eeeea85f2017cf4df506fdc9401736fbf7993d9e266bc3227d589dc81e762',
-  },
-];
-
-const source = fileURLToPath(import.meta.url);
-const financeDir = dirname(source);
-const root = fileURLToPath(new URL('../../../', import.meta.url));
+import { runQuiet } from './quiet-qa-support.mjs';
 
 function installFixture(
   DebtOverview,
@@ -71,8 +13,10 @@ function installFixture(
   createElement,
   createRoot,
   ThemeProvider,
-  useState,
+  AppHeader,
+  useAppStore,
 ) {
+  const { locale, theme } = window.quietCell;
   const now = new Date();
   const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const day10 = `${ym}-10`;
@@ -250,8 +194,8 @@ function installFixture(
 
   const billsData = {
     bills: [
-      { id: 'b-1', type: 'recurring', title: 'Conta Vencida QA', amount: 100, dueDate: '2026-11-10', daysUntilDue: -2, status: 'overdue', source: 'Energia' },
-      { id: 'b-2', type: 'card', title: 'Fatura Cartão QA', amount: 250, dueDate: '2026-11-18', daysUntilDue: 2, status: 'urgent', source: 'Cartão A' },
+      { id: 'b-1', recordId: 'b-1', type: 'recurring', title: 'Conta Vencida QA', amount: 100, dueDate: '2026-11-10T00:00:00.000Z', daysUntilDue: -2, status: 'overdue', source: { pt: 'Recorrente', es: 'Recurrente', en: 'Recurring' }[locale] },
+      { id: 'card-b-2', recordId: 'b-2', type: 'card', title: 'Fatura Cartão QA', amount: 250, dueDate: '2026-11-14T00:00:00.000Z', daysUntilDue: 2, status: 'urgent', source: 'VISA ****4321' },
     ],
     summary: { thisWeek: { count: 2, amount: 350 }, thisMonth: { count: 2, amount: 350 }, totalAmount: 350 },
   };
@@ -259,7 +203,7 @@ function installFixture(
   const qa = window.qa = {
     calls: [],
     unexpected: [],
-    rootInstance: null,
+    target: () => useAppStore.getState().target,
     day10,
     day15,
   };
@@ -280,7 +224,7 @@ function installFixture(
       if (url.startsWith('/api/timeline')) return Response.json(timelineData);
       if (url === '/api/transaction-analytics?months=6&type=EXPENSE') return Response.json(analyticsExpense);
       if (url.startsWith('/api/transaction-analytics')) return Response.json(analyticsAll);
-      if (url === '/api/upcoming-bills') return Response.json(billsData);
+      if (url === '/api/upcoming-bills') return qa.unavailable ? Response.json({}, { status: 503 }) : Response.json(billsData);
     }
 
     qa.unexpected.push(`${method} ${url}`);
@@ -288,20 +232,11 @@ function installFixture(
   };
 
   function BillsHarness() {
-    const [showValues, setShowValues] = useState(true);
+    const showValues = useAppStore(state => state.showValues);
     return createElement(
       'div',
       { className: 'space-y-3' },
-      createElement(
-        'button',
-        {
-          type: 'button',
-          id: 'qa-toggle-privacy',
-          className: 'min-h-9 rounded-md border border-border px-3 text-xs',
-          onClick: () => setShowValues((v) => !v),
-        },
-        showValues ? 'Ocultar valores' : 'Mostrar valores',
-      ),
+      createElement(AppHeader, { currentView: 'dashboard', isConnected: true, darkTheme: theme === 'dark' }),
       createElement(UpcomingBills, { showValues }),
     );
   }
@@ -316,572 +251,456 @@ function installFixture(
     return createElement(BillsHarness);
   }
 
-  qa.mount = (theme, domain) => {
-    qa.calls = [];
-    qa.unexpected = [];
-    const host = document.getElementById('root');
-    if (qa.rootInstance) qa.rootInstance.unmount();
-    qa.rootInstance = createRoot(host);
-    qa.rootInstance.render(
+  qa.mount = domain => {
+    createRoot(document.getElementById('root')).render(
       createElement(
         ThemeProvider,
         { attribute: 'class', forcedTheme: theme, disableTransitionOnChange: true },
         createElement(
           AppIntlProvider,
-          { locale: 'pt', messages: getMessagesForLocale('pt') },
+          { locale, messages: getMessagesForLocale(locale) },
           createElement('main', { id: 'fixture', className: 'min-h-screen bg-background p-3' }, createElement(SuiteView, { domain })),
         ),
       ),
     );
   };
 
-  qa.focus = (node = document.activeElement) => ({
-    role: node?.getAttribute('role') || (node?.tagName === 'BUTTON' ? 'button'
-      : /^H[1-6]$/.test(node?.tagName) ? 'heading' : node?.tagName === 'BODY' ? 'body' : node?.tagName?.toLowerCase() ?? null),
-    name: node === document.body ? '' : (node?.getAttribute('aria-label') ?? node?.textContent ?? '').trim(),
-    connected: !!node?.isConnected,
-    focused: !!node && document.activeElement === node,
-  });
 }
 
-async function runCases(page, html, width, theme, phase, variant = 'candidate') {
-  const url = 'https://finance-qa.invalid/';
-  const rejected = [];
-  const errors = [];
-  const onError = (error) => errors.push(error.message);
-  const routeAll = (route) => {
-    const req = route.request();
-    if (req.url() === url && req.method() === 'GET' && req.isNavigationRequest()) {
-      return route.fulfill({ path: html, contentType: 'text/html; charset=utf-8' });
-    }
-    rejected.push(req.url());
-    return route.abort();
-  };
+const entry = `
+  import { DebtOverview } from './debt-overview.tsx';
+  import { FinancialCalendar } from './financial-calendar.tsx';
+  import { FinancialReportsWidget } from './financial-reports.tsx';
+  import { ExpenseBreakdown } from './expense-breakdown.tsx';
+  import { SpendingTimeline } from './spending-timeline.tsx';
+  import { TransactionAnalytics } from './transaction-analytics.tsx';
+  import { UpcomingBills } from './upcoming-bills.tsx';
+  import { AppIntlProvider } from '@/i18n/provider.tsx';
+  import { getMessagesForLocale } from '@/i18n/messages.ts';
+  import { AppHeader } from './app-header';
+  import { useAppStore } from '@/lib/store';
+  import { createElement } from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { ThemeProvider } from 'next-themes';
+  (${installFixture.toString()})(
+    DebtOverview,
+    FinancialCalendar,
+    FinancialReportsWidget,
+    ExpenseBreakdown,
+    SpendingTimeline,
+    TransactionAnalytics,
+    UpcomingBills,
+    AppIntlProvider,
+    getMessagesForLocale,
+    createElement,
+    createRoot,
+    ThemeProvider,
+    AppHeader,
+    useAppStore,
+  );
+`;
 
-  await page.route('**/*', routeAll);
-  page.on('pageerror', onError);
-
-  try {
-    await page.setViewportSize({ width, height: 900 });
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
-    page.setDefaultTimeout(4000);
-
-    const results = [];
-    const require = (value, message) => { if (!value) throw new Error(message); };
-    const same = (value, want, message) => require(JSON.stringify(value) === JSON.stringify(want), `${message}: ${JSON.stringify(value)}`);
-    const btn = (rootNode, name) => rootNode.getByRole('button', { name, exact: true });
-    const frame = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-
-    const assertReflow = async () => {
-      const box = await page.evaluate(() => {
-        const el = document.getElementById('fixture');
-        if (!el) throw new Error('Superfície #fixture ausente');
-        const r = el.getBoundingClientRect();
-        return {
-          viewport: window.innerWidth,
-          page: document.documentElement.scrollWidth,
-          left: r.left,
-          right: r.right,
-          width: el.clientWidth,
-          content: el.scrollWidth,
-        };
-      });
-      require(
-        box.viewport === width && box.page <= width && box.left >= -1 && box.right <= width + 1 && box.content <= box.width + 1,
-        `overflow em ${width}/${theme}: ${JSON.stringify(box)}`,
-      );
+await runQuiet({
+  entry,
+  cases: [
+    'testemunha do tema e viewport',
+    'calendario/teclado-dia-mes-recorte',
+    'dividas/expansao-teclado',
+    'relatorios/abas-teclado',
+    'despesas/periodo-categoria-zero',
+    'timeline/dia-expansao',
+    'analises/abas-filtro',
+    'vencimentos/disclosure-mascara',
+  ],
+  run: async (page, { locale, lang, width, theme }, { scenario, control, money, focus, ensure }) => {
+    const tr = (pt, es, en) => ({ pt, es, en })[locale];
+    const button = (name, within) => control('button', name, within);
+    const text = (name, within = page) => within.getByText(name, { exact: true });
+    const fixture = page.locator('#fixture');
+    const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const same = (actual, expected, label) => ensure(JSON.stringify(actual) === JSON.stringify(expected), `${label}: ${JSON.stringify(actual)} ≠ ${JSON.stringify(expected)}`);
+    const attr = async (node, key, expected) => {
+      const value = await node.getAttribute(`aria-${key}`);
+      same(value, String(expected), key);
+      return value;
     };
-
-    const tabUntilFocused = async (target, maxSteps = 20) => {
-      await page.evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      });
-      for (let i = 0; i < maxSteps; i++) {
-        await page.keyboard.press('Tab');
-        if (await target.evaluate((node) => node === document.activeElement)) return;
-      }
-      throw new Error('Tab não alcançou o controle esperado');
-    };
-
-    const mountDomain = async (domain, readyCheck) => {
-      await page.goto(url);
-      await page.waitForFunction(() => Boolean(window.qa));
-      await page.evaluate(([t, d]) => window.qa.mount(t, d), [theme, domain]);
-      await readyCheck();
+    const reflow = async (surface = fixture) => {
       await frame();
+      const box = await surface.evaluate(el => {
+        const { left, right } = el.getBoundingClientRect();
+        return { viewport: innerWidth, page: document.documentElement.scrollWidth, left, right, width: el.clientWidth, content: el.scrollWidth };
+      });
+      ensure(box.viewport === width && box.page <= width && box.left >= -1 && box.right <= width + 1 && box.content <= box.width + 1,
+        `Overflow: ${JSON.stringify(box)}`);
     };
-
-    const record = async (name, run) => {
-      try {
-        const obs = await run();
-        same(await page.evaluate(() => window.qa.unexpected), [], 'requisições inesperadas');
-        same(errors, [], 'erros no DOM');
-        same(rejected, [], 'rede não autorizada');
-        results.push({ name, ...obs });
-      } catch (error) {
-        throw new Error(`${width}/${theme} ${name}: ${error.message}`);
+    const tabTo = async (node, max = 20, key = 'Tab') => {
+      for (let i = 0; i < max; i++) {
+        await page.keyboard.press(key);
+        if (await node.evaluate(el => el === document.activeElement)) return focus(node);
       }
+      throw new Error(`Tab não alcançou ${node}`);
     };
-
-    if (phase === 'witness-calendar') {
-      await record('testemunha do tema e viewport', async () => {
-        await mountDomain('calendar', () => page.getByRole('heading', { name: 'Calendário Financeiro' }).waitFor());
-        await assertReflow();
-        const witness = await page.evaluate((selected) => {
-          const outer = document.getElementById('fixture');
-          const rendered = getComputedStyle(outer).backgroundColor;
-          const probe = document.createElement('i');
-          probe.style.backgroundColor = 'var(--background)';
-          outer.appendChild(probe);
-          const expected = getComputedStyle(probe).backgroundColor;
-          probe.remove();
-          if (!document.documentElement.classList.contains(selected) || rendered !== expected || ['transparent', 'rgba(0, 0, 0, 0)'].includes(rendered)) {
-            throw new Error('CSS real de tema não aplicado');
-          }
-          return {
-            width: window.innerWidth,
-            theme: selected,
-            background: rendered,
-            overflow: document.documentElement.scrollWidth > window.innerWidth,
-          };
-        }, theme);
-        return { witness, violations: [] };
-      });
-
-      await record('calendario/teclado-dia-mes-recorte', async () => {
-        await mountDomain('calendar', () => page.getByText('Freela QA').waitFor());
-        await assertReflow();
-
-        const btn7 = btn(page, '7 dias');
-        await tabUntilFocused(btn7);
-        await page.keyboard.press('Enter');
-        await page.getByText('Nenhum evento nos próximos dias').waitFor();
-        await frame();
-        const zeroPressed = await btn7.getAttribute('aria-pressed');
-        const zeroBillsText = await page.locator('dl[aria-label="Resumo do intervalo"]').textContent();
-        require(zeroPressed === 'true' && zeroBillsText?.includes('0'), 'Recorte 7 dias não atualizou para zero');
-
-        await btn(page, '30 dias').click();
-        await page.getByText('Freela QA').waitFor();
-        await frame();
-
-        const day10Btn = page.locator('button[aria-pressed]').filter({ hasText: /^10/ }).first();
-        await tabUntilFocused(day10Btn, 45);
-        await page.keyboard.press('Enter');
-        await frame();
-        const dayPressed = await day10Btn.getAttribute('aria-pressed');
-        const dayFocus = await page.evaluate(() => window.qa.focus());
-        const agendaHeading = await page.locator('#calendar-agenda-heading').textContent();
-        const agendaText = await page.locator('[aria-labelledby="calendar-agenda-heading"]').textContent();
-        require(dayPressed === 'true', 'Enter não selecionou dia 10');
-        require(agendaText?.includes('Freela QA') && agendaText?.includes('Mercado QA') && !agendaText?.includes('Energia QA'), 'Agenda do dia 10 incorreta');
-
-        const prevMonth = btn(page, 'Mês anterior');
-        const monthTextBefore = await prevMonth.locator('..').locator('span').first().textContent();
-        await prevMonth.focus();
-        await page.keyboard.press('Enter');
-        await frame();
-        const monthTextPrev = await prevMonth.locator('..').locator('span').first().textContent();
-        const focusPrev = await page.evaluate(() => window.qa.focus());
-        require(monthTextPrev !== monthTextBefore, 'Mês anterior não alterou mês exibido');
-
-        const nextMonth = btn(page, 'Próximo mês');
-        await nextMonth.focus();
-        await page.keyboard.press('Enter');
-        await frame();
-        const monthTextNext = await nextMonth.locator('..').locator('span').first().textContent();
-        const focusNext = await page.evaluate(() => window.qa.focus());
-        require(monthTextNext === monthTextBefore, 'Próximo mês não restaurou mês inicial');
-
-        if (variant === 'candidate') {
-          const emptyDay = page.locator('button[aria-disabled="true"][aria-pressed]').first();
-          require((await emptyDay.count()) > 0, 'Nenhum dia vazio com aria-disabled="true" (#11)');
-          require((await emptyDay.getAttribute('aria-pressed')) === 'false', 'Dia vazio iniciou selecionado (#11)');
-          const agendaBeforeEmpty = await page.locator('#calendar-agenda-heading').textContent();
-          await emptyDay.click({ force: true });
-          await frame();
-          require((await emptyDay.getAttribute('aria-pressed')) === 'false', 'Clique em dia vazio selecionou célula (#11)');
-          require((await page.locator('#calendar-agenda-heading').textContent()) === agendaBeforeEmpty, 'Clique em dia vazio alterou agenda (#11)');
-        }
-
-        await assertReflow();
-        return {
-          zeroPressed,
-          dayPressed,
-          dayFocus,
-          agendaHasDate: Boolean(agendaHeading?.includes('10')),
-          focusPrev,
-          focusNext,
-          violations: [],
-        };
-      });
-    }
-
-    if (phase === 'analytics-disclosure') {
-      await record('dividas/expansao-teclado', async () => {
-        await mountDomain('debt', () => page.getByRole('heading', { name: 'Painel de Dívidas' }).waitFor());
-        await assertReflow();
-
-        const cardsToggle = page.locator('button[aria-expanded]').filter({ hasText: 'Cartões de Crédito' });
-        await tabUntilFocused(cardsToggle, 20);
-        await page.keyboard.press('Enter');
-        await page.getByText('Cartão A').waitFor();
-        await frame();
-        const expandedTrue = await cardsToggle.getAttribute('aria-expanded');
-        const focusExpanded = await page.evaluate(() => window.qa.focus());
-
-        await page.keyboard.press('Enter');
-        await page.getByText('Cartão A').waitFor({ state: 'detached' });
-        await frame();
-        const expandedFalse = await cardsToggle.getAttribute('aria-expanded');
-
-        const consortiumDisabled = await page.locator('button[aria-expanded]').filter({ hasText: 'Consórcios' }).getAttribute('aria-disabled');
-        require(expandedTrue === 'true' && expandedFalse === 'false' && consortiumDisabled === 'true', 'Expansão de dívidas divergente');
-        await assertReflow();
-        return { expandedTrue, expandedFalse, consortiumDisabled, focusExpanded, violations: [] };
-      });
-
-      await record('relatorios/abas-teclado', async () => {
-        await mountDomain('reports', () => page.getByRole('heading', { name: 'Relatórios Financeiros' }).waitFor());
-        await assertReflow();
-
-        const monthlyTab = page.getByRole('tab', { name: 'Visão Mensal', exact: true });
-        await tabUntilFocused(monthlyTab, 15);
-        await page.keyboard.press('ArrowRight');
-        await page.getByText('Top Categorias de Despesa').waitFor();
-        await frame();
-        const analysisSelected = await page.getByRole('tab', { name: 'Análise', exact: true }).getAttribute('aria-selected');
-        const focusAnalysis = await page.evaluate(() => window.qa.focus());
-        const indicatorsText = await page.locator('dl[aria-label="Indicadores do relatório"]').textContent();
-        require(analysisSelected === 'true' && indicatorsText?.includes('Ticket médio'), 'Aba Análise não abriu por teclado');
-
-        await page.keyboard.press('ArrowLeft');
-        await page.locator('[aria-label="Detalhamento mensal"]').waitFor();
-        await frame();
-        const monthlySelected = await monthlyTab.getAttribute('aria-selected');
-        await assertReflow();
-        return { analysisSelected, monthlySelected, focusAnalysis, violations: [] };
-      });
-
-      await record('despesas/periodo-categoria-zero', async () => {
-        await mountDomain('expense', () => page.getByRole('heading', { name: 'Detalhamento de despesas' }).waitFor());
-        await assertReflow();
-
-        const moradiaBtn = page.locator('button[aria-expanded]').filter({ hasText: 'Moradia' });
-        await tabUntilFocused(moradiaBtn, 20);
-        await page.keyboard.press('Enter');
-        await page.getByText('Estimativa mensal pela participação da categoria').waitFor();
-        await frame();
-        const expanded = await moradiaBtn.getAttribute('aria-expanded');
-
-        const monthBtn = btn(page, 'Mês atual');
-        await monthBtn.click();
-        await page.getByText('Nenhuma categoria com despesas para exibir.').waitFor();
-        await frame();
-        const pressed = await monthBtn.getAttribute('aria-pressed');
-        const zeroPresent = (await page.locator('#fixture').textContent())?.includes('0,00');
-        require(expanded === 'true' && pressed === 'true' && zeroPresent, 'Despesas mês atual sem estado zero');
-        await assertReflow();
-        return { expanded, pressed, zeroPresent, violations: [] };
-      });
-
-      await record('timeline/dia-expansao', async () => {
-        await mountDomain('timeline', () => page.getByRole('heading', { name: 'Linha do tempo' }).waitFor());
-        await assertReflow();
-
-        const dayBtn = page.locator('button[aria-expanded]').first();
-        await tabUntilFocused(dayBtn, 20);
-        await page.keyboard.press('Enter');
-        await page.getByText('Freela Timeline').waitFor();
-        await frame();
-        const expanded = await dayBtn.getAttribute('aria-expanded');
-        const emptyVisible = await page.getByText('Sem movimentações').isVisible();
-        require(expanded === 'true' && emptyVisible, 'Timeline não preservou expansão e dia sem movimento');
-        await assertReflow();
-        return { expanded, emptyVisible, violations: [] };
-      });
-
-      await record('analises/abas-filtro', async () => {
-        await mountDomain('analytics', () => page.getByRole('heading', { name: 'Análise de Transações' }).waitFor());
-        await assertReflow();
-
-        const expBtn = btn(page, 'Despesas');
-        await expBtn.click();
-        await page.waitForFunction(() => window.qa.calls.some((c) => c.url.includes('type=EXPENSE')));
-        await frame();
-        const expPressed = await expBtn.getAttribute('aria-pressed');
-
-        const overviewTab = page.getByRole('tab', { name: 'Visão Geral', exact: true });
-        await tabUntilFocused(overviewTab, 20);
-        await page.keyboard.press('ArrowRight');
-        await page.getByText('Distribuição por Valor').waitFor();
-        await frame();
-        await page.keyboard.press('ArrowRight');
-        await page.getByText('Top 5 Estabelecimentos').waitFor();
-        await frame();
-        const patternsSelected = await page.getByRole('tab', { name: 'Padrões', exact: true }).getAttribute('aria-selected');
-        const focusPatterns = await page.evaluate(() => window.qa.focus());
-        require(expPressed === 'true' && patternsSelected === 'true', 'Filtro/abas de Análises falhou');
-        await assertReflow();
-        return { expPressed, patternsSelected, focusPatterns, violations: [] };
-      });
-
-      await record('vencimentos/disclosure-mascara', async () => {
-        await mountDomain('bills', () => page.getByRole('heading', { name: 'Próximos vencimentos' }).waitFor());
-        await assertReflow();
-
-        const totalsSummary = page.locator('summary', { hasText: 'Totais de vencimentos' });
-        await totalsSummary.click();
-        await frame();
-        const visibleTotal = await page.getByText('Até o fim da semana, incluindo atrasados (2)').isVisible();
-
-        await page.locator('#qa-toggle-privacy').click();
-        await frame();
-        const maskedText = await page.locator('section[aria-label="Próximos vencimentos"]').textContent();
-        const hasMask = Boolean(maskedText?.includes('R$ ••••••'));
-        const leakedAmount = Boolean(maskedText && /100,00|250,00|350,00/.test(maskedText));
-        require(visibleTotal && hasMask && !leakedAmount, 'Vencimentos falhou disclosure ou máscara');
-        await assertReflow();
-        return { visibleTotal, hasMask, leakedAmount, violations: [] };
-      });
-    }
-
-    return results;
-  } finally {
-    page.off('pageerror', onError);
-    await page.unroute('**/*', routeAll);
-  }
-}
-
-const { QUIET_QA_SCRATCH, HOME, TMPDIR, CI } = process.env;
-assert(isAbsolute(QUIET_QA_SCRATCH ?? '') && CI === '1',
-  'Forneça scratch privado e CI=1 no sandbox aprovado; não execute no host.');
-for (const spec of baselineSpecs) {
-  assert(isAbsolute(process.env[spec.env] ?? ''),
-    `Forneça ${spec.env} absoluto com a fonte RO do ref ${baseRef}`);
-}
-const scratch = await realpath(QUIET_QA_SCRATCH);
-for (const key of ['HOME', 'TMPDIR', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR']) {
-  const val = process.env[key];
-  assert(val && (await realpath(val)).startsWith(`${scratch}/`), `${key} fora do scratch privado`);
-}
-assert(HOME !== TMPDIR);
-for (const forbidden of ['.git', '.env', 'prisma/.env', 'db']) {
-  await assert.rejects(access(join(root, forbidden)), { code: 'ENOENT' }, `${forbidden} não deve ser montado`);
-}
-assert(!('DATABASE_URL' in process.env), 'Fixture não usa banco');
-
-const digest = (contents) => createHash('sha256').update(contents).digest('hex');
-const baselineContents = {};
-for (const spec of baselineSpecs) {
-  const contents = await readFile(process.env[spec.env], 'utf8');
-  assert.equal(digest(contents), spec.hash, `SHA-256 inválido em ${spec.env} (${spec.file})`);
-  baselineContents[spec.file] = contents;
-}
-
-const dir = await mkdtemp(join(scratch, 'quiet-analytics-calendar-'));
-const session = `quiet-analytics-calendar-${randomUUID()}`;
-const failures = [];
-let attemptedOpen = false;
-let daemonPid;
-const deadline = Date.now() + 420_000;
-
-async function cli(...args) {
-  const cleanup = ['close', 'list'].includes(args[0]);
-  const timeout = cleanup ? 5000 : Math.min(120_000, deadline - Date.now());
-  assert(timeout > 0, 'Prazo do controlador encerrado');
-  const cmd = Bun.spawn(['playwright-cli', `-s=${session}`, ...args], {
-    cwd: dir, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout,
-  });
-  const [stdout, stderr, exit] = await Promise.all([
-    new Response(cmd.stdout).text(), new Response(cmd.stderr).text(), cmd.exited,
-  ]);
-  assert(exit === 0 && !/^### Error\b/m.test(stdout), `${args[0]} (exit ${exit}): ${stdout}\n${stderr}`);
-  return stdout;
-}
-
-try {
-  assert.equal(JSON.parse(await cli('--version', '--json')).version, '0.1.22', 'Versão do CLI exige revisão de capacidades');
-  assert.match(await cli('open', '--help'), /--idle-timeout/);
-
-  const { default: postcss } = await import('postcss');
-  const { default: tailwindcss } = await import('@tailwindcss/postcss');
-  const cssFile = join(root, 'src/app/globals.css');
-  const { css } = await postcss([tailwindcss({ base: root })]).process(await readFile(cssFile, 'utf8'), { from: cssFile, map: false });
-  assert(css.includes('--ds-focus') && css.includes('.bg-background'), 'CSS compilado sem tokens/utilitários');
-
-  const entry = `
-    import { DebtOverview } from ${JSON.stringify(join(financeDir, 'debt-overview.tsx'))};
-    import { FinancialCalendar } from ${JSON.stringify(join(financeDir, 'financial-calendar.tsx'))};
-    import { FinancialReportsWidget } from ${JSON.stringify(join(financeDir, 'financial-reports.tsx'))};
-    import { ExpenseBreakdown } from ${JSON.stringify(join(financeDir, 'expense-breakdown.tsx'))};
-    import { SpendingTimeline } from ${JSON.stringify(join(financeDir, 'spending-timeline.tsx'))};
-    import { TransactionAnalytics } from ${JSON.stringify(join(financeDir, 'transaction-analytics.tsx'))};
-    import { UpcomingBills } from ${JSON.stringify(join(financeDir, 'upcoming-bills.tsx'))};
-    import { AppIntlProvider } from ${JSON.stringify(join(root, 'src/i18n/provider.tsx'))};
-    import { getMessagesForLocale } from ${JSON.stringify(join(root, 'src/i18n/messages.ts'))};
-    import { createElement, useState } from 'react';
-    import { createRoot } from 'react-dom/client';
-    import { ThemeProvider } from 'next-themes';
-    (${installFixture.toString()})(
-      DebtOverview,
-      FinancialCalendar,
-      FinancialReportsWidget,
-      ExpenseBreakdown,
-      SpendingTimeline,
-      TransactionAnalytics,
-      UpcomingBills,
-      AppIntlProvider,
-      getMessagesForLocale,
-      createElement,
-      createRoot,
-      ThemeProvider,
-      useState,
-    );
-  `;
-
-  async function htmlFor(label, useBaseline) {
-    const intercepted = new Set();
-    const baselineByPath = new Map(baselineSpecs.map((spec) => [join(financeDir, spec.file), spec.file]));
-    const bundle = await Bun.build({
-      entrypoints: [source],
-      target: 'browser',
-      format: 'iife',
-      minify: true,
-      define: { 'process.env.NODE_ENV': '"production"' },
-      plugins: [{
-        name: 'fixture-analytics-calendar',
-        setup(build) {
-          build.onLoad({ filter: /quiet-analytics-calendar\.qa\.mjs$/ }, () => ({ contents: entry, loader: 'ts' }));
-          if (useBaseline) {
-            build.onLoad({ filter: /\/src\/components\/finance\/[^/]+\.tsx$/ }, (args) => {
-              const file = baselineByPath.get(args.path);
-              if (!file) return undefined;
-              intercepted.add(file);
-              return { contents: baselineContents[file], loader: 'tsx' };
-            });
-          }
-        },
-      }],
+    const mount = async (domain, title) => {
+      await page.reload();
+      await page.evaluate(id => window.qa.mount(id), domain);
+      await page.getByRole('heading', { name: title, exact: true }).waitFor();
+      await reflow();
+    };
+    const calls = async (...paths) => {
+      await reflow();
+      const requests = await page.evaluate(() => window.qa.calls.map(c => `${c.method} ${c.url}`));
+      same(requests, paths.map(path => `GET /api/${path}`), 'Leituras');
+      same(await page.getByRole('alert').count(), 0, 'Alerta inesperado');
+      return requests;
+    };
+    const charts = async (...types) => {
+      await page.waitForFunction(expected => {
+        const nodes = [...document.querySelectorAll('#fixture .recharts-wrapper')];
+        return nodes.length === expected.length && nodes.every((node, i) => node.clientWidth && node.clientHeight && node.querySelector(`svg .recharts-${expected[i]} path[d]`));
+      }, types);
+      await reflow();
+      return fixture.locator('.recharts-wrapper').count();
+    };
+    const selected = async name => {
+      const tab = await control('tab', name);
+      await focus(tab);
+      await attr(tab, 'selected', true);
+      const panel = await control('tabpanel', name);
+      same(await tab.getAttribute('aria-controls'), await panel.getAttribute('id'), 'Painel da aba');
+      same(await panel.getAttribute('aria-labelledby'), await tab.getAttribute('id'), 'Rótulo do painel');
+      await reflow();
+      return panel.getAttribute('data-state');
+    };
+    const calendar = tr('Calendário Financeiro', 'Calendario Financiero', 'Financial Calendar');
+    const calendar30 = 'financial-calendar?days=30';
+    await scenario('testemunha do tema e viewport', async () => {
+      await mount('calendar', calendar);
+      const witness = await fixture.evaluate(el => ({
+        color: getComputedStyle(el).backgroundColor, body: getComputedStyle(document.body).backgroundColor,
+        theme: document.documentElement.className, width: innerWidth, height: innerHeight,
+      }));
+      same(witness.color, witness.body, 'Token de fundo');
+      same(witness.theme, theme, 'Tema');
+      same(witness.height, 900, 'Altura');
+      return { witness, calls: await calls(calendar30) };
     });
-    assert(bundle.success && bundle.outputs.length === 1, `Bundle incompleto: ${label}`);
-    if (useBaseline) assert.equal(intercepted.size, baselineSpecs.length, 'Baseline não interceptou todos os 7 módulos');
-    const file = join(dir, `${label}.html`);
-    const script = (await bundle.outputs[0].text()).replace(/<\/script/gi, '<\\/script');
-    await writeFile(
-      file,
-      `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><style>${css.replace(/<\/style/gi, '<\\/style')}</style><body class="antialiased bg-background text-foreground"><div id="root"></div><script>${script}</script></body></html>`,
-    );
-    return file;
-  }
 
-  const html = { baseline: await htmlFor('baseline', true), candidate: await htmlFor('candidate', false) };
-  const candidateHashes = {};
-  for (const file of [
-    'debt-overview.tsx', 'debt-sections.tsx',
-    'financial-calendar.tsx', 'financial-calendar-grid.tsx',
-    'financial-reports.tsx', 'financial-report-tabs.tsx',
-    'expense-breakdown.tsx', 'expense-category-details.tsx',
-    'spending-timeline.tsx', 'spending-day-details.tsx',
-    'transaction-analytics.tsx', 'transaction-analysis-tabs.tsx',
-    'upcoming-bills.tsx',
-  ]) {
-    candidateHashes[file] = digest(await readFile(join(financeDir, file)));
-  }
-  console.log(JSON.stringify({ session, baseRef, candidateHashes }));
-
-  attemptedOpen = true;
-  const opened = JSON.parse(await cli('open', 'about:blank', '--browser=chrome', '--idle-timeout=120000', '--json'));
-  assert.equal(opened.session, session);
-  assert(Number.isInteger(opened.pid) && opened.pid > 1, 'Daemon sem PID verificável');
-  daemonPid = opened.pid;
-  await cli('snapshot');
-
-  const gaps = [];
-  const preexistingQuietDivergences = [];
-  let count = 0;
-
-  async function runPhase(width, theme, phase, expectedCount) {
-    const observed = {};
-    for (const label of ['baseline', 'candidate']) {
-      const outcome = await cli('run-code', `(page) => (${runCases.toString()})(page, ${JSON.stringify(html[label])}, ${width}, ${JSON.stringify(theme)}, ${JSON.stringify(phase)}, ${JSON.stringify(label)})`);
-      const result = outcome.match(/^### Result\s*\n([^\n]+)/m)?.[1];
-      assert(result, `${label}/${phase}: ausência de resultado do DOM`);
-      observed[label] = JSON.parse(result);
-      assert.equal(observed[label].length, expectedCount, `${label}/${phase}: cenário incompleto (${observed[label].length} vs ${expectedCount})`);
-    }
-    count += observed.candidate.length;
-    console.log(JSON.stringify({ session, baseRef, width, theme, phase, scenarios: observed.candidate.length }));
-
-    const parity = Bun.deepEquals(observed.baseline, observed.candidate);
-    if (!parity) gaps.push(`${width}/${theme}/${phase}: divergência de paridade`);
-
-    for (const entryResult of observed.candidate) {
-      const baseEntry = observed.baseline.find(({ name }) => name === entryResult.name);
-      for (const violation of entryResult.violations) {
-        if (baseEntry?.violations.includes(violation)) {
-          preexistingQuietDivergences.push({ cell: `${width}/${theme}`, scenario: entryResult.name, violation, parityConfirmed: parity });
-        } else {
-          gaps.push(`${width}/${theme} ${entryResult.name}: ${violation}`);
+    await scenario('calendario/teclado-dia-mes-recorte', async () => {
+      await mount('calendar', calendar);
+      const agenda = page.locator('[role="region"][aria-labelledby="calendar-agenda-heading"]');
+      const events = agenda.getByRole('listitem');
+      const summary = page.locator(`dl[aria-label="${tr('Resumo do intervalo', 'Resumen del intervalo', 'Interval summary')}"]`);
+      const expense = summary.locator('dt', { hasText: tr('Despesas do intervalo', 'Gastos del intervalo', 'Interval expenses') }).locator('+ dd');
+      const interval = days => button(`${days} ${tr('dias', 'días', 'days')}`);
+      await text('Freela QA', agenda).waitFor();
+      same(await events.count(), 3, 'Agenda completa');
+      await money(expense, 420);
+      await tabTo(await interval(7));
+      await page.keyboard.press('Enter');
+      await text(tr('Nenhum evento nos próximos dias', 'Sin eventos en los próximos días', 'No events in the coming days'), agenda).waitFor();
+      const zeroPressed = await attr(await interval(7), 'pressed', true);
+      same(await summary.locator('dt + dd').allTextContents().then(values => values[0]), '0', 'Eventos zerados');
+      await money(expense, 0);
+      await reflow();
+      await (await interval(30)).click();
+      await text('Freela QA', agenda).waitFor();
+      await money(expense, 420);
+      await attr(await interval(30), 'pressed', true);
+      const [date, date15] = await page.evaluate(() => [window.qa.day10, window.qa.day15]);
+      const full = iso => new Intl.DateTimeFormat(lang, { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(iso));
+      const day = await button(full(date) + tr(', receitas e despesas', ', ingresos y gastos', ', income and expenses'));
+      const other = await button(full(date15) + tr(', despesas', ', gastos', ', expenses'));
+      const heading = page.locator('#calendar-agenda-heading');
+      const targets = [];
+      const checkBox = (box, viewport) => {
+        ensure(box.viewport === viewport && box.scrollWidth <= viewport && box.width >= 44 && box.height >= 44 && box.visible,
+          `Alvo de calendário pequeno ou recortado: ${JSON.stringify(box)}`);
+      };
+      const select = async (node, number, key, viewport) => {
+        await attr(node, 'disabled', false);
+        await focus(node);
+        // A interseção inclui o recorte da grade rolável, além do viewport.
+        const box = await node.evaluate(el => new Promise(resolve => {
+          const observer = new IntersectionObserver(([entry]) => {
+            observer.disconnect();
+            const { width, height } = el.getBoundingClientRect();
+            resolve({ width, height, viewport: innerWidth, scrollWidth: document.documentElement.scrollWidth,
+              visible: el === document.activeElement && entry.intersectionRatio === 1 });
+          }, { threshold: 1 });
+          observer.observe(el);
+        }));
+        checkBox(box, viewport);
+        await page.keyboard.press(key);
+        await frame();
+        await focus(node);
+        const pressed = await attr(node, 'pressed', true);
+        await attr(number === 10 ? other : day, 'pressed', false);
+        ensure((await heading.textContent()).includes(String(number)), 'Data divergente');
+        same(await events.count(), number === 10 ? 2 : 1, `Agenda do dia ${number}`);
+        for (const name of ['Freela QA', 'Mercado QA', 'Energia QA']) {
+          same(await text(name, agenda).isVisible(), (name === 'Energia QA') === (number === 15), `Dia ${number}: ${name}`);
         }
+        targets.push({ ...box, day: number, key, pressed });
+      };
+      await tabTo(day, 45);
+      await select(day, 10, 'Enter', width);
+      await reflow();
+      await tabTo(other, 5);
+      await select(other, 15, 'Space', width);
+      await reflow();
+      if (width === 360) {
+        await page.setViewportSize({ width: 320, height: 900 });
+        await tabTo(day, 5, 'Shift+Tab');
+        await select(day, 10, 'Enter', 320);
+        await tabTo(other, 5);
+        await select(other, 15, 'Space', 320);
+        await page.setViewportSize({ width, height: 900 });
+        await reflow();
       }
-    }
-    return observed;
-  }
-
-  for (const width of [360, 390, 1440]) {
-    const backgrounds = [];
-    for (const theme of ['light', 'dark']) {
-      const obsWitness = await runPhase(width, theme, 'witness-calendar', 2);
-      const witness = obsWitness.candidate.find(({ name }) => name === 'testemunha do tema e viewport')?.witness;
-      assert(witness && witness.width === width && witness.theme === theme && !witness.overflow, `Testemunha inválida em ${width}/${theme}`);
-      backgrounds.push(witness.background);
-      await runPhase(width, theme, 'analytics-disclosure', 6);
-    }
-    if (backgrounds[0] === backgrounds[1]) gaps.push(`${width}: fundo claro/escuro idêntico`);
-  }
-
-  if (preexistingQuietDivergences.length) {
-    console.log(JSON.stringify({
-      warning: 'AVISO: divergência Quiet preexistente aberta (NÃO constitui conformidade Quiet).',
-      quietCompliant: false,
-      preexistingQuietDivergences,
-    }));
-  }
-
-  assert.deepEqual(gaps, [], 'Falha no contrato Quiet/paridade');
-  console.log(`${count} cenários pareados; 0 skips.${preexistingQuietDivergences.length ? ` Divergências Quiet preexistentes abertas: ${preexistingQuietDivergences.length}.` : ''}`);
-} catch (error) {
-  failures.push(error);
-} finally {
-  const cleanup = async (label, action) => {
-    try { await action(); } catch (error) { failures.push(new Error(`${label}: ${error.message}`, { cause: error })); }
-  };
-  if (attemptedOpen) {
-    const beforeCleanup = failures.length;
-    await cleanup('close', async () => {
-      const closed = JSON.parse(await cli('close', '--json'));
-      assert.equal(closed.session, session);
-      assert.equal(closed.status, 'closed', 'Fechamento da sessão não comprovado');
+      await tabTo(day, 5, 'Shift+Tab');
+      await page.keyboard.press('Space');
+      await frame();
+      await focus(day);
+      const dayPressed = await attr(day, 'pressed', true);
+      const dayTitle = await heading.textContent();
+      ensure(dayTitle.includes('10'), `Data da agenda: ${dayTitle}`);
+      same(await events.count(), 2, 'Agenda do dia 10');
+      for (const name of ['Freela QA', 'Mercado QA']) await text(name, agenda).waitFor();
+      same(await text('Energia QA', agenda).count(), 0, 'Evento de outro dia');
+      const prev = await button(tr('Mês anterior', 'Mes anterior', 'Previous month'));
+      const next = await button(tr('Próximo mês', 'Próximo mes', 'Next month'));
+      const month = prev.locator('+ span');
+      const initial = await month.textContent();
+      await prev.focus();
+      await page.keyboard.press('Enter');
+      await frame();
+      await focus(prev);
+      ensure(await month.textContent() !== initial, 'Mês anterior não mudou');
+      await reflow();
+      await page.keyboard.press('Tab');
+      await focus(next);
+      await page.keyboard.press('Enter');
+      await frame();
+      await focus(next);
+      same(await month.textContent(), initial, 'Mês restaurado');
+      await attr(day, 'pressed', true);
+      // O dia 11 não tem atividade. Clique físico no centro, após conferir o hit-test.
+      const empty = page.locator('button[aria-disabled="true"][aria-pressed]').filter({ has: text('11') });
+      await attr(empty, 'pressed', false);
+      const before = await events.allTextContents();
+      const unchanged = async action => {
+        await frame();
+        await focus(empty);
+        await attr(empty, 'disabled', true);
+        const pressed = await attr(empty, 'pressed', false);
+        await attr(day, 'pressed', true);
+        const selected = await fixture.locator('button[aria-disabled][aria-pressed="true"] > span:first-child').allTextContents();
+        same(selected, ['10'], `Seleção após ${action}`);
+        same(await heading.textContent(), dayTitle, `Título após ${action}`);
+        const rows = await events.allTextContents();
+        same(rows, before, `Eventos após ${action}`);
+        return { pressed, selected: selected[0], events: rows.length };
+      };
+      await empty.scrollIntoViewIfNeeded();
+      const point = await empty.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        if (!el.contains(document.elementFromPoint(x, y))) throw new Error('Dia vazio encoberto');
+        return { x, y };
+      });
+      await page.mouse.click(point.x, point.y);
+      const emptyActions = { click: await unchanged('click') };
+      await page.keyboard.press('Enter');
+      emptyActions.Enter = await unchanged('Enter');
+      await reflow();
+      return { zeroPressed, dayPressed, emptyPressed: emptyActions.Enter.pressed, emptyActions, targets,
+        date, events: await events.count(), calls: await calls(calendar30, 'financial-calendar?days=7', calendar30) };
     });
-    await cleanup('list', async () => {
-      const { browsers } = JSON.parse(await cli('list', '--json'));
-      assert(Array.isArray(browsers) && !browsers.some(({ name }) => name === session), 'Sessão ainda ativa');
+
+    await scenario('dividas/expansao-teclado', async () => {
+      await mount('debt', tr('Painel de Dívidas', 'Panel de Deudas', 'Debt Overview'));
+      const chart = await charts('pie');
+      const toggle = label => page.locator('button[aria-expanded]').filter({ has: text(label) });
+      const cards = toggle(tr('Cartões de Crédito', 'Tarjetas de Crédito', 'Credit Cards'));
+      await money(cards.locator('p.tabular-nums'), 1500);
+      await tabTo(cards);
+      await page.keyboard.press('Enter');
+      await text('Cartão A').waitFor();
+      await focus(cards);
+      const expanded = await attr(cards, 'expanded', true);
+      await reflow();
+      await page.keyboard.press('Enter');
+      await text('Cartão A').waitFor({ state: 'detached' });
+      await focus(cards);
+      const collapsed = await attr(cards, 'expanded', false);
+      const disabled = await attr(toggle(tr('Consórcios', 'Consorcios', 'Consortiums')), 'disabled', true);
+      return { chart, expanded, collapsed, disabled, calls: await calls('debts') };
     });
-    await cleanup('daemon', async () => {
-      assert(Number.isInteger(daemonPid), 'PID não observado ao abrir');
-      for (let attempt = 0; attempt < 20; attempt++) {
-        try { await access(`/proc/${daemonPid}`); } catch (error) {
-          if (error.code === 'ENOENT') return;
-          throw error;
+
+    await scenario('relatorios/abas-teclado', async () => {
+      await mount('reports', tr('Relatórios Financeiros', 'Informes Financieros', 'Financial Reports'));
+      const month = tr('Visão Mensal', 'Vista Mensual', 'Monthly View');
+      const list = await control('list', tr('Detalhamento mensal', 'Detalle mensual', 'Monthly breakdown'));
+      const before = await charts('bar');
+      await tabTo(await control('tab', month), 15);
+      await page.keyboard.press('ArrowRight');
+      await text(tr('Top Categorias de Despesa', 'Top Categorías de Gasto', 'Top Expense Categories')).waitFor();
+      const analysis = await selected(tr('Análise', 'Análisis', 'Analysis'));
+      const metrics = page.locator(`dl[aria-label="${tr('Indicadores do relatório', 'Indicadores del informe', 'Report indicators')}"]`);
+      await money(text(tr('Ticket médio', 'Ticket promedio', 'Average ticket'), metrics).locator('+ dd'), 250);
+      await page.keyboard.press('ArrowLeft');
+      await list.waitFor();
+      const monthly = await selected(month);
+      const rows = await list.getByRole('listitem').count();
+      same(rows, 2, 'Meses do relatório');
+      return { before, after: await charts('bar'), rows, analysis, monthly, calls: await calls('reports?months=6') };
+    });
+
+    await scenario('despesas/periodo-categoria-zero', async () => {
+      await mount('expense', tr('Detalhamento de despesas', 'Detalle de gastos', 'Expense breakdown'));
+      const total = text(tr('Total de despesas', 'Total de gastos', 'Total expenses')).locator('+ p');
+      await money(total, 1800);
+      const chart = await charts('pie');
+      const housing = page.locator('button[aria-expanded]').filter({ has: text('Moradia') });
+      await tabTo(housing);
+      await page.keyboard.press('Enter');
+      await text(tr('Estimativa mensal pela participação da categoria', 'Estimación mensual por participación de la categoría', 'Monthly estimate by category share')).waitFor();
+      await focus(housing);
+      const expanded = await attr(housing, 'expanded', true);
+      const detail = await charts('pie', 'bar');
+      const month = await button(tr('Mês atual', 'Mes actual', 'Current month'));
+      await month.click();
+      await text(tr('Nenhuma categoria com despesas para exibir.', 'Ninguna categoría con gastos para mostrar.', 'No categories with expenses to display.')).waitFor();
+      const pressed = await attr(month, 'pressed', true);
+      await money(total, 0);
+      return { chart, detail, expanded, pressed, emptyCharts: await charts(), calls: await calls('expense-breakdown?months=6', 'expense-breakdown?months=1') };
+    });
+
+    await scenario('timeline/dia-expansao', async () => {
+      await mount('timeline', tr('Linha do tempo', 'Línea de tiempo', 'Spending timeline'));
+      const days = page.locator('li > button[aria-expanded]');
+      same(await days.count(), 2, 'Dias na linha do tempo');
+      const day = days.filter({ has: text(tr('2 movimentos', '2 movimientos', '2 entries')) });
+      await tabTo(day);
+      await page.keyboard.press('Enter');
+      await text('Freela Timeline').waitFor();
+      await text('Padaria Timeline').waitFor();
+      await focus(day);
+      const expanded = await attr(day, 'expanded', true);
+      const empty = days.filter({ has: text(tr('Sem movimentações', 'Sin movimientos', 'No activity')) });
+      await empty.waitFor();
+      const points = await fixture.locator('div[title][style*="height"]').count();
+      same(points, 2, 'Barras diárias');
+      return { expanded, points, empty: await attr(empty, 'expanded', false), calls: await calls('timeline?days=30') };
+    });
+
+    await scenario('analises/abas-filtro', async () => {
+      await mount('analytics', tr('Análise de Transações', 'Análisis de Transacciones', 'Transaction Analytics'));
+      const total = text(tr('Total de Transações', 'Total de Transacciones', 'Total Transactions')).locator('+ dd');
+      same(await total.innerText(), '12', 'Todas as transações');
+      const expenses = await button(tr('Despesas', 'Gastos', 'Expenses'));
+      await expenses.click();
+      await total.filter({ hasText: /^6$/ }).waitFor();
+      const pressed = await attr(expenses, 'pressed', true);
+      await money(text(tr('Ticket Médio', 'Ticket Promedio', 'Average Ticket')).locator('+ dd'), 300);
+      const overview = tr('Visão Geral', 'Resumen General', 'Overview');
+      await tabTo(await control('tab', overview));
+      await selected(overview);
+      await page.keyboard.press('ArrowRight');
+      await text(tr('Distribuição por Valor', 'Distribución por Monto', 'Distribution by Amount')).waitFor();
+      const distribution = await selected(tr('Distribuição', 'Distribución', 'Distribution'));
+      const weekday = await charts('bar');
+      await page.keyboard.press('ArrowRight');
+      await text(tr('Top 5 Estabelecimentos', 'Top 5 Establecimientos', 'Top 5 Merchants')).waitFor();
+      const patterns = await selected(tr('Padrões', 'Patrones', 'Patterns'));
+      await text('Mercado QA').waitFor();
+      return { pressed, distribution, patterns, weekday, daily: await charts('bar'), calls: await calls('transaction-analytics?months=6', 'transaction-analytics?months=6&type=EXPENSE') };
+    });
+
+    await scenario('vencimentos/disclosure-mascara', async () => {
+      const due = tr('A pagar', 'Por pagar', 'To pay');
+      await mount('bills', due);
+      const region = await control('region', tr('Próximos vencimentos', 'Próximos vencimientos', 'Upcoming bills'));
+      await region.getByRole('heading', { level: 2, name: due, exact: true }).waitFor();
+      const trigger = await button(tr('Ver agenda', 'Ver agenda', 'View schedule'), region);
+      const open = async () => {
+        await trigger.click();
+        const dialog = await control('dialog', tr('Agenda', 'Agenda', 'Schedule'));
+        await reflow(dialog);
+        return dialog;
+      };
+      const close = async () => {
+        await page.keyboard.press('Escape');
+        await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+        await frame();
+        await focus(trigger);
+      };
+      const rows = [
+        ['due-recurring-b-1', 'Conta Vencida QA', '2026-11-10', 100, { view: 'dashboard', tool: 'recurring', id: 'b-1' }],
+        ['due-card-card-b-2', 'Fatura Cartão QA', '2026-11-14', 250, { view: 'cards', id: 'b-2' }],
+      ];
+      const row = (root, id) => root.locator(`li button[data-quiet-focus="${id}"]:visible`);
+      const mask = 'R$ ••••••';
+      const audit = async (root, hidden) => {
+        same(await root.getByRole('listitem').count(), 2, 'Linhas visíveis');
+        for (const [id, title, date, amount] of rows) {
+          const item = row(root, id);
+          ensure(await item.isEnabled() && (await item.innerText()).includes(title), `Origem indisponível: ${id}`);
+          same(await item.locator('time').getAttribute('datetime'), date, id);
+          const value = item.locator('.quiet-amount');
+          if (hidden) same(await value.textContent(), mask, id);
+          else await money(value, amount);
         }
-        await delay(50);
+        if (hidden) {
+          const content = await root.evaluate(el => [el.textContent, ...[...el.querySelectorAll('*')].flatMap(n => [...n.attributes].filter(a => /^(aria-|title|value|alt)/.test(a.name)).map(a => a.value))].join(' '));
+          const snapshot = await root.ariaSnapshot();
+          ensure(!/(?:100|250|350)[.,]00|4321/.test(content + snapshot) && snapshot.includes(mask), `Vazamento na agenda: ${snapshot}`);
+          ensure((await root.locator('.quiet-amount').allTextContents()).every(v => v === mask), 'Total não mascarado');
+        }
+        await reflow(root);
+        return root.getByRole('listitem').count();
+      };
+      const totals = [tr('Até o fim da semana, incluindo atrasados', 'Hasta el fin de semana, incluyendo atrasados', 'Through end of week, including overdue'),
+        tr('Até o fim do mês, incluindo atrasados', 'Hasta el fin de mes, incluyendo atrasados', 'Through end of month, including overdue'),
+        tr('Atrasados e próximos 30 dias', 'Atrasados y próximos 30 días', 'Overdue and next 30 days')];
+      const phases = [];
+      for (const hidden of [false, true, false]) {
+        const preview = await audit(region, hidden);
+        const dialog = await open();
+        const details = await audit(dialog, hidden);
+        await dialog.getByRole('heading', { name: tr('Totais de vencimentos', 'Totales de vencimientos', 'Bill totals'), level: 3, exact: true }).waitFor();
+        for (const label of totals) {
+          const amount = text(`${label} (2)`, dialog).locator('+ dd');
+          await amount.waitFor();
+          if (hidden) same(await amount.innerText(), mask, label);
+          else await money(amount, 350);
+        }
+        phases.push({ preview, details, masked: await dialog.locator('dd').filter({ hasText: mask }).count() });
+        await close();
+        if (phases.length < 3) await (await button(hidden ? tr('Mostrar valores', 'Mostrar importes', 'Show amounts') : tr('Ocultar valores', 'Ocultar importes', 'Hide amounts'))).click();
       }
-      throw new Error('Daemon ainda presente');
+      const dialog = await open();
+      const refresh = await button(tr('Atualizar vencimentos', 'Actualizar vencimientos', 'Refresh bills'), dialog);
+      await page.evaluate(() => { window.qa.unavailable = true; });
+      await refresh.click();
+      await text(tr('Não foi possível carregar os próximos pagamentos.', 'No fue posible cargar los próximos pagos.', 'Could not load upcoming payments.'), dialog.getByRole('alert')).waitFor();
+      same(await dialog.getByRole('listitem').count(), 0, 'Dados antigos após 503');
+      await reflow(dialog);
+      await page.evaluate(() => { window.qa.unavailable = false; });
+      await (await button(tr('Tentar novamente', 'Intentar de nuevo', 'Try again'), dialog)).click();
+      await row(dialog, rows[0][0]).waitFor();
+      await audit(dialog, false);
+      await close();
+      const targets = [];
+      for (const [id, , , , expected] of rows) {
+        await row(await open(), id).click();
+        await page.locator('[role="dialog"]').waitFor({ state: 'detached' });
+        await frame();
+        const target = await page.evaluate(() => window.qa.target());
+        same(target, expected, 'Destino do vencimento');
+        targets.push(target);
+      }
+      return { phases, targets, calls: await calls('upcoming-bills', 'upcoming-bills', 'upcoming-bills') };
     });
-    if (failures.length === beforeCleanup) console.log(`Sessão exclusiva encerrada: ${session}`);
-  }
-  await cleanup('scratch', () => rm(dir, { recursive: true, force: true }));
-}
-
-if (failures.length) throw new AggregateError(failures, 'QA de Análises e Calendário não concluído');
+  },
+});

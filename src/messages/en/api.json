@@ -53,7 +53,7 @@
     "fetchFailed": "Failed to fetch upcoming bills.",
     "installmentSource": "Installment",
     "consortiumSource": "Consortium",
-    "cardBillTitle": "{name} Bill",
+    "cardBillTitle": "{name}",
     "recurringSource": "Recurring"
   },
   "receipt": {
@@ -364,6 +364,7 @@
       "idRequired": "Category id is required",
       "nameRequired": "Category name is required",
       "invalidType": "Invalid category type",
+      "inUse": "This category is in use. Remove or update the linked records before deleting the category or changing its type.",
       "notFound": "Category not found",
       "deleted": "Category deleted"
     },
@@ -417,6 +418,7 @@
       "accountNotFound": "Account not found",
       "invalidCategory": "Invalid category.",
       "incompatibleCategory": "This category does not match the transaction type.",
+      "transferProtected": "You can’t edit or delete a transfer here or convert a transaction into a transfer.",
       "invalidCard": "Invalid card.",
       "notFound": "Transaction not found",
       "deleted": "Transaction deleted"
@@ -519,6 +521,7 @@
       "depositDefaultDescription": "Deposit",
       "depositAmountPositive": "Deposit amount is required and must be greater than zero",
       "goalAlreadyCompleted": "This savings goal is already completed",
+      "completedAssertionMismatch": "The specified status does not match the savings goal's balance and target.",
       "depositFailed": "Failed to deposit into savings goal"
     },
     "recurring": {
@@ -532,11 +535,24 @@
       "invalidFrequency": "Invalid frequency. Use WEEKLY, BIWEEKLY, MONTHLY, QUARTERLY, or YEARLY",
       "nextDateRequired": "Next date is required",
       "invalidNextDate": "Next date is invalid",
+      "resumeDateRequired": "Choose a date to resume this recurring transaction.",
+      "rescheduleSeparately": "Resume and change the frequency before rescheduling the date in a separate edit.",
+      "dateConflict": "This date was already recorded or is before the earliest known date for this recurring transaction.",
+      "invalidScheduleChange": "The next date for the new frequency could not be determined. Reschedule the date separately.",
+      "invalidCategory": "Choose an active category that matches the recurring transaction type.",
+      "inactiveAccount": "Choose an active account.",
+      "inactiveCard": "Choose an active card.",
+      "busy": "Recurring transaction storage is busy. Try again later.",
       "notFound": "Recurring transaction not found",
       "deleted": "Recurring transaction deleted",
       "processedCount": "{count} recurring transaction(s) processed",
       "nonePending": "No pending recurring transactions",
-      "processFailed": "Failed to process recurring transactions"
+      "processFailed": "Failed to process recurring transactions",
+      "invalidConfirmation": "Invalid recurring transaction processing confirmation.",
+      "commandConflict": "This confirmation was already used with a different selection.",
+      "cutoffMismatch": "The confirmation date no longer matches the current day in Bahia.",
+      "intentClosed": "The confirmation was closed without posting because the reference day changed.",
+      "outcomeNotFound": "The outcome of this processing has not yet been confirmed."
     },
     "investments": {
       "fetchFailed": "Failed to fetch investments",

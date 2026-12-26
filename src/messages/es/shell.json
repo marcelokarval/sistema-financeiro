@@ -1,5 +1,8 @@
 {
   "navigation": {
+    "skip": "Saltar al contenido",
+    "tools": "Herramientas",
+    "preferences": "Preferencias",
     "groups": {
       "overview": "Resumen",
       "activity": "Movimientos",
@@ -43,12 +46,14 @@
     "useLightTheme": "Usar tema claro",
     "useDarkTheme": "Usar tema oscuro",
     "openAdvisor": "Abrir asistente financiero IA",
-    "notifications": "Notificaciones",
-    "newEntry": "Nuevo movimiento",
+    "notifications": "Actividad reciente",
+    "hideValues": "Ocultar importes",
+    "showValues": "Mostrar importes",
+    "newEntry": "Nueva transacción",
     "viewContext": {
       "dashboard": "Visión general de tus finanzas",
       "accounts": "Gestiona tus cuentas y saldos",
-      "cards": "Controla tarjetas y facturas",
+      "cards": "Saldos informados e historial de compras",
       "purchases": "Control detallado de compras",
       "categories": "Organiza ingresos y gastos",
       "investments": "Aportes, dividendos y rendimientos",
@@ -57,7 +62,29 @@
       "savings": "Metas y alcancías de ahorro"
     }
   },
+  "preferences": {
+    "description": "Ajusta la apariencia y la privacidad de FinanceApp.",
+    "theme": "Tema",
+    "dark": "Oscuro",
+    "light": "Claro",
+    "density": "Densidad en escritorio",
+    "compact": "Compacta",
+    "comfortable": "Cómoda",
+    "privacy": "Privacidad",
+    "close": "Cerrar preferencias",
+    "done": "Listo"
+  },
   "quickActions": {
+    "shortcuts": "Atajos",
+    "calendar": "Calendario",
+    "recurring": "Transacciones recurrentes",
+    "reports": "Informes",
+    "receipts": "Recibos",
+    "projection": "Proyecciones",
+    "advisor": "Asistente financiero IA",
+    "transactionCsv": "CSV de todas las transacciones",
+    "preferences": "Preferencias",
+    "privacy": "Privacidad",
     "label": "Acciones rápidas",
     "newTransaction": "Nueva Transacción",
     "goToPurchases": "Ir a Compras",
@@ -69,13 +96,14 @@
     "close": "Cerrar asistente financiero"
   },
   "globalSearch": {
-    "title": "Búsqueda Global",
-    "description": "Transacciones, compras, cuentas, tarjetas, categorías, inversiones, cuotas y consorcios",
+    "title": "Buscar en todo",
+    "description": "Nueve destinos, transacciones y recurrencias. Escribe para buscar registros.",
     "closeSearch": "Cerrar búsqueda",
     "activeResult": "Resultado {position} de {count}: {name}",
     "inputAriaLabel": "Buscar en finanzas",
     "placeholder": "Escribe un término de búsqueda…",
-    "loadError": "No se pudieron cargar todos los datos de búsqueda.",
+    "loadError": "Fuentes no disponibles:",
+    "selectionMissing": "El resultado seleccionado ya no está disponible. Elige otro resultado.",
     "retry": "Intentar de nuevo",
     "loading": "Buscando datos...",
     "noResults": "No se encontraron resultados",
@@ -85,6 +113,9 @@
     "navigateHint": "Navegar",
     "selectHint": "Seleccionar",
     "groups": {
+      "destinations": "Destinos",
+      "savings": "Ahorros",
+      "recurring": "Transacciones recurrentes",
       "transactions": "Transacciones",
       "purchases": "Compras",
       "accounts": "Cuentas",
@@ -102,7 +133,7 @@
     },
     "labels": {
       "transfer": "Transferencia",
-      "statement": "Factura: {amount}",
+      "statement": "Saldo informado: {amount}",
       "perMonth": "{amount}/mes",
       "groupQuota": "Grupo {group} · Cuota {quota}"
     },

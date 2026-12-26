@@ -1,6 +1,6 @@
 {
-  "title": "Notificaciones",
-  "subtitle": "Actividad reciente",
+  "title": "Actividad reciente",
+  "subtitle": "Últimas 10 transacciones y compras · lectura en este dispositivo",
   "unreadCount": "{count, plural, one {# nueva} other {# nuevas}}",
   "allRead": "Todas leídas",
   "close": "Cerrar",
@@ -12,6 +12,7 @@
   "markAllRead": "Marcar todo como leído",
   "listAriaLabel": "Actividad reciente",
   "kinds": {
+    "transfer": "Transferencia",
     "income": "Ingreso",
     "expense": "Gasto",
     "purchase": "Compra"

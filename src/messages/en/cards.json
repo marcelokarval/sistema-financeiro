@@ -1,7 +1,16 @@
 {
   "loading": "Loading cards…",
   "title": "Cards",
-  "subtitle": "Track statements, limits, and purchases.",
+  "subtitle": "Limits, reported balances and purchase history.",
+  "filters": {
+    "search": "Search cards",
+    "all": "All",
+    "type": "Type",
+    "sort": "Sort by",
+    "default": "Default order",
+    "name": "Name",
+    "amount": "Highest amount"
+  },
   "actions": {
     "newCard": "New card",
     "backToCards": "Back to cards",
@@ -10,6 +19,10 @@
     "delete": "Delete"
   },
   "errors": {
+    "changed": "This card changed. Close and check the current details.",
+    "missing": "Card not found.",
+    "invalidBalance": "Check the reported balance.",
+    "copy": "Could not copy the last four digits.",
     "loadCards": "Could not load cards.",
     "loadPurchases": "Could not load card purchases.",
     "nameRequired": "Card name is required",
@@ -27,23 +40,30 @@
   },
   "summary": {
     "ariaLabel": "Cards summary",
-    "totalBalance": "Total statements",
+    "totalBalance": "Reported balance",
+    "credit": "Credit only",
+    "formula": "Limit less reported balance",
     "totalLimit": "Total limit"
   },
   "list": {
     "title": "Registered cards",
     "empty": "No cards registered. Use “New card” to get started.",
     "openCardAria": "Open card {name}",
-    "copyNumberAria": "Copy masked number for {name}",
+    "copyNumberAria": "Copy last four digits of {name}",
+    "more": "More actions for {name}",
+    "card": "Card",
+    "cycle": "Registered cycle",
+    "action": "Action",
+    "open": "Open",
     "editCardAria": "Edit card {name}",
     "deleteCardAria": "Delete card {name}",
     "copied": "Copied",
     "cycleDates": "Closes day {closingDay} · Due day {dueDay}",
-    "currentBalance": "Current statement",
-    "available": "Available",
+    "currentBalance": "Reported balance",
+    "available": "Estimated available",
     "debitSubtitle": "Debit mode",
     "debitMode": "Debit card",
-    "debitNoCredit": "Purchases linked to account balance"
+    "debitNoCredit": "Purchases recorded on this card"
   },
   "usage": {
     "high": "High limit usage",
@@ -51,9 +71,13 @@
   },
   "detail": {
     "positionAria": "Card summary",
-    "currentBalance": "Current statement",
+    "currentBalance": "Reported balance",
+    "copy": "Copy last four digits",
+    "history": "View purchases on this card",
+    "openPurchase": "Open purchase",
+    "effect": "Full history. Purchases do not update the reported balance or change an account balance.",
     "limit": "Limit",
-    "available": "Available",
+    "available": "Estimated available credit",
     "infoAria": "Card details",
     "maskedNumber": "Masked number",
     "type": "Type",
@@ -83,10 +107,14 @@
     "HIPER": "Hiper"
   },
   "deleteDialog": {
+    "links": "Purchases: {purchases} · Transactions: {transactions} · Plans: {plans} · Recurring transactions: {recurring}",
     "title": "Delete card?",
-    "description": "This action cannot be undone. Purchase history will be preserved."
+    "description": "The card will be removed. Linked records will be kept without the link to this card. This cannot be undone."
   },
   "editor": {
+    "balance": "Reported balance · BRL",
+    "credit": "Purchases do not change the reported balance.",
+    "debit": "Track purchases recorded on this debit card.",
     "closeLabel": "Close form",
     "editTitle": "Edit Card",
     "createTitle": "New Card",

@@ -5,6 +5,8 @@ import {
   parseJsonBodyLocalized,
   parsePositiveFiniteNumber,
 } from "@/lib/api-validation";
+import { recordFirstSavingsAchievement } from "@/lib/savings-achievement";
+import { withSavingsGoalState } from "@/lib/savings-goal-state";
 import {
   apiErrorResponse,
   resolveRequestLocale,
@@ -65,16 +67,16 @@ export async function POST(request: NextRequest) {
         : translateApiMessage(locale, "crud.savings.depositDefaultDescription");
 
     const { updatedGoal, goalCompleted } = await db.$transaction(async (tx) => {
-      // Atualiza atomicamente primeiro para evitar lost update e deadlock de upgrade de lock no SQLite
+      // Um incremento aceito parte sempre de uma meta aberta pela guarda SQL.
       const updatedCount = await tx.savingsGoal.updateMany({
-        where: { id: goalId, isCompleted: false },
+        where: { id: goalId, currentAmount: { lt: tx.savingsGoal.fields.targetAmount } },
         data: { currentAmount: { increment: parsedAmount } },
       });
 
       if (updatedCount.count === 0) {
         const existing = await tx.savingsGoal.findUnique({
           where: { id: goalId },
-          select: { id: true, isCompleted: true },
+          select: { id: true },
         });
         if (!existing) {
           throw new DepositDomainError(
@@ -90,7 +92,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      let goal = await tx.savingsGoal.findUniqueOrThrow({
+      const goal = await tx.savingsGoal.findUniqueOrThrow({
         where: { id: goalId },
         include: {
           account: {
@@ -99,20 +101,9 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      const completedNow = goal.currentAmount >= goal.targetAmount;
-      if (completedNow && !goal.isCompleted) {
-        goal = await tx.savingsGoal.update({
-          where: { id: goalId },
-          data: { isCompleted: true },
-          include: {
-            account: {
-              select: { id: true, name: true, color: true, icon: true },
-            },
-          },
-        });
-      }
-
-      return { updatedGoal: goal, goalCompleted: completedNow };
+      const updatedGoal = withSavingsGoalState(goal);
+      if (updatedGoal.isCompleted) await recordFirstSavingsAchievement(tx, new Date());
+      return { updatedGoal, goalCompleted: updatedGoal.isCompleted };
     });
 
     return NextResponse.json({

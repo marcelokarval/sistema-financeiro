@@ -4,12 +4,12 @@ import { describe, expect, test } from 'bun:test';
 import React, { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Wallet, ArrowLeftRight, TrendingUp, CalendarClock, Building2 } from 'lucide-react';
-import { Sidebar } from './sidebar';
+import { Sidebar, bindQuietHistory, type QuietEntry } from './sidebar';
 import { MobileNav } from './mobile-nav';
 import { QuickStatsOverview } from './quick-stats-overview';
 import { AppHeader } from './app-header';
 import { AppOverlays } from './app-overlays';
-import { NotificationPanel } from './notification-panel';
+import { NotificationList, NotificationPanel } from './notification-panel';
 import { GlobalSearchResult, SearchResults, searchGroupMeta } from './global-search-result';
 import { readFileSync } from 'node:fs';
 import { useAppStore, type ViewType } from '@/lib/store';
@@ -21,8 +21,25 @@ import { getServerSnapshot } from '@/hooks/use-realtime';
 import { renderWithIntl } from '@/test-utils/intl';
 import { getMessagesForLocale } from '@/i18n/messages';
 import { AppIntlBridgeContext } from '@/i18n/provider';
+import { QuietPrivacyDialog } from '@/components/shared/quiet-feedback';
+import { QuietFilters } from '@/components/shared/quiet-filters';
+import { QuietPreferences } from './quiet-preferences';
 
 const noop = () => {};
+
+function installDocument(value: object) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value });
+  return () => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else Reflect.deleteProperty(globalThis, 'document');
+  };
+}
+
+const transferPair = [
+  { id: 'tx-a', accountId: 'a', account: { name: 'Corrente 9034' } },
+  { id: 'tx-b', accountId: 'b', account: { name: 'Poupança 9034' } },
+].map(tx => ({ ...tx, description: 'Reserva', type: 'TRANSFER', amount: 9034, date: '2026-12-14', createdAt: '2026-12-10' }));
 
 function nodes(tree: React.ReactNode): React.ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(tree)) return tree.flatMap(nodes);
@@ -49,7 +66,7 @@ function renderControl(locale: typeof searchControls[number][0], create: () => R
       if (!(index in initial)) initial[index] = fallback;
       return [initial[index], (value: unknown) => { initial[index] = typeof value === 'function' ? value(initial[index]) : value; }];
     },
-    useEffect: noop, useDebugValue: noop,
+    useEffect: noop, useDebugValue: noop, useId: () => 'quiet-filter',
     useLayoutEffect: (effect: () => void | (() => void)) => lifecycle?.effects.push(effect),
     useRef: (current: unknown) => lifecycle ? (lifecycle.refs[refIndex++] ??= { current }) : { current },
     useCallback: (cb: unknown) => cb, useMemo: (cb: () => unknown) => cb(),
@@ -58,13 +75,399 @@ function renderControl(locale: typeof searchControls[number][0], create: () => R
   try { return nodes(create()); } finally { react.H = previous; }
 }
 
+test.each([
+  ['pt', 'Buscar por estabelecimento ou cartão', 'Estabelecimento ou cartão', 'Buscar'],
+  ['es', 'Buscar por comercio o tarjeta', 'Comercio o tarjeta', 'Buscar'],
+  ['en', 'Search by merchant or card', 'Merchant or card', 'Search'],
+] as const)('3.1 %s: dica curta no celular, nome completo e digitação preservados ao alargar', (locale, label, placeholder, short) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  let width = 320;
+  const host = {
+    get innerWidth() { return width; },
+    matchMedia: (query: string) => ({ matches: width <= Number(query.match(/max-width:\s*(\d+)px/)?.[1]) }),
+  };
+  try {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: host });
+    let search = '';
+    const field = (hint?: string) => renderControl(locale, () => QuietFilters({
+      label, placeholder: hint, search, onSearchChange: value => { search = value; }, onClear: noop,
+    })).find(node => node.props.type === 'search')!.props;
+    for (width of [320, 390]) {
+      expect(field(placeholder)).toMatchObject({ 'aria-label': label, placeholder: short });
+      expect(field()).toMatchObject({ 'aria-label': label, placeholder: short });
+    }
+    (field().onChange as (event: unknown) => void)({ currentTarget: { value: 'café' } });
+    width = 1440;
+    expect(field(placeholder)).toMatchObject({ 'aria-label': label, placeholder, value: 'café' });
+    expect(field()).toMatchObject({ 'aria-label': label, placeholder: label, value: 'café' });
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'window', previous);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
+test.each([
+  ['pt', 'Tempo real indisponível'], ['es', 'Tiempo real no disponible'], ['en', 'Real-time unavailable'],
+] as const)('3.1 %s: sinal offline na marca móvel sem duplicar a navegação ou criar outro alvo', (locale, message) => {
+  const header = (isConnected: boolean) => renderWithIntl(<AppHeader currentView="dashboard" isConnected={isConnected}
+    darkTheme={false} onToggleTheme={noop} searchButtonRef={createRef()} onOpenSearch={noop} onOpenAdvisor={noop}
+    notificationButtonRef={createRef()} showNotifications={false} onToggleNotifications={noop}
+    onCloseNotifications={noop} onDismissNotifications={noop} onQuickNavigate={noop}
+    onNewGoal={noop} onExport={noop} newEntryButtonRef={createRef()} onNewEntry={noop} />, locale);
+  const offline = header(false);
+  const brand = offline.match(/<header\b[^>]*>(<div\b.*?<\/div>)/)?.[1] ?? '';
+  expect(brand).toContain('min-[901px]:hidden');
+  expect(brand).toContain('aria-label="FinanceApp"');
+  expect(brand).toContain(message);
+  expect(brand).toContain('lucide-wifi-off');
+  expect(offline.replace(brand, '')).not.toContain(message);
+  const online = header(true);
+  expect(online).not.toContain(message);
+  expect(offline.match(/<button\b/g)?.length).toBe(online.match(/<button\b/g)?.length);
+});
+
+test('R1 Mais: Voltar e Avançar no mesmo hash fecham o diálogo e invalidam a ação atrasada', () => {
+  const initial = useAppStore.getState();
+  const focused: string[] = [];
+  const body = {};
+  const doc = { body, activeElement: body, querySelector: (selector: string) => ({ focus: () => focused.push(selector) }) };
+  const events = new EventTarget();
+  const location = { hash: '#contas' };
+  const history = {
+    state: null as unknown,
+    replaceState(state: unknown) { this.state = state; },
+    pushState(state: unknown) { this.state = state; },
+  };
+  const lifecycle: NonNullable<Parameters<typeof renderControl>[3]> = { refs: [], effects: [] };
+  const states: unknown[] = [];
+  let entry!: QuietEntry;
+  const dispose = bindQuietHistory(Object.assign(events, { history, location }) as unknown as Window, value => { entry = value; });
+  const render = () => {
+    lifecycle.effects.length = 0;
+    return renderControl('pt', () => MobileNav({ entry }), states, lifecycle);
+  };
+  const dialog = () => render().find(node => typeof node.props.onOpenChange === 'function')!;
+  const restoreDocument = installDocument(doc);
+  try {
+    const first = history.state;
+    initial.navigateTo({ view: 'accounts', id: 'outra' });
+    const second = history.state;
+    for (const [state, pending] of [[first, false], [second, true]] as const) {
+      (dialog().props.onOpenChange as (open: boolean) => void)(true);
+      expect(dialog().props.open).toBe(true);
+      const before = render();
+      if (pending) (before.find(node => node.props['data-quiet-destination'] === 'cards')!.props.onClick as () => void)();
+      history.state = state;
+      events.dispatchEvent(new Event('popstate'));
+      render();
+      lifecycle.effects.forEach(effect => effect());
+      expect(dialog().props.open).toBe(false);
+      let prevented = false;
+      (before.find(node => node.props.onCloseAutoFocus)!.props.onCloseAutoFocus as (event: unknown) => void)({ preventDefault() { prevented = true; } });
+      expect(prevented).toBe(true);
+      expect(useAppStore.getState().target).toEqual(pending ? { view: 'accounts', id: 'outra' } : { view: 'accounts' });
+    }
+    expect(focused).toEqual(['main h1[tabindex]', 'main h1[tabindex]']);
+  } finally {
+    restoreDocument();
+    dispose();
+    useAppStore.setState(initial, true);
+  }
+});
+
+test.each([true, false])('R1 duas pontas de Reserva: anúncio, Enter e clique usam a conta certa (visível: %s)', visible => {
+  const initial = useAppStore.getState();
+  try {
+    initial.setShowValues(visible);
+    const raw = { transactions: transferPair };
+    const states = ['reserva', false, [], raw];
+    const render = () => renderControl('pt', () => globalSearchModule.GlobalSearch({ isOpen: true, onClose: noop, onSelect: pageModule.applySearchSelection }), states);
+    const press = (key: string) => (render().find(node => node.props.value === 'reserva')!.props.onKeyDown as (e: unknown) => void)({ key, preventDefault: noop });
+    const announcement = () => String(render().find(node => node.props.role === 'status')!.props.children);
+    expect(announcement()).toContain('Corrente');
+    press('ArrowDown');
+    expect(announcement()).toContain('Poupança');
+    if (!visible) expect(announcement()).not.toContain('9034');
+    press('Enter');
+    expect(useAppStore.getState().target).toEqual({ view: 'accounts', id: 'b', childId: 'tx-b' });
+    const matches = globalSearchModule.buildSearchResults(raw, 'corrente');
+    expect(matches).toHaveLength(1);
+    expect(matches[0].secondary).not.toMatch(/^[+-]/);
+    const row = renderControl('pt', () => GlobalSearchResult({ result: matches[0], index: 0, active: true, onSelect: pageModule.applySearchSelection, onActivate: noop }));
+    (row.find(node => node.type === 'button')!.props.onClick as () => void)();
+    expect(useAppStore.getState().target).toEqual({ view: 'accounts', id: 'a', childId: 'tx-a' });
+  } finally { useAppStore.setState(initial, true); }
+});
+
+test('R1 refresh reordena, remove ou troca o tipo do resultado sem deixar Enter escolher outro registro', async () => {
+  const initial = useAppStore.getState();
+  const originalFetch = globalThis.fetch;
+  const states: unknown[] = [];
+  const lifecycle: NonNullable<Parameters<typeof renderControl>[3]> = { refs: [], effects: [] };
+  const selected: string[] = [];
+  const render = () => {
+    lifecycle.effects.length = 0;
+    return renderControl('pt', () => globalSearchModule.GlobalSearch({ isOpen: true, onClose: noop, onSelect: (type, id) => selected.push(`${type}:${id}`) }), states, lifecycle);
+  };
+  const input = () => render().find(node => node.props['aria-label'] === 'Buscar nas finanças')!.props;
+  const press = (key: string) => (input().onKeyDown as (event: unknown) => void)({ key, preventDefault: noop });
+  const announcement = () => render().find(node => node.props.role === 'status')!.props.children;
+  let accounts = ['Alfa', 'Beta'];
+  const load = async () => {
+    initial.refresh();
+    render();
+    lifecycle.effects[0]();
+    expect(announcement()).toBe('');
+    press('Enter');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    render();
+    lifecycle.effects.slice(1).forEach(effect => effect());
+  };
+  try {
+    globalThis.fetch = (async (url: string) => Response.json(url === '/api/accounts'
+      ? accounts.map(name => ({ id: name, name: `Item ${name}`, type: 'BANK' }))
+      : url === '/api/savings' ? [{ id: 'Beta', name: 'Item Caixa' }] : [])) as typeof fetch;
+    await load();
+    (input().onChange as (event: unknown) => void)({ target: { value: 'item' } });
+    press('ArrowDown');
+    expect(announcement()).toContain('Item Beta');
+    accounts = ['Gama', 'Alfa', 'Beta'];
+    await load();
+    expect(announcement()).toBe('Resultado 3 de 4: Item Beta');
+    press('Enter');
+    expect(selected).toEqual(['accounts:Beta']);
+    accounts = ['Gama', 'Alfa'];
+    await load();
+    press('Enter');
+    expect(selected).toEqual(['accounts:Beta']);
+    expect(announcement()).toContain('Escolha outro');
+    accounts.push('Beta');
+    await load();
+    press('Enter');
+    expect(selected).toEqual(['accounts:Beta']);
+    press('ArrowDown');
+    press('Enter');
+    expect(selected).toEqual(['accounts:Beta', 'accounts:Gama']);
+  } finally { globalThis.fetch = originalFetch; useAppStore.setState(initial, true); }
+});
+
+test.each(['antes', 'reordenado', 'removido'])('R2 Tab em Beta e ponteiro em Alfa preservam o alvo do Enter: %s', async scenario => {
+  const initial = useAppStore.getState();
+  const originalFetch = globalThis.fetch;
+  const lifecycle: NonNullable<Parameters<typeof renderControl>[3]> = { refs: [], effects: [] };
+  const accounts = ['Alfa', 'Beta'].map(name => ({ id: name, name, type: 'BANK', balance: 12 }));
+  const states: unknown[] = ['banco', false, [], { accounts }];
+  const selected: string[] = [];
+  const render = () => {
+    lifecycle.effects.length = 0;
+    return renderControl('pt', () => globalSearchModule.GlobalSearch({ isOpen: true, onClose: noop,
+      onSelect: (type, id) => selected.push(`${type}:${id}`) }), states, lifecycle);
+  };
+  const buttons = () => {
+    const list = render().find(node => node.type === SearchResults);
+    if (!React.isValidElement<React.ComponentProps<typeof SearchResults>>(list)) throw new Error('Lista ausente');
+    const rows = renderControl('pt', () => SearchResults(list.props)).filter(node => node.type === GlobalSearchResult);
+    return rows.map(row => {
+      if (!React.isValidElement<React.ComponentProps<typeof GlobalSearchResult>>(row)) throw new Error('Resultado ausente');
+      return renderControl('pt', () => GlobalSearchResult(row.props))
+        .find(node => node.type === 'button')!.props as React.ComponentProps<'button'>;
+    });
+  };
+  const input = () => render().find(node => node.props.value === 'banco')!.props;
+  const enter = () => (input().onKeyDown as (event: unknown) => void)({ key: 'Enter', preventDefault: noop });
+  const announcement = () => render().find(node => node.props.role === 'status')!.props.children;
+  const beta = { id: 'Beta' };
+  const field = { focus() { doc.activeElement = field; } };
+  const doc = { activeElement: beta as unknown };
+  const restoreDocument = installDocument(doc);
+  try {
+    (input().ref as { current: unknown }).current = field;
+    const list = render().find(node => node.type === 'div' && node.props.ref)!;
+    (list.props.ref as { current: unknown }).current = { contains: (element: unknown) => element === beta };
+    buttons()[1].onFocus!({ currentTarget: beta } as unknown as React.FocusEvent<HTMLButtonElement>);
+    expect(announcement()).toBe('Resultado 2 de 2: Beta');
+    buttons()[0].onMouseMove?.({ currentTarget: { ownerDocument: doc } } as unknown as React.MouseEvent<HTMLButtonElement>);
+    const hovered = announcement();
+    expect(doc.activeElement).toBe(beta);
+    if (scenario === 'antes') {
+      buttons()[1].onClick!({} as React.MouseEvent<HTMLButtonElement>);
+    } else {
+      const next = scenario === 'removido' ? [accounts[0]] : [accounts[1], accounts[0]];
+      globalThis.fetch = (async (url: string) => Response.json(url === '/api/accounts' ? next : [])) as typeof fetch;
+      initial.refresh();
+      render();
+      lifecycle.effects[0]();
+      expect(doc.activeElement).toBe(field);
+      enter();
+      expect(selected).toEqual([]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      render();
+      lifecycle.effects.slice(1).forEach(effect => effect());
+      enter();
+      expect(selected).toEqual(scenario === 'removido' ? [] : ['accounts:Beta']);
+      if (scenario === 'removido') expect(announcement()).toContain('Escolha outro');
+      else expect(announcement()).toBe('Resultado 1 de 2: Beta');
+    }
+    expect(hovered).toBe('Resultado 2 de 2: Beta');
+    if (scenario === 'antes') expect(selected).toEqual(['accounts:Beta']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreDocument();
+    useAppStore.setState(initial, true);
+  }
+});
+
+test('R1 refresh com foco por Tab em resultado move foco ao campo sobrevivente antes da carga', async () => {
+  const lifecycle: NonNullable<Parameters<typeof renderControl>[3]> = { refs: [], effects: [] };
+  const originalFetch = globalThis.fetch;
+  let focused = false;
+  const button = {};
+  const restoreDocument = installDocument({ activeElement: button });
+  try {
+    globalThis.fetch = (async () => Response.json([])) as unknown as typeof fetch;
+    const tree = renderControl('pt', () => globalSearchModule.GlobalSearch({ isOpen: true, onClose: noop }), ['reserva', false, [], { transactions: transferPair }], lifecycle);
+    (tree.find(node => node.props.value === 'reserva')!.props.ref as { current: unknown }).current = { focus() { focused = true; } };
+    (tree.find(node => node.type === 'div' && node.props.ref)!.props.ref as { current: unknown }).current = { contains: (element: unknown) => element === button };
+    const cleanup = lifecycle.effects[0]();
+    cleanup?.();
+    expect(focused).toBe(true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreDocument();
+  }
+});
+
+test('R1 atividade distingue contas sob máscara e decide leitura por criação, sem supor direção', async () => {
+  const initial = useAppStore.getState();
+  const originalFetch = globalThis.fetch;
+  const lifecycle: NonNullable<Parameters<typeof renderControl>[3]> = { refs: [], effects: [] };
+  const states = [[], true, false, '2026-12-11'];
+  const render = () => renderControl('pt', () => NotificationPanel({ isOpen: true, onClose: noop }), states, lifecycle);
+  try {
+    initial.setShowValues(false);
+    globalThis.fetch = (async (url: string) => Response.json(url === '/api/transactions' ? transferPair : [
+      { id: 'retro', date: '2026-11-05', createdAt: '2026-12-12', merchant: 'Loja', totalAmount: 9034 },
+    ])) as typeof fetch;
+    render();
+    const cleanup = lifecycle.effects[0]();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const tree = render();
+    cleanup?.();
+    const subtitle = tree.find(node => node.props.subtitle)!.props.subtitle as React.ReactElement;
+    expect(renderToStaticMarkup(subtitle)).toContain('1 nova');
+    const list = tree.find(node => node.type === NotificationList)!;
+    const html = renderToStaticMarkup(list);
+    expect(html).toContain('Corrente');
+    expect(html).toContain('Poupança');
+    expect(html).not.toMatch(/9\.?034|Despesa|Receita/);
+    const buttons = renderControl('pt', () => NotificationList(list.props as React.ComponentProps<typeof NotificationList>)).filter(node => node.type === 'button');
+    (buttons[1].props.onClick as () => void)();
+    expect(useAppStore.getState().target).toEqual({ view: 'accounts', id: 'b', childId: 'tx-b' });
+  } finally { globalThis.fetch = originalFetch; useAppStore.setState(initial, true); }
+});
+
+test('R1 controles de retry e fechamento do assistente oferecem alvo móvel de 44 px', () => {
+  const search = renderControl('pt', () => globalSearchModule.GlobalSearch({ isOpen: true, onClose: noop }), ['', false, ['cards'], {}]);
+  const retry = search.find(node => node.props.children === 'Tentar novamente');
+  const overlay = renderControl('pt', () => AppOverlays({ advisorDialogRef: createRef(), aiAssistantVisible: true,
+    advisorOpened: true, onCloseAdvisor: noop, onAdvisorDialogClose: noop, showSearch: false, onCloseSearch: noop, onSelectSearch: noop }));
+  const close = overlay.find(node => node.props['aria-label'] === 'Fechar assistente financeiro');
+  for (const control of [retry, close]) expect(control?.props.className).toMatch(/\b(size-11|min-h-11)\b/);
+});
+
+test('refresh mantém o caminho React do editor e exportação e lançamento só prosseguem após revelar', () => {
+  const initial = useAppStore.getState();
+  const original = globalThis.window;
+  const exports: string[] = [];
+  try {
+    globalThis.window = { open: (url: string) => exports.push(url) } as unknown as typeof window;
+    initial.navigateTo({ view: 'purchases', cardId: 'meu-cartao' });
+    initial.setShowValues(false);
+    const page = renderControl('pt', pageModule.default)[0].type as () => React.ReactNode;
+    const render = () => renderControl('pt', page);
+    const path = () => {
+      const tree = render();
+      const start = tree.findIndex(node => node.type === 'main');
+      return tree.slice(start, tree.findIndex(node => node.type === MobileNav)).map(node => [node.type, node.key]);
+    };
+    const first = path();
+    expect(first.length).toBeGreaterThan(1);
+    initial.refresh();
+    expect(path()).toEqual(first);
+    expect(render().filter(node => node.type === QuietPrivacyDialog)).toHaveLength(1);
+    const header = render().find(node => node.type === AppHeader)!.props;
+    (header.onExport as () => void)();
+    expect(exports).toEqual([]);
+    initial.resolveReveal(useAppStore.getState().revealRequest!, false);
+    expect(exports).toEqual([]);
+    (header.onNewEntry as (origin: null) => void)(null);
+    expect(useAppStore.getState().newTransactionRequested).toBe(false);
+    initial.resolveReveal(useAppStore.getState().revealRequest!, true);
+    expect(useAppStore.getState()).toMatchObject({ currentView: 'accounts', newTransactionRequested: true, selectedAccountId: null });
+    (header.onExport as () => void)();
+    expect(exports).toEqual(['/api/export?type=transactions&format=csv']);
+  } finally {
+    useAppStore.setState(initial, true);
+    if (original) globalThis.window = original;
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
+test('Escape na busca devolve foco à origem conectada ou ao botão da busca, nunca a body', () => {
+  const calls: string[] = [];
+  const doc = { activeElement: null as unknown, body: { isConnected: true, focus: () => calls.push('body') } };
+  const element = (name: string) => ({ isConnected: true, focus() { doc.activeElement = this; calls.push(name); } });
+  const restoreDocument = installDocument(doc);
+  try {
+    const page = renderControl('pt', pageModule.default)[0].type as () => React.ReactNode;
+    const tree = renderControl('pt', page);
+    const header = tree.find(node => node.type === AppHeader)!.props;
+    const overlays = tree.find(node => node.type === AppOverlays)!.props;
+    (header.searchButtonRef as { current: unknown }).current = element('busca');
+    for (const source of [element('origem'), { ...element('removido'), isConnected: false }, doc.body]) {
+      (header.onOpenSearch as (origin: unknown) => void)(source);
+      (overlays.onCloseSearch as () => void)();
+      (overlays.onRestoreSearchFocus as () => void)();
+    }
+    expect(calls).toEqual(['origem', 'busca', 'busca']);
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('atalhos emitem ferramentas do Resumo e preferências alteram densidade, tema e privacidade', () => {
+  const initial = useAppStore.getState();
+  try {
+    const menu = renderControl('pt', () => QuickActions({}));
+    for (const [label, tool] of [['Calendário', 'calendar'], ['Recorrências', 'recurring'], ['Relatórios', 'reports'], ['Recibos', 'receipts'], ['Projeções', 'projection']] as const) {
+      const item = menu.find(node => Array.isArray(node.props.children) && node.props.children.includes(label));
+      (item!.props.onSelect as () => void)();
+      expect(useAppStore.getState().target).toEqual({ view: 'dashboard', tool });
+    }
+    const themes: string[] = [];
+    const prefs = () => renderControl('pt', () => QuietPreferences({ open: true, dark: false, onTheme: theme => themes.push(theme), onClose: noop, onRestoreFocus: noop }));
+    const click = (label: string) => {
+      const item = prefs().find(node => Array.isArray(node.props.children) && node.props.children.includes(label));
+      (item!.props.onClick as () => void)();
+    };
+    click('Escuro');
+    click('Confortável');
+    click('Ocultar valores');
+    expect(themes).toEqual(['dark']);
+    expect(useAppStore.getState()).toMatchObject({ compact: true, showValues: false });
+    click('Compacta');
+    click('Mostrar valores');
+    expect(useAppStore.getState()).toMatchObject({ compact: false, showValues: true });
+  } finally { useAppStore.setState(initial, true); }
+});
+
 test.each(searchControls)('Busca %s anuncia seleção por seta antes de Enter, não captura Tab e tem X específico', (locale, close, announcement) => {
   const selected: string[] = [];
-  const states = ['a', false, false, { accounts: [{ id: 'a', name: 'Alfa', type: 'BANK', balance: 0 }, { id: 'b', name: 'Beta', type: 'BANK', balance: 0 }] }, 0];
+  const states = [locale === 'en' ? 'bank' : 'banco', false, [], { accounts: [{ id: 'a', name: 'Alfa', type: 'BANK', balance: 0 }, { id: 'b', name: 'Beta', type: 'BANK', balance: 0 }] }, 0];
   const render = () => renderControl(locale, () => globalSearchModule.GlobalSearch({ isOpen: true, onClose: noop, onSelect: (_type, id) => selected.push(id) }), states);
   const press = (key: string) => {
     let prevented = false;
-    (render().find(({ props }) => props.value === 'a')?.props.onKeyDown as (event: unknown) => void)({ key, preventDefault: () => { prevented = true; } });
+    (render().find(({ props }) => props.value === states[0])?.props.onKeyDown as (event: unknown) => void)({ key, preventDefault: () => { prevented = true; } });
     return prevented;
   };
   expect(press('ArrowDown')).toBe(true);
@@ -101,12 +504,18 @@ test('Busca reaberta sincroniza itens, contagem, anúncio e teclado com a recarg
     return prevented;
   };
   const list = (tree: ReturnType<typeof render>) => tree.find(({ type }) => type === SearchResults)?.props;
+  const typeQuery = (text: string) => {
+    const input = render().find(({ props }) => props['aria-label'] === 'Buscar nas finanças')!;
+    (input.props.onChange as (event: unknown) => void)({ target: { value: text } });
+  };
   const announcement = (tree: ReturnType<typeof render>) => tree.find(({ props }) => props.role === 'status')?.props.children;
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   try {
     globalThis.fetch = (async (url: string) => url !== '/api/accounts' ? Response.json([]) : pending ?? Response.json([{ id: 'old', name: 'Conta antiga', type: 'BANK' }])) as typeof fetch;
     transition(true);
     await settle();
+    expect(announcement(render())).toBe('Resultado 1 de 9: Resumo');
+    typeQuery('antiga');
     expect(announcement(render())).toBe('Resultado 1 de 1: Conta antiga');
     transition(false);
     let finish!: (response: Response) => void;
@@ -120,6 +529,7 @@ test('Busca reaberta sincroniza itens, contagem, anúncio e teclado com a recarg
     expect(list(waiting)).toMatchObject({ loading: true, groups: [] });
     finish(Response.json([{ id: 'new-a', name: 'Alfa', type: 'BANK' }, { id: 'new-b', name: 'Beta', type: 'BANK' }]));
     await settle();
+    typeQuery('banco');
     expect(press(render(), 'ArrowDown')).toBe(true);
     expect(announcement(render())).toBe('Resultado 2 de 2: Beta');
     expect(list(render())).toMatchObject({ loading: false, groups: [{ key: 'accounts', results: [{ id: 'new-a' }, { id: 'new-b' }] }] });
@@ -143,7 +553,7 @@ test.each(searchControls)('Busca %s não anuncia fatura para débito e mantém c
 test.each(searchControls)('Shell %s: único X nomeado e ação de compras só navega', (locale, _close, _announcement, _search, moreClose, purchases) => {
   const nav = renderControl(locale, MobileNav, [true]);
   expect(nav.filter(({ props }) => props['aria-label'] === moreClose)).toHaveLength(1);
-  expect(nav.some(({ props }) => typeof props.className === 'string' && props.className.includes('bottom-0 z-50'))).toBe(true);
+  expect(nav.filter(({ props }) => props['data-quiet-destination'])).toHaveLength(9);
   const events: string[] = [];
   const menu = renderControl(locale, () => QuickActions({ onNavigate: (view) => events.push(view) }));
   const action = menu.find(({ props }) => Array.isArray(props.children) && props.children.includes(purchases));
@@ -231,8 +641,8 @@ describe('navegação e shell transversal Quiet Financial OS', () => {
     expect(notifSrc).toContain("t('retry')");
     expect(notifSrc).toContain('localStorage');
     expect(notifSrc).toContain('QueryPanel');
-    expect(renderWithIntl(<NotificationPanel isOpen onClose={noop} />, 'es')).toContain('Notificaciones');
-    expect(renderWithIntl(<NotificationPanel isOpen onClose={noop} />, 'en')).toContain('Notifications');
+    expect(renderWithIntl(<NotificationPanel isOpen onClose={noop} />, 'es')).toContain('Actividad reciente');
+    expect(renderWithIntl(<NotificationPanel isOpen onClose={noop} />, 'en')).toContain('Recent activity');
   });
 
   test('AppHeader separa o cabeçalho com ações globais, notificação sem papel de dialog e indicador offline', () => {
@@ -260,16 +670,15 @@ describe('navegação e shell transversal Quiet Financial OS', () => {
       />,
     );
 
-    expect(html).toContain('Cartões');
-    expect(html).toContain('Acompanhe cartões e faturas');
+    expect(html).not.toMatch(/<h1|Acompanhe cartões e faturas/);
+    expect(html).toContain('aria-label="Ocultar valores"');
     expect(html).toContain('Tempo real indisponível');
     expect(html).toContain('aria-label="Buscar em tudo"');
     expect(html).toContain('aria-haspopup="dialog"');
     expect(html).toContain('aria-label="Usar tema escuro"');
-    expect(html).toContain('aria-label="Abrir assistente financeiro IA"');
-    expect(html).toContain('aria-label="Notificações"');
+    expect(html).toContain('aria-label="Atividade recente"');
     expect(html).toContain('aria-label="Ações rápidas"');
-    expect(html).toContain('aria-label="Novo lançamento"');
+    expect(html).toContain('aria-label="Nova transação"');
     expect(html).toContain('data-quiet-notifications');
     expect(html).not.toMatch(/data-quiet-notifications[^>]*role="dialog"/);
   });
@@ -435,6 +844,7 @@ describe('contrato alinhado da Busca Global (Alternativa A)', () => {
       expect(useAppStore.getState()).toMatchObject({
         ...emptySelections,
         currentView: 'categories',
+        target: { view: 'categories', id: 'cat-1' },
       });
 
       resetStore();
@@ -476,7 +886,7 @@ describe('contrato alinhado da Busca Global (Alternativa A)', () => {
     const contract = readFileSync(new URL('../../../docs/reference/design-system.contract.md', import.meta.url), 'utf8');
     expect(contract).not.toContain('sem abrir automaticamente o registro');
     expect(contract).toMatch(/Na busca global,[\s\S]*abertura ou expansão direta[\s\S]*quando o ID existir/);
-    expect(contract).toMatch(/Na busca global,[\s\S]*Categorias apenas navega/);
+    expect(contract).toMatch(/Na busca global,[^\n]*Categorias/);
     expect(contract).toMatch(/Na busca global,[\s\S]*ID inexistente[\s\S]*sem abrir nem expandir outro registro/);
     expect(contract).toMatch(/Na busca global,[\s\S]*Escape devolve o foco/);
   });
@@ -510,7 +920,7 @@ describe('contrato alinhado da Busca Global (Alternativa A)', () => {
     expect(searchRow).toMatch(/Conforme Quiet/i);
   });
 
-  test('Task 1.2: searchDestination e searchGroupMeta cobrem os 8 domínios da Alternativa A preservando singular e __proto__', () => {
+  test('searchDestination e searchGroupMeta cobrem as dez fontes preservando singular e __proto__', () => {
     const expectedDestinations: Record<string, ViewType> = {
       transactions: 'accounts',
       purchases: 'purchases',
@@ -520,6 +930,8 @@ describe('contrato alinhado da Busca Global (Alternativa A)', () => {
       investments: 'investments',
       installments: 'installments',
       consortiums: 'consortiums',
+      savings: 'savings',
+      recurring: 'dashboard',
     };
     for (const [key, view] of Object.entries(expectedDestinations)) {
       expect(searchDestination(key)).toBe(view);
@@ -532,7 +944,7 @@ describe('contrato alinhado da Busca Global (Alternativa A)', () => {
     expect(searchDestination('__proto__')).toBeUndefined();
   });
 
-  test('Task 1.2: requestGlobalSearch consulta os 8 endpoints, descarta abortados e buildSearchResults indexa novos domínios e TRANSFER neutro', async () => {
+  test('requestGlobalSearch consulta os 10 endpoints, descarta abortados e indexa os domínios e TRANSFER neutro', async () => {
     const requestGlobalSearch = (globalSearchModule as Record<string, any>).requestGlobalSearch;
     const buildSearchResults = (globalSearchModule as Record<string, any>).buildSearchResults;
     expect(typeof requestGlobalSearch).toBe('function');
@@ -569,6 +981,8 @@ describe('contrato alinhado da Busca Global (Alternativa A)', () => {
       '/api/investments',
       '/api/installments',
       '/api/consortiums',
+      '/api/savings',
+      '/api/recurring',
     ]);
     expect(requested.every((r) => r.signal === controller.signal)).toBe(true);
     expect(published).toHaveLength(1);
@@ -677,9 +1091,10 @@ describe('internacionalização do shell em pt, es e en', () => {
       />,
       'en',
     );
-    expect(enHeader).toContain('Track cards and statements');
+    expect(enHeader).not.toMatch(/<h1|Track cards and statements/);
+    expect(enHeader).toContain('aria-label="Hide amounts"');
     expect(enHeader).toContain('aria-label="Search everything"');
-    expect(enHeader).toContain('aria-label="New entry"');
+    expect(enHeader).toContain('aria-label="New transaction"');
     expect(enHeader).toContain('data-language-switcher="compact"');
     expect(enHeader).toContain('src="/locale-flags/en.svg"');
 
@@ -741,12 +1156,13 @@ describe('internacionalização do shell em pt, es e en', () => {
 
     const card = enResults.find((item) => item.id === 'card-1');
     expect(card?.secondary).toContain('Credit');
-    expect(card?.secondary).toContain('Statement:');
+    expect(card?.secondary).toContain('Reported balance:');
+    expect(card?.secondary).not.toContain('Statement:');
   });
 
   test('#7, #8, #9 e #10: header mobile compacto, GlobalSearch closeLabel, busca NFD e dismiss externo em Notificações/AppOverlays', () => {
     // #7 AppHeader mantém aria-label completo e classes compactas mobile nos 3 idiomas
-    const expectedNewEntry = { pt: 'Novo lançamento', es: 'Nuevo movimiento', en: 'New entry' } as const;
+    const expectedNewEntry = { pt: 'Nova transação', es: 'Nueva transacción', en: 'New transaction' } as const;
     for (const locale of ['pt', 'es', 'en'] as const) {
       const html = renderWithIntl(
         <AppHeader
@@ -774,7 +1190,7 @@ describe('internacionalização do shell em pt, es e en', () => {
       );
       expect(html).toContain(`aria-label="${expectedNewEntry[locale]}"`);
       expect(html).toContain(`aria-label="${searchControls.find(([key]) => key === locale)?.[3]}"`);
-      expect(html).toContain('class="hidden sm:inline"');
+      expect(html).toMatch(/<span class="hidden min-\[781px\]:inline">(Nova transação|Nueva transacción|New transaction)<\/span>/);
     }
 
     // #8 GlobalSearch mantém um único DialogClose localizado pelo catálogo da busca

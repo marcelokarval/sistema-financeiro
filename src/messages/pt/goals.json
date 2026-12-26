@@ -70,6 +70,7 @@
     "toasts": {
       "nameRequired": "O nome da meta é obrigatório",
       "targetPositive": "O valor alvo deve ser maior que zero",
+      "currentInvalid": "Informe um valor atual não negativo com até duas casas decimais.",
       "saveError": "Erro ao salvar meta",
       "updated": "Meta atualizada com sucesso!",
       "created": "Meta criada com sucesso!",
@@ -200,6 +201,7 @@
       "progressAria": "Progresso da meta {name}",
       "currentAndTarget": "Atual: {current} · Alvo: {target}",
       "remaining": "Faltam",
+      "subcentRemaining": "Menos de {amount}",
       "monthlyContribution": "Contribuição mensal",
       "perMonth": "{value}/mês",
       "approxMonths": "{count, plural, =0 {~# meses} one {~# mês} other {~# meses}}",
@@ -234,6 +236,10 @@
     }
   },
   "monthlyBudget": {
+    "heading": "Orçamento",
+    "notFound": "Limite não encontrado na consulta.",
+    "readLimit": "Limite consultado: {amount}.",
+    "scope": "Mês atual · categorias com limite",
     "title": "Orçamento mensal",
     "currentMonth": "Mês atual · {month}.",
     "newLimit": "Novo limite",
@@ -243,8 +249,8 @@
     "emptyDescription": "Defina limites de gastos por categoria para acompanhar o mês.",
     "summary": {
       "totalBudget": "Orçamento total",
-      "totalSpent": "Gasto total",
-      "available": "Disponível"
+      "totalSpent": "Gasto nas categorias",
+      "available": "Folga líquida nos limites · não é caixa"
     },
     "overBudgetPrefix": "Atenção:",
     "overBudgetMessage": "orçamento total do mês ultrapassado em {amount}.",
@@ -253,9 +259,9 @@
       "actionsAria": "Ações do limite de {category}",
       "edit": "Editar",
       "delete": "Excluir",
-      "usedPct": " · {pct}% utilizado",
-      "exceededBy": "Excedido em {amount}",
-      "remaining": "Resta {amount}",
+      "usedPct": "{pct} utilizado",
+      "exceededBy": "{amount} acima do limite",
+      "remaining": "{amount} de folga",
       "status": {
         "exceeded": "Excedido",
         "critical": "Crítico",
@@ -286,6 +292,18 @@
       "editTitle": "Editar Orçamento",
       "createTitle": "Novo Orçamento",
       "description": "Informe a categoria, o valor e o período do limite.",
+      "editDescription": "A alteração vale apenas para o valor deste limite.",
+      "categoryError": "Não foi possível carregar as categorias.",
+      "destinationDeletion": {
+        "pending": "A exclusão de {month} de {year} está em andamento.",
+        "uncertain": "A exclusão de {month} de {year} ainda não foi confirmada.",
+        "checking": "Conferindo a exclusão de {month} de {year}…",
+        "refreshing": "Atualizando a lista de {month} de {year} após a exclusão.",
+        "readback": "A exclusão de {month} de {year} foi confirmada, mas não foi possível atualizar a lista."
+      },
+      "loadingCategories": "Carregando categorias…",
+      "noCategories": "Cadastre uma categoria de despesa para criar um limite.",
+      "preview": "Limite mensal de {amount}. Não altera o saldo de contas.",
       "cancel": "Cancelar",
       "saving": "Salvando...",
       "update": "Atualizar",
@@ -323,7 +341,9 @@
       "withinTarget": "Dentro da meta",
       "usagePrefix": "de {target} disponíveis · {pct}% da meta diária utilizada",
       "progressLabel": "Uso da meta diária",
-      "noSpending": "Nenhum gasto ainda"
+      "noSpending": "Nenhum gasto ainda",
+      "splitMonthDays": "Dia local: {localDay} · Bahia: {recurringDay} (só no resumo)",
+      "originDays": "Bahia: {recurringDay} · Local: {localDay}"
     },
     "targetsTitle": "Metas dos desafios",
     "row": {
@@ -342,7 +362,11 @@
       "low": "Sua taxa de poupança está baixa. Que tal cortar gastos desnecessários estes {days, plural, =0 {# dias} one {# dia} other {# dias}}?",
       "negative": "Suas despesas ultrapassaram a renda. Revise seus gastos e busque formas de economizar."
     },
-    "footerSummary": "Receita: {income} · Despesas: {expenses} · {elapsed} de {total} dias"
+    "footerSummary": "Receita: {income} · Despesas: {expenses} · {elapsed} de {total} dias",
+    "otherMonth": {
+      "title": "Resumo de {month} · Bahia",
+      "summary": "Receita: {income} · Despesas: {expense} · Economia: {savings}"
+    }
   },
   "insights": {
     "title": "Insights inteligentes",

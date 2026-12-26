@@ -7,6 +7,8 @@ import {
   parseJsonBodyLocalized,
   parsePositiveFiniteNumber,
 } from "@/lib/api-validation";
+import { recordFirstSavingsAchievement } from "@/lib/savings-achievement";
+import { savingsGoalState, withSavingsGoalState } from "@/lib/savings-goal-state";
 import {
   apiErrorResponse,
   apiSuccessMessage,
@@ -74,7 +76,7 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    return NextResponse.json(savingsGoals);
+    return NextResponse.json(savingsGoals.map(withSavingsGoalState));
   } catch (error) {
     console.error("Erro ao buscar metas de poupança:", error);
     return apiErrorResponse(
@@ -195,24 +197,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const savingsGoal = await db.savingsGoal.create({
-      data: {
-        name: name.trim(),
-        type: resolvedType,
-        description: typeof description === "string" ? description.trim() : "",
-        targetAmount: parsedTarget,
-        currentAmount: parsedCurrent.value,
-        monthlyContribution: parsedMonthly.value,
-        yieldRate: parsedYield.value,
-        targetDate: parsedDate.value,
-        accountId: parsedAccount.value,
-        color: typeof color === "string" && color.trim() ? color.trim() : "#22c55e",
-      },
-      include: {
-        account: {
-          select: { id: true, name: true, color: true, icon: true },
+    const savingsGoal = await db.$transaction(async (tx) => {
+      const created = await tx.savingsGoal.create({
+        data: {
+          name: name.trim(),
+          type: resolvedType,
+          description: typeof description === "string" ? description.trim() : "",
+          targetAmount: parsedTarget,
+          currentAmount: parsedCurrent.value,
+          monthlyContribution: parsedMonthly.value,
+          yieldRate: parsedYield.value,
+          targetDate: parsedDate.value,
+          accountId: parsedAccount.value,
+          color: typeof color === "string" && color.trim() ? color.trim() : "#22c55e",
         },
-      },
+        include: {
+          account: {
+            select: { id: true, name: true, color: true, icon: true },
+          },
+        },
+      });
+      const goal = withSavingsGoalState(created);
+      if (goal.isCompleted) await recordFirstSavingsAchievement(tx, new Date());
+      return goal;
     });
 
     return NextResponse.json(savingsGoal, { status: 201 });
@@ -383,8 +390,47 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const existing = await db.savingsGoal.findUnique({ where: { id: goalId } });
-    if (!existing) {
+    // No SQLite, a transação Prisma começa com BEGIN IMMEDIATE: o saldo lido
+    // e os deltas escritos pertencem à mesma ordem de gravação dos aportes.
+    const result = await db.$transaction(async (tx) => {
+      const before = await tx.savingsGoal.findUnique({ where: { id: goalId } });
+      if (!before) return { outcome: "missing" } as const;
+
+      const afterState = savingsGoalState(parsedCurrent ?? before.currentAmount, parsedTarget ?? before.targetAmount);
+      if (isCompleted !== undefined && isCompleted !== afterState.isCompleted) {
+        return { outcome: "contradiction" } as const;
+      }
+
+      const updated = await tx.savingsGoal.update({
+        where: { id: goalId },
+        data: {
+          ...(name !== undefined && { name: (name as string).trim() }),
+          ...(type !== undefined && { type: type as string }),
+          ...(description !== undefined && {
+            description: typeof description === "string" ? description.trim() : "",
+          }),
+          ...(parsedTarget !== undefined && { targetAmount: parsedTarget }),
+          ...(parsedCurrent !== undefined && { currentAmount: parsedCurrent }),
+          ...(parsedMonthly !== undefined && { monthlyContribution: parsedMonthly }),
+          ...(parsedYield !== undefined && { yieldRate: parsedYield }),
+          ...(parsedDate !== undefined && { targetDate: parsedDate }),
+          ...(parsedAccount !== undefined && { accountId: parsedAccount }),
+          ...(color !== undefined && { color: (color as string).trim() }),
+        },
+        include: {
+          account: {
+            select: { id: true, name: true, color: true, icon: true },
+          },
+        },
+      });
+
+      const goal = withSavingsGoalState(updated);
+      if (goal.isCompleted && !savingsGoalState(before.currentAmount, before.targetAmount).isCompleted) {
+        await recordFirstSavingsAchievement(tx, new Date());
+      }
+      return { outcome: "updated", goal } as const;
+    });
+    if (result.outcome === "missing") {
       return apiErrorResponse(
         "NOT_FOUND",
         translateApiMessage(locale, "crud.savings.notFound"),
@@ -392,31 +438,15 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const savingsGoal = await db.savingsGoal.update({
-      where: { id: goalId },
-      data: {
-        ...(name !== undefined && { name: (name as string).trim() }),
-        ...(type !== undefined && { type: type as string }),
-        ...(description !== undefined && {
-          description: typeof description === "string" ? description.trim() : "",
-        }),
-        ...(parsedTarget !== undefined && { targetAmount: parsedTarget }),
-        ...(parsedCurrent !== undefined && { currentAmount: parsedCurrent }),
-        ...(parsedMonthly !== undefined && { monthlyContribution: parsedMonthly }),
-        ...(parsedYield !== undefined && { yieldRate: parsedYield }),
-        ...(parsedDate !== undefined && { targetDate: parsedDate }),
-        ...(parsedAccount !== undefined && { accountId: parsedAccount }),
-        ...(color !== undefined && { color: (color as string).trim() }),
-        ...(isCompleted !== undefined && { isCompleted }),
-      },
-      include: {
-        account: {
-          select: { id: true, name: true, color: true, icon: true },
-        },
-      },
-    });
+    if (result.outcome === "contradiction") {
+      return apiErrorResponse(
+        "VALIDATION_ERROR",
+        translateApiMessage(locale, "crud.savings.completedAssertionMismatch"),
+        400
+      );
+    }
 
-    return NextResponse.json(savingsGoal);
+    return NextResponse.json(result.goal);
   } catch (error) {
     const prismaResponse = mapPrismaErrorLocalized(error, locale, {
       fk: translateApiMessage(locale, "crud.savings.accountNotFound"),

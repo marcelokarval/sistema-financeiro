@@ -58,6 +58,7 @@ import { renderWithIntl } from '@/test-utils/intl';
 import { CANONICAL_LOCALES, type CanonicalLocale } from '@/i18n/config';
 import { getMessagesForLocale } from '@/i18n/messages';
 import { AppIntlBridgeContext } from '@/i18n/provider';
+import { QuickStatsOverview } from './quick-stats-overview';
 
 function ptUseContext(ctx: React.Context<unknown>, locale: CanonicalLocale = 'pt') {
   return ctx === AppIntlBridgeContext
@@ -95,7 +96,7 @@ test('financial-reports mantém Tabs fora de CardHeader, exibe erro com retry e 
   expect(headerMatch[0]).not.toContain('<Tabs');
   expect(jsx).not.toMatch(/className="[^"]*\bh-8 w-8\b/);
 
-  const ReportView = (reports as Record<string, any>).FinancialReportsContent;
+  const ReportView = reports.FinancialReportsContent;
   expect(typeof ReportView).toBe('function');
 
   const errorHtml = renderToStaticMarkup(<ReportView data={null} loading={false} activeTab="monthly" onTabChange={() => {}} onRetry={() => {}} />);
@@ -108,12 +109,13 @@ test('financial-reports mantém Tabs fora de CardHeader, exibe erro com retry e 
       onTabChange={() => {}}
       onRetry={() => {}}
       data={{
-        monthlyData: [{ month: 'jan', income: 1000, expense: 400, net: 600, transactionCount: 2, purchaseCount: 1, avgDailySpend: 20, savingsRate: 60 }],
+        monthlyData: [{ month: 'jan', income: 1000, expense: 400, net: 600, transactionCount: 2, purchaseCount: 1, avgDailySpend: 20, savingsRate: 60, dailySpend: [{ monthKey: '2026-01', origin: 'combined', daysElapsed: 20, avgDailySpend: 20 }] }],
         topExpenseCategory: { name: 'Mercado', color: '#888', total: 400, count: 3 },
         topCategories: [{ name: 'Mercado', color: '#888', total: 400, count: 3 }],
         avgDailySpend: 20,
-        highestExpense: { id: 'e1', description: 'Compra', amount: 400, date: '2026-01-01' },
-        lowestIncome: { id: 'i1', description: 'Salário', amount: 1000, date: '2026-01-01' },
+        dailySpend: [{ monthKey: '2026-01', origin: 'combined', daysElapsed: 20, avgDailySpend: 20 }],
+        highestExpense: { id: 'e1', description: 'Compra', amount: 400, date: '2026-01-01', civilDay: null },
+        lowestIncome: { id: 'i1', description: 'Salário', amount: 1000, date: '2026-01-01', civilDay: null },
         savingsRateTrend: [{ month: 'jan', rate: 60 }],
         ticketMedio: 133.33,
       }}
@@ -475,6 +477,70 @@ test('Projeção, Previsão e Despesas adotam QueryPanel preservando zero real e
 });
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+test('R13 Indicadores: nova tentativa e troca de idioma retiram o erro anterior já na abertura da consulta', async () => {
+  const original = globalThis.fetch;
+  let locale: CanonicalLocale = 'pt';
+  const held = Promise.withResolvers<Response>();
+  const reads = [Promise.resolve(new Response(null, { status: 503 })), held.promise, Promise.resolve(new Response(null, { status: 503 }))];
+  globalThis.fetch = Object.assign(async () => reads.shift()!, { preconnect() {} });
+  const ui = runWithReactHarness(() => QuickStatsOverview({}), () => locale);
+  try {
+    ui.renderTree(); await settle();
+    const failed = ui.renderTree();
+    expect(failed.props.status).toBe('error');
+    failed.props.onRetry();
+    expect(ui.renderTree().props.status).toBe('loading');
+    locale = 'en';
+    expect(ui.renderTree().props.status).toBe('loading');
+    await settle();
+    expect(ui.renderTree().props.status).toBe('error');
+    held.resolve(Response.json({ current: {} })); await settle();
+    expect(ui.renderTree().props.status).toBe('error');
+  } finally { ui.cleanupAll(); globalThis.fetch = original; }
+});
+
+for (const oldFirst of [true, false]) {
+  for (const [oldStatus, currentStatus] of [[200, 200], [503, 200], [200, 503], [0, 200], [200, 0]]) {
+    test(`R13 Indicadores: ${oldStatus}/${currentStatus}, primeira resposta ${oldFirst ? 'antiga' : 'vigente'}`, async () => {
+      const original = globalThis.fetch;
+      const old = Promise.withResolvers<Response>(), current = Promise.withResolvers<Response>();
+      const pending = [old.promise, current.promise];
+      const reply = (request: typeof old, status: number, netWorth: number) => {
+        if (!status) return request.reject(new Error('offline'));
+        request.resolve(Response.json({
+          current: { totalBalance: 5400, cardDebt: 750, investments: 4400, savingsGoals: 3500, netWorth,
+            monthlyIncome: 3000, monthlyExpense: 250, monthlySavings: 2750, savingsRate: 91.7 },
+          sparklines: { balance: [], income: [], expense: [] },
+          changes: { incomeVsLastMonth: 0, expenseVsLastMonth: 0, savingsVsLastMonth: 0 },
+        }, { status }));
+      };
+      globalThis.fetch = Object.assign(async () => pending.shift()!, { preconnect() {} });
+      let refreshCounter = 1;
+      const ui = runWithReactHarness(() => QuickStatsOverview({ refreshCounter }));
+      const sample = () => {
+        const html = renderWithIntl(ui.renderTree(), 'pt');
+        if (html.includes('111.111,11')) return 'antiga';
+        if (html.includes('222.222,22')) return 'vigente';
+        if (html.includes('role="alert"')) return 'erro';
+        if (html.includes('aria-busy="true"')) return 'pendente';
+        return 'sem indicadores';
+      };
+      try {
+        expect(sample()).toBe('pendente');
+        refreshCounter++;
+        expect(sample()).toBe('pendente');
+        const before = () => reply(old, oldStatus, 111111.11);
+        const after = () => reply(current, currentStatus, 222222.22);
+        const expected = currentStatus === 200 ? 'vigente' : 'erro';
+        (oldFirst ? before : after)(); await settle();
+        const mid = sample();
+        (oldFirst ? after : before)(); await settle();
+        expect([mid, sample()]).toEqual([oldFirst ? 'pendente' : expected, expected]);
+      } finally { ui.cleanupAll(); globalThis.fetch = original; }
+    });
+  }
+}
 
 test('concorrência de período em expense-breakdown mantém B quando A resolve depois com sucesso ou falha', async () => {
   const originalFetch = globalThis.fetch;
@@ -1470,15 +1536,16 @@ test('Task 1.4: DebtOverview e FinancialReportsWidget limpam dado antigo em falh
     }) as typeof fetch;
 
     const makeReports = (expense: number) => Response.json({
-      monthlyData: [{ month: 'jan', income: 2000, expense, net: 2000 - expense, transactionCount: 2, purchaseCount: 0, avgDailySpend: 10, savingsRate: 50 }],
+      monthlyData: [{ month: 'jan', income: 2000, expense, net: 2000 - expense, transactionCount: 2, purchaseCount: 0, avgDailySpend: 10, savingsRate: 50, dailySpend: [{ monthKey: '2026-01', origin: 'combined', daysElapsed: 20, avgDailySpend: 10 }] }],
       topExpenseCategory: null,
       topCategories: [],
       avgDailySpend: 10,
+      dailySpend: [{ monthKey: '2026-01', origin: 'combined', daysElapsed: 20, avgDailySpend: 10 }],
       highestExpense: null,
       lowestIncome: null,
       savingsRateTrend: [{ month: 'jan', rate: 50 }],
       ticketMedio: 100,
-    });
+    } satisfies NonNullable<Parameters<typeof reports.FinancialReportsContent>[0]['data']>);
 
     const harness = runWithReactHarness(() => reports.FinancialReportsWidget());
     try {
@@ -1513,7 +1580,7 @@ test('Task 1.4: DebtOverview e FinancialReportsWidget limpam dado antigo em falh
 });
 
 test('renderiza relatórios, análises, patrimônio, dívidas e calendário em pt, es e en sem vazar chaves', () => {
-  const ReportView = (reports as Record<string, any>).FinancialReportsContent;
+  const ReportView = reports.FinancialReportsContent;
   const AnalyticsView = (analytics as Record<string, any>).TransactionAnalyticsContent;
   const NetworthView = (networth as Record<string, any>).NetworthEvolutionContent;
   const DebtView = (debt as Record<string, any>).DebtOverviewContent;
@@ -1536,6 +1603,45 @@ test('renderiza relatórios, análises, patrimônio, dívidas e calendário em p
     }
     const calHtml = renderWithIntl(<CalendarView loading onRetry={() => {}} />, locale);
     expect(calHtml).toContain(expected[locale].calendarTitle);
+  }
+});
+
+test('Reports só apresenta médias e origens na aba revelada; preserva o placeholder sob máscara', () => {
+  const Report = reports.FinancialReportsContent;
+  const base = {
+    monthlyData: [], topExpenseCategory: null, topCategories: [], highestExpense: null,
+    lowestIncome: null, savingsRateTrend: [], ticketMedio: 165,
+  };
+  const divergent = {
+    ...base, avgDailySpend: null,
+    dailySpend: [
+      { monthKey: '2027-01', daysElapsed: 31, avgDailySpend: 10, origin: 'recurring' as const },
+      { monthKey: '2027-02', daysElapsed: 1, avgDailySpend: 20, origin: 'local' as const },
+    ],
+  } satisfies NonNullable<Parameters<typeof Report>[0]['data']>;
+  const consolidated = { ...base, avgDailySpend: 21, dailySpend: [{ monthKey: '2027-02', daysElapsed: 10, avgDailySpend: 21, origin: 'combined' as const }] };
+  const labels = { pt: ['janeiro', 'fevereiro', 'Bahia', 'Local'], es: ['enero', 'febrero', 'Bahía', 'Local'], en: ['January', 'February', 'Bahia', 'Local'] } as const;
+  for (const locale of CANONICAL_LOCALES) {
+    const render = (data: NonNullable<Parameters<typeof Report>[0]['data']>, showValues: boolean) => renderWithIntl(
+      <Report data={data} loading={false} onTabChange={() => {}} activeTab="analysis" showValues={showValues} />, locale,
+    );
+    const [first, last, origin, local] = labels[locale];
+    const visible = render(divergent, true);
+    expect(visible).toContain('role="tabpanel"');
+    expect(visible).toMatch(new RegExp(`${first}[^<]+${origin}`));
+    expect(visible).toMatch(new RegExp(`${last}[^<]+${local}`));
+    expect(visible).toMatch(locale === 'es' ? /10,00\sBRL/ : /R\$\s?10[,.]00/);
+    expect(visible).toMatch(locale === 'es' ? /20,00\sBRL/ : /R\$\s?20[,.]00/);
+    const combined = render(consolidated, true);
+    expect(combined).toMatch(locale === 'es' ? /21,00\sBRL/ : /R\$\s?21[,.]00/);
+    expect(combined).not.toContain(origin);
+    const hidden = render(divergent, false);
+    expect(hidden).toContain('R$ ••••••');
+    expect(hidden).not.toContain('role="tabpanel"');
+    expect(hidden).not.toContain('recharts');
+    expect(hidden).not.toContain(origin);
+    expect(hidden).not.toContain(last);
+    expect(hidden).not.toMatch(/10[,.]00|20[,.]00/);
   }
 });
 
@@ -1566,14 +1672,15 @@ test('TransactionAnalytics e TransactionAnalysisTabs aplicam min-w-0 e sub-widge
       showValues={false}
       data={{
         monthlyData: [
-          { month: 'jan', income: 1000, expense: 400, net: 600, transactionCount: 2, purchaseCount: 1, avgDailySpend: 20, savingsRate: 60 },
-          { month: 'fev', income: 1200, expense: 500, net: 700, transactionCount: 3, purchaseCount: 2, avgDailySpend: 25, savingsRate: 58.3 },
+          { month: 'jan', income: 1000, expense: 400, net: 600, transactionCount: 2, purchaseCount: 1, avgDailySpend: 20, savingsRate: 60, dailySpend: [{ monthKey: '2026-01', origin: 'combined', daysElapsed: 20, avgDailySpend: 20 }] },
+          { month: 'fev', income: 1200, expense: 500, net: 700, transactionCount: 3, purchaseCount: 2, avgDailySpend: 25, savingsRate: 58.3, dailySpend: [{ monthKey: '2026-02', origin: 'combined', daysElapsed: 20, avgDailySpend: 25 }] },
         ],
         topExpenseCategory: { name: 'Mercado', color: '#888', total: 400, count: 3 },
         topCategories: [{ name: 'Mercado', color: '#888', total: 400, count: 3 }],
         avgDailySpend: 20,
-        highestExpense: { id: 'e1', description: 'Compra', amount: 400, date: '2026-01-01' },
-        lowestIncome: { id: 'i1', description: 'Salário', amount: 1000, date: '2026-01-01' },
+        dailySpend: [{ monthKey: '2026-01', origin: 'combined', daysElapsed: 20, avgDailySpend: 20 }],
+        highestExpense: { id: 'e1', description: 'Compra', amount: 400, date: '2026-01-01', civilDay: null },
+        lowestIncome: { id: 'i1', description: 'Salário', amount: 1000, date: '2026-01-01', civilDay: null },
         savingsRateTrend: [{ month: 'jan', rate: 60 }],
         ticketMedio: 133.33,
       }}
@@ -1713,6 +1820,25 @@ test('widgets de análise refazem fetch ao trocar locale mantendo URLs /api/... 
   }
 });
 
+test('R13 Calendário: a semana ativa e seus cabeçalhos compartilham sete colunas de ao menos 44px com rolagem local', () => {
+  const days = Array.from({ length: 7 }, (_, i) => ({ date: `2026-11-0${i + 1}`, income: 100, expense: 0, dayOfWeek: '', events: [] }));
+  const html = renderWithIntl(<calendar.FinancialCalendarContent currentMonth={new Date(2026, 10, 1)}
+    data={{ days, summary: { totalBills: 0, totalIncome: 700, totalExpense: 0, totalUpcoming: 0, nextPaymentDate: null, upcomingBiggestExpense: null } }}
+    selectedDate={null} activeDays={30} loading={false} setCurrentMonth={() => {}} onSelectDays={() => {}}
+    onSelectDate={() => {}} fetchData={() => {}} onToday={() => {}} />, 'pt');
+  const active: string[] = [], headers: string[] = [];
+  const grid = '.overflow-x-auto > [style*="grid-template-columns"]';
+  let columns = '';
+  new HTMLRewriter().on(grid, { element(el) { columns = el.getAttribute('style')!; } })
+    .on(`${grid} > div`, { text(node) { if (node.text) headers.push(node.text); } })
+    .on(`${grid} > button[aria-disabled="false"]`, { element(el) { active.push(el.getAttribute('aria-label')!); } })
+    .transform(html);
+  expect(active).toHaveLength(7);
+  expect(headers).toEqual(['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']);
+  const tracks = columns.match(/repeat\(7,\s*minmax\((\d+)px,\s*1fr\)\)/);
+  expect(Number(tracks?.[1])).toBeGreaterThanOrEqual(44);
+});
+
 test('#11: FinancialCalendar marca dias sem receita, despesa ou eventos com aria-disabled="true" e bloqueia seleção', () => {
   const CalendarView = calendar.FinancialCalendarContent;
   const selectedCalls: Array<string | null> = [];
@@ -1778,6 +1904,9 @@ test('#11: FinancialCalendar marca dias sem receita, despesa ou eventos com aria
     const enabledDays = dayButtons.filter((b) => b.props['aria-disabled'] === false);
     expect(enabledDays).toHaveLength(1);
     expect(disabledDays.length).toBe(dayButtons.length - 1);
+    const scrolled: ScrollIntoViewOptions[] = [];
+    enabledDays[0].props.onFocus?.({ currentTarget: { scrollIntoView(options: ScrollIntoViewOptions) { scrolled.push(options); } } });
+    expect(scrolled).toEqual([{ block: 'nearest', inline: 'nearest' }]);
 
     // Dia vazio (2026-11-10 presente em data.days com zeros) não dispara onSelectDate
     for (const b of disabledDays) b.props.onClick();
@@ -1807,12 +1936,13 @@ test('#20: widgets de análise formatam taxas e percentuais decimais com separad
         onTabChange={() => {}}
         onRetry={() => {}}
         data={{
-          monthlyData: [{ month: 'jan', income: 1000, expense: 400, net: 600, transactionCount: 2, purchaseCount: 1, avgDailySpend: 20, savingsRate: 60 }],
+          monthlyData: [{ month: 'jan', income: 1000, expense: 400, net: 600, transactionCount: 2, purchaseCount: 1, avgDailySpend: 20, savingsRate: 60, dailySpend: [{ monthKey: '2026-01', origin: 'combined', daysElapsed: 20, avgDailySpend: 20 }] }],
           topExpenseCategory: { name: 'Mercado', color: '#888', total: 400, count: 3 },
           topCategories: [{ name: 'Mercado', color: '#888', total: 400, count: 3 }],
           avgDailySpend: 20,
-          highestExpense: { id: 'e1', description: 'Compra', amount: 400, date: '2026-01-01' },
-          lowestIncome: { id: 'i1', description: 'Salário', amount: 1000, date: '2026-01-01' },
+          dailySpend: [{ monthKey: '2026-01', origin: 'combined', daysElapsed: 20, avgDailySpend: 20 }],
+          highestExpense: { id: 'e1', description: 'Compra', amount: 400, date: '2026-01-01', civilDay: null },
+          lowestIncome: { id: 'i1', description: 'Salário', amount: 1000, date: '2026-01-01', civilDay: null },
           savingsRateTrend: [{ month: 'jan', rate: 60.5 }],
           ticketMedio: 133.33,
         }}

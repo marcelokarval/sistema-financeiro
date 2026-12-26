@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { normalizeRecurringToMonthly } from "@/lib/api-validation";
+import { bahiaToday } from "@/lib/recurring-calendar";
+import { civilMonthEdge, offsetCivilDay, readTransactionSnapshot, recurringFinancialDay, recurringMonthRange, transactionDayWhere, transactionOrigin } from "@/lib/transaction-day";
 import {
   apiErrorResponse,
   formatServerCurrencyBRL,
@@ -32,6 +34,11 @@ export async function GET(request?: NextRequest) {
     // 3 complete months prior to current month for trend analysis
     const threeMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 3, 1);
     const threeCompleteMonthsEnd = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+    const recurringMonth = bahiaToday(now).slice(0, 7);
+    const current = transactionDayWhere({ civil: recurringMonthRange(recurringMonth, 0), legacy: { gte: currentMonthStart, lte: currentMonthEnd } });
+    const lastThree = transactionDayWhere({ civil: recurringMonthRange(recurringMonth, -3, -1), legacy: { gte: threeMonthsAgo, lte: threeCompleteMonthsEnd } });
+    const previous = transactionDayWhere({ civil: recurringMonthRange(recurringMonth, -1, -1), legacy: { gte: new Date(now.getFullYear(), now.getMonth() - 1, 1), lte: threeCompleteMonthsEnd } });
+    const scope = { type: { in: ["INCOME", "EXPENSE"] } };
 
     const [
       accounts,
@@ -46,57 +53,51 @@ export async function GET(request?: NextRequest) {
       previousMonthPurchases,
       recurringTransactions,
       budgetGoals,
-    ] = await Promise.all([
-      db.account.findMany({
+    ] = await readTransactionSnapshot(db, scope, tx => Promise.all([
+      tx.account.findMany({
         where: { isActive: true },
         select: { id: true, name: true, balance: true, type: true, color: true },
       }),
-      db.card.findMany({
-        where: { isActive: true },
+      tx.card.findMany({
+        where: { isActive: true, type: "CREDIT" },
         select: { id: true, name: true, creditLimit: true, currentBalance: true, color: true },
       }),
-      db.category.findMany({
+      tx.category.findMany({
         where: { isActive: true },
         select: { id: true, name: true, color: true },
       }),
       // Current month expense transactions
-      db.transaction.findMany({
-        where: { type: "EXPENSE", date: { gte: currentMonthStart, lte: currentMonthEnd } },
+      tx.transaction.findMany({
+        where: { AND: [{ type: "EXPENSE" }, current] },
         select: { amount: true, categoryId: true, date: true },
       }),
       // Current month income transactions
-      db.transaction.findMany({
-        where: { type: "INCOME", date: { gte: currentMonthStart, lte: currentMonthEnd } },
+      tx.transaction.findMany({
+        where: { AND: [{ type: "INCOME" }, current] },
         select: { amount: true },
       }),
       // Current month purchases
-      db.purchase.findMany({
+      tx.purchase.findMany({
         where: { date: { gte: currentMonthStart, lte: currentMonthEnd } },
         select: { totalAmount: true, categoryId: true, date: true },
       }),
       // Last 3 complete months expense transactions
-      db.transaction.findMany({
-        where: { type: "EXPENSE", date: { gte: threeMonthsAgo, lte: threeCompleteMonthsEnd } },
-        select: { amount: true, categoryId: true, date: true },
+      tx.transaction.findMany({
+        where: { AND: [{ type: "EXPENSE" }, lastThree] },
+        select: { amount: true, categoryId: true, date: true, recurringOrigin: transactionOrigin },
       }),
       // Last 3 complete months purchases
-      db.purchase.findMany({
+      tx.purchase.findMany({
         where: { date: { gte: threeMonthsAgo, lte: threeCompleteMonthsEnd } },
         select: { totalAmount: true, categoryId: true, date: true },
       }),
       // Previous month expense transactions (for comparison)
-      db.transaction.findMany({
-        where: {
-          type: "EXPENSE",
-          date: {
-            gte: new Date(now.getFullYear(), now.getMonth() - 1, 1),
-            lte: new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999),
-          },
-        },
+      tx.transaction.findMany({
+        where: { AND: [{ type: "EXPENSE" }, previous] },
         select: { amount: true },
       }),
       // Previous month purchases
-      db.purchase.findMany({
+      tx.purchase.findMany({
         where: {
           date: {
             gte: new Date(now.getFullYear(), now.getMonth() - 1, 1),
@@ -106,16 +107,16 @@ export async function GET(request?: NextRequest) {
         select: { totalAmount: true },
       }),
       // Recurring transactions
-      db.recurringTransaction.findMany({
+      tx.recurringTransaction.findMany({
         where: { isActive: true },
         select: { id: true, description: true, amount: true, type: true, frequency: true },
       }),
       // Budget goals
-      db.budgetGoal.findMany({
+      tx.budgetGoal.findMany({
         include: { category: true },
         orderBy: { createdAt: "desc" },
       }),
-    ]);
+    ]));
 
     const insights: FinancialInsight[] = [];
 
@@ -369,19 +370,20 @@ export async function GET(request?: NextRequest) {
     let biggestTrendCategory = "";
     let biggestTrendPercent = 0;
     let biggestTrendDirection: "up" | "down" = "up";
+    const midpoint = new Date(threeMonthsAgo.getFullYear(), threeMonthsAgo.getMonth() + 1, 15);
+    const recurringMidpoint = offsetCivilDay(civilMonthEdge(recurringMonth, -2), 14);
+    const inFirstHalf = (t: (typeof threeMonthExpenseTransactions)[number]) => {
+      const day = recurringFinancialDay(t.recurringOrigin);
+      return day ? day < recurringMidpoint : t.date < midpoint;
+    };
 
     for (const [catId, total3m] of threeMonthCategoryExpense) {
       // Split 3 months into first 1.5 and last 1.5 months
-      const midpoint = new Date(
-        threeMonthsAgo.getFullYear(),
-        threeMonthsAgo.getMonth() + 1,
-        15
-      );
       const firstHalfTxn = threeMonthExpenseTransactions.filter(
-        (t) => t.categoryId === catId && t.date < midpoint
+        (t) => t.categoryId === catId && inFirstHalf(t)
       );
       const secondHalfTxn = threeMonthExpenseTransactions.filter(
-        (t) => t.categoryId === catId && t.date >= midpoint
+        (t) => t.categoryId === catId && !inFirstHalf(t)
       );
       const firstHalfPurchase = threeMonthPurchases.filter(
         (p) => p.categoryId === catId && p.date < midpoint

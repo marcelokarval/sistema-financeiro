@@ -46,7 +46,7 @@ export function currentExpenseBreakdown(request: ExpenseBreakdownRequest, settle
   return settled?.request === request ? settled.result : { status: 'loading' };
 }
 
-export function ExpenseBreakdown({ showValues = true }: { showValues?: boolean } = {}) {
+export function ExpenseBreakdown({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
   const t = useSafeTranslations('analytics');
   const tShared = useSafeTranslations('shared');
   const locale = useSafeLocale();
@@ -66,7 +66,7 @@ export function ExpenseBreakdown({ showValues = true }: { showValues?: boolean }
     const controller = new AbortController();
     void requestExpenseBreakdown(request, controller.signal, setSettled);
     return () => controller.abort();
-  }, [request, locale]);
+  }, [request, locale, refreshCounter]);
 
   const selectPeriod = (months: ExpenseBreakdownRequest['months']) => {
     if (months === request.months) return;

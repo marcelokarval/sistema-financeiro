@@ -167,7 +167,7 @@ export function currentDebtOverview(
   return settled?.request === request ? settled.result : { status: 'loading' };
 }
 
-export function DebtOverview({ showValues = true }: { showValues?: boolean } = {}) {
+export function DebtOverview({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
   const locale = useSafeLocale();
   const [request, setRequest] = useState<DebtOverviewRequest>(() => ({}));
   const [settled, setSettled] = useState<DebtOverviewResult | null>(null);
@@ -185,7 +185,7 @@ export function DebtOverview({ showValues = true }: { showValues?: boolean } = {
     const controller = new AbortController();
     void requestDebtOverview(request, controller.signal, setSettled);
     return () => controller.abort();
-  }, [request, locale]);
+  }, [request, locale, refreshCounter]);
 
   return (
     <DebtOverviewContent

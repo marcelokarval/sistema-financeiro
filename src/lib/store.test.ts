@@ -8,6 +8,44 @@ beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
+describe('Quiet · intenções de navegação', () => {
+  test('distingue duas parcelas do mesmo plano sem reutilizar uma seleção anterior', () => {
+    const app = useAppStore.getState();
+    app.setSelectedInstallmentPlanId('outro');
+    app.requestNewGoal();
+    app.navigateTo({ view: 'installments', id: 'plano', childId: 'oitava' });
+    expect(useAppStore.getState()).toMatchObject({
+      currentView: 'installments', newGoalRequested: false, selectedInstallmentPlanId: null,
+      target: { view: 'installments', id: 'plano', childId: 'oitava' },
+    });
+    app.navigateTo({ view: 'installments', id: 'plano', childId: 'nona' });
+    expect(useAppStore.getState().target?.childId).toBe('nona');
+    app.clearTarget();
+    expect(useAppStore.getState().target).toBeNull();
+    expect(useAppStore.getState().currentView).toBe('installments');
+  });
+
+  test('refresh preserva o alvo e as preferências; nova intenção invalida o alvo', () => {
+    const app = useAppStore.getState();
+    expect(app).toMatchObject({ compact: false, refreshVersion: 0, target: null });
+    app.setCompact(true);
+    app.setShowValues(false);
+    app.navigateTo({ view: 'purchases', cardId: 'c', categoryId: 'cat' });
+    app.refresh();
+    app.refresh();
+    expect(useAppStore.getState()).toMatchObject({
+      compact: true, showValues: false, refreshVersion: 2,
+      target: { view: 'purchases', cardId: 'c', categoryId: 'cat' },
+    });
+    app.requestNewTransaction();
+    expect(useAppStore.getState().target).toBeNull();
+    app.navigateTo({ view: 'dashboard', tool: 'receipts', id: 'p', receiptType: 'purchase' });
+    expect(useAppStore.getState().newTransactionRequested).toBe(false);
+    app.setCurrentView('cards');
+    expect(useAppStore.getState().target).toBeNull();
+  });
+});
+
 describe('rascunho de transação por conta', () => {
   const draftA = { accountId: 'A', data: { description: 'Rascunho A' } };
 

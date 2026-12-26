@@ -39,10 +39,7 @@ export function ReceiptPreview({ fields, showValues = true }: { fields: ReceiptF
   const tShared = useSafeTranslations('shared');
   const maskedValue = tShared.has('maskedValue') ? tShared('maskedValue') : 'R$ ••••••';
   const { rows, categoryColor, items, notes, receiptNumber, issuedDate, total } = fields;
-  const maskUnits = (units: string) => {
-    const qtyMatch = /^(\d+x)\s+/.exec(units);
-    return qtyMatch ? `${qtyMatch[1]} ${maskedValue}` : maskedValue;
-  };
+  if (!showValues) return <p>{maskedValue}</p>;
 
   return (
     <div className="space-y-4 text-sm leading-relaxed [overflow-wrap:anywhere]">
@@ -74,7 +71,7 @@ export function ReceiptPreview({ fields, showValues = true }: { fields: ReceiptF
       {/* Details */}
       <div className="space-y-2.5">
         {rows.map((row) => (
-          <div key={row.key} className="flex items-start justify-between gap-3">
+          <div key={row.key} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
             <span className="text-muted-foreground text-xs">{row.label}</span>
             <ReceiptFieldValue field={row} categoryColor={categoryColor} />
           </div>
@@ -90,15 +87,15 @@ export function ReceiptPreview({ fields, showValues = true }: { fields: ReceiptF
               {t('document.itemsHeading', { count: items.count ?? items.entries.length })}
             </p>
             {items.entries.map((item, idx) => (
-              <div key={idx} className="flex items-start justify-between gap-3 text-xs py-0.5">
-                <div className="flex-1 min-w-0 pr-2">
+              <div key={idx} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 text-xs py-0.5">
+                <div className="flex-1 basis-32 min-w-0 pr-2">
                   <span className="block">{item.name}</span>
-                  <span className="text-muted-foreground text-xs">
-                    {showValues ? item.units : maskUnits(item.units)}
+                  <span className="text-muted-foreground text-xs whitespace-nowrap">
+                    {item.units}
                   </span>
                 </div>
-                <span className="min-w-0 text-right font-mono font-semibold tabular-nums">
-                  {showValues ? item.total.display : maskedValue}
+                <span className="min-w-0 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
+                  {item.total.display}
                 </span>
               </div>
             ))}
@@ -119,10 +116,10 @@ export function ReceiptPreview({ fields, showValues = true }: { fields: ReceiptF
 
       {/* Total */}
       <div className="border-t border-border" />
-      <div className="flex items-start justify-between gap-3 py-1">
+      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 py-1">
         <span className="text-sm font-semibold">{t('document.totalUpper')}</span>
-        <span className="min-w-0 text-right font-mono text-lg font-semibold tabular-nums">
-          {showValues ? total.display : maskedValue}
+        <span className="min-w-0 text-right font-mono text-lg font-semibold tabular-nums whitespace-nowrap">
+          {total.display}
         </span>
       </div>
 

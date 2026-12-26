@@ -6,6 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
+
+async function csvWithBom(response: Response) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  expect(Array.from(bytes.subarray(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+  return new TextDecoder().decode(bytes);
+}
 
 describe("GET /api/export - neutralização de formula injection e datas civis", () => {
   let tempDir: string;
@@ -29,6 +36,7 @@ describe("GET /api/export - neutralização de formula injection e datas civis",
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET } = await import("./route"));
   });
@@ -43,6 +51,17 @@ describe("GET /api/export - neutralização de formula injection e datas civis",
   afterAll(async () => {
     await localDb?.$disconnect();
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test('F4 CSV de transações usa o mesmo recorte local do extrato para TRANSFER', async () => {
+    await localDb.transaction.createMany({ data: [
+      { type: 'TRANSFER', amount: 15, description: 'Nova', date: new Date(2026, 10, 1) },
+      { type: 'TRANSFER', amount: 10, description: 'Antiga', date: new Date('2026-11-01T00:00:00Z') },
+    ] });
+    const csv = await (await GET(new NextRequest('http://localhost/api/export?type=transactions&format=csv&startDate=2026-11-01&endDate=2026-11-01'))).text();
+    expect(csv).toContain('01/11/2026');
+    expect(csv).toContain('Nova');
+    expect(csv.includes('Antiga')).toBe(new Date('2026-11-01T00:00:00Z').getDate() === 1);
   });
 
   test("neutraliza formula injection em transactions, purchases e accounts sem duplo escape", async () => {
@@ -66,8 +85,7 @@ describe("GET /api/export - neutralização de formula injection e datas civis",
 
     const txRes = await GET(new NextRequest("http://localhost/api/export?type=transactions&format=csv"));
     expect(txRes.status).toBe(200);
-    const txCsv = await txRes.text();
-    expect(txCsv.startsWith("\uFEFF")).toBe(true);
+    const txCsv = await csvWithBom(txRes);
     expect(txCsv).toContain(";'=SUM(A1);");
     expect(txCsv).toContain(";'+1+1;");
     expect(txCsv).toContain(";'-cmd|'/C calc'!A0;");
@@ -156,8 +174,7 @@ describe("GET /api/export - neutralização de formula injection e datas civis",
     const enTxRes = await GET(new NextRequest("http://localhost/api/export?type=transactions&format=csv&locale=en"));
     expect(enTxRes.status).toBe(200);
     expect(enTxRes.headers.get("Content-Disposition")).toBe('attachment; filename="transactions.csv"');
-    const enTxCsv = await enTxRes.text();
-    expect(enTxCsv.startsWith("\uFEFF")).toBe(true);
+    const enTxCsv = await csvWithBom(enTxRes);
     expect(enTxCsv).toContain("ID;Type;Amount (BRL);Description;Date;Category;Account;Card");
     expect(enTxCsv).toContain(";Expense;1,234.56;'=SUM(A1);");
     expect(enTxCsv).not.toContain("''=");
@@ -181,8 +198,7 @@ describe("GET /api/export - neutralização de formula injection e datas civis",
     const esTxRes = await GET(new NextRequest("http://localhost/api/export?type=transactions&format=csv&locale=es"));
     expect(esTxRes.status).toBe(200);
     expect(esTxRes.headers.get("Content-Disposition")).toBe('attachment; filename="transacciones.csv"');
-    const esTxCsv = await esTxRes.text();
-    expect(esTxCsv.startsWith("\uFEFF")).toBe(true);
+    const esTxCsv = await csvWithBom(esTxRes);
     expect(esTxCsv).toContain("ID;Tipo;Monto (R$);Descripción;Fecha;Categoría;Cuenta;Tarjeta");
     expect(esTxCsv).toContain(";Gasto;");
     expect(esTxCsv).toContain(";'=SUM(A1);");

@@ -1,0 +1,343 @@
+{
+  "candidate": "457d34f922390ea6705d80bdc4e1807d6a25cc1e3641c552e162a7e2b625c0e6",
+  "tasks": [
+    {
+      "id": "1.1",
+      "plan": "1.1",
+      "red": {
+        "command": "bun --no-env-file test src/components/shared/quiet-foundation.test.tsx src/lib/store.test.ts src/app/quiet-tokens.test.ts",
+        "outcome": "expected_failure",
+        "details": "Execução de referência a3ad0e8b; conjunto de contrastes nas rodadas de tasks.md: Exposição de valores, barra confundida com percentual, fechamento pendente, destino e releitura; testes adicionais de reconciliação real dos três slots com portal."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "Máscara, filtros, incerteza, recuperação por GET, destinos, unidades e slots; 392 testes focados e regressões após correções. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-QUIET",
+          "scenario": "AC-HIDE",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-QUIET",
+          "scenario": "AC-SHOW",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-QUIET",
+          "scenario": "AC-READBACK",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-QUIET",
+          "scenario": "AC-WRITE",
+          "proof": "policy_test"
+        }
+      ]
+    },
+    {
+      "id": "1.2",
+      "plan": "1.2",
+      "red": {
+        "command": "bun --no-env-file test src/app/api/transactions/route.test.ts src/app/api/categories/route.test.ts src/app/api/installments/portfolio.test.ts src/app/api/consortiums/validation.test.ts src/app/api/upcoming-bills/route.test.ts src/app/api/dashboard/route.test.ts src/app/api/accounts/route.test.ts src/app/api/cards/route.test.ts",
+        "outcome": "expected_failure",
+        "details": "Execução de referência fa77d487; conjunto de contrastes nas rodadas de tasks.md: 21 divergências de proteção, projeção e data. Controles válidos de edição simples e categoria livre já passavam. Mais seis divergências de elegibilidade e calendário por fuso."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "98 testes inicialmente e 59 por fuso nas regressões de dia civil; planos encerrados preservam histórico sem atraso operacional. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-LINKS",
+          "scenario": "AC-TRANSFER",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-LINKS",
+          "scenario": "AC-ORDINARY",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-LINKS",
+          "scenario": "AC-LINKED",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-LINKS",
+          "scenario": "AC-FREE",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-DUE",
+          "scenario": "AC-DUE",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-DUE",
+          "scenario": "AC-NODUE",
+          "proof": "policy_test"
+        }
+      ]
+    },
+    {
+      "id": "2.1",
+      "plan": "2.1",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-shell.test.tsx src/components/finance/quiet-navigation.test.tsx src/components/finance/quiet-transversal.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Execução de referência 9026401f; conjunto de contrastes nas rodadas de tasks.md: Busca incompleta, perda de pai/filho e privacidade; depois índice instável e tipo inválido."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "126 testes de shell e regressões; Ctrl K, Tab, Enter, Escape, Mais e retorno testados também em navegador. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      }
+    },
+    {
+      "id": "2.2",
+      "plan": "2.2",
+      "red": {
+        "command": "TZ=America/Bahia bun --no-env-file test src/app/api/purchases/route.test.ts",
+        "outcome": "expected_failure",
+        "details": "Execução de referência 2cbe7900; conjunto de contrastes nas rodadas de tasks.md: Orçamento excedido truncado, recorte de compra divergente, foco durante atualização, soma fracionária e identidade da agenda."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "Contrastes de 260%, 0,30 e 1,005, recorte de compra e acesso à origem; 87 regressões de Resumo e nove de compras por fuso, controle adicional de tipos. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-SUMMARY",
+          "scenario": "AC-OVER",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-SUMMARY",
+          "scenario": "AC-RANGE",
+          "proof": "policy_test"
+        }
+      ]
+    },
+    {
+      "id": "2.3",
+      "plan": "2.3",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-statement.test.tsx src/components/finance/quiet-accounts-cards.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Execução de referência bdf46199; conjunto de contrastes nas rodadas de tasks.md: Recorte por conta, integração de filtros, CSV, precisão e recuperação de alteração concorrente."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "68 testes após correções; transferência com duas pontas, prévia e saldos finais conferidos também por SQLite. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-LEDGER",
+          "scenario": "AC-STATEMENT",
+          "proof": "policy_test"
+        }
+      ]
+    },
+    {
+      "id": "2.4",
+      "plan": "2.4",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-card-purchases.test.tsx src/components/finance/quiet-accounts-cards.test.tsx src/components/finance/quiet-purchases-categories.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Execução de referência 9bbd0bd8; conjunto de contrastes nas rodadas de tasks.md: Crédito e débito, itens sem nome, edição nominal, filtros, escopo, reenvio e soma mista 3,015 mais 2,05."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "101 testes após correção decimal e três adicionais de retorno na integração; compra de 3 × 40 e cartão intacto por releitura. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-LEDGER",
+          "scenario": "AC-CARD",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-LEDGER",
+          "scenario": "AC-ITEMS",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-LEDGER",
+          "scenario": "AC-META",
+          "proof": "policy_test"
+        }
+      ]
+    },
+    {
+      "id": "2.5",
+      "plan": "2.5",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-category-links.test.tsx src/components/finance/quiet-purchases-categories.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Execução de referência 8ba287fc; conjunto de contrastes nas rodadas de tasks.md: Vínculos ausentes, GET tardio sobrescrevia edição e podia cancelar navegação no fechamento."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "43 testes após correções e retorno de categoria com recorte conferido em dois navegadores. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-LEDGER",
+          "scenario": "AC-USAGE",
+          "proof": "policy_test"
+        }
+      ]
+    },
+    {
+      "id": "2.6",
+      "plan": "2.6",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-position.test.tsx src/components/finance/quiet-investments-installments.test.tsx src/components/finance/quiet-investment-mutations.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Execução de referência 9057842f; conjunto de contrastes nas rodadas de tasks.md: Posição, prévias e mutações; edição de valor legado e mudança de tipo sem prévia."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "108 testes após correções. Movimentação de 25 verificada em posição e base sem alterar contas. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-ASSETS",
+          "scenario": "AC-POSITION",
+          "proof": "policy_test"
+        }
+      ]
+    },
+    {
+      "id": "2.7",
+      "plan": "2.7",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-goal.test.tsx src/components/finance/quiet-consortiums-savings.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Execução de referência aa973120; conjunto de contrastes nas rodadas de tasks.md: Aporte, privacidade durante envio, rascunho tardio, alteração de vínculo concorrente e foco ao atingir meta."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "84 testes após correções; aporte de 100 sem alterar saldo de referência verificado nos dois navegadores. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-ASSETS",
+          "scenario": "AC-GOAL",
+          "proof": "policy_test"
+        }
+      ]
+    },
+    {
+      "id": "2.8",
+      "plan": "2.8",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-obligations.test.tsx",
+        "outcome": "expected_failure",
+        "details": "Execução de referência 1300384e; conjunto de contrastes nas rodadas de tasks.md: Identidade da parcela, edição, concorrência de GET e POST e recuperação após recusa com leitura frustrada."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "234 testes nas seis suítes e 57 no recorte de tipagem; baixas com mudança apenas nos filhos indicados e sem débito. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-ASSETS",
+          "scenario": "AC-PAY",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-ASSETS",
+          "scenario": "AC-STALE",
+          "proof": "policy_test"
+        }
+      ]
+    },
+    {
+      "id": "2.9",
+      "plan": "2.9",
+      "red": {
+        "command": "bun --no-env-file test src/components/finance/quiet-tools.test.tsx src/components/finance/quiet-recurring-receipts.test.tsx src/i18n/invariants.test.ts",
+        "outcome": "expected_failure",
+        "details": "Execução de referência c2f62654; conjunto de contrastes nas rodadas de tasks.md: Ferramentas, recibo por ID e atualização de recorrência; foco de opção e busca por teclado após reordenação. Em Firefox a opção 15 de 20 podia ficar fora da área visível."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "112 iniciais e 119 nas cinco suítes após primeira correção; regressão de seletor e plural com 75 testes e 79 verificações DOM isoladas. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      }
+    },
+    {
+      "id": "3.1",
+      "plan": "3.1",
+      "red": {
+        "command": "python3 -B .tmp/quiet-prod/stand.py wave-old2 chrome wave",
+        "outcome": "expected_failure",
+        "details": "Execução de referência f5b1678a; conjunto de contrastes nas rodadas de tasks.md: Retorno sem foco ou posição após leitura tardia, isolamento do documento e contraste de classes. Nos dois navegadores Voltar de compras por cartão focava o botão errado. F1 a F7 reproduzidos no build anterior: crédito, recuperação, atualização, dia de transferência, histórico, máscara de busca e prefixos. Onda 2/2: aba e expansão perdidas, PUT duplicado após máscara e dia deslocado em cliente Bahia com servidor UTC (contrast-b, 0011b6c7). Exceção quiet-metas: dois PUT entre destinos e lista falsamente vazia após confirmação oculta e GET 503, em adjacent.js (668e5992); testes permanentes dcec9270 e 9402afaa. Exceção quiet-feedback: confirmação obsoleta e foco no BODY após POST 201 e GET 503 (5d9de506, 56496d54); regressões permanentes 510c080e, 65281928, 2c17c050 e 790207a9. Exceção quiet-overlap: leitura interrompida deixou sete metas com erro e bloqueio (Chrome 14664883, Firefox e2ca34c8), regressões permanentes 35453d42 e ba0767bc. Exceção quiet-listas: nas quatro telas a leitura substituída bloqueava a operação já relida (917620c6, f75166de); regressões permanentes c2696701 e 02bbae25. Exceção quiet-leitura: 41/81 cenários em cada motor no build anterior; testes RED 664190f1, bc3f5497 e 231de831. Exceção quiet-transicoes: POST ignorado, histórico obsoleto e vazio na primeira criação (6e214356, d20faf13, 411d0d4e); roteiros r7-first, r7-detail, r8-first e r8-detail. Exceção quiet-seletor: convite falso e seleção sem editor após 503 e GET (7e91cf15, 5721c9ab), cinco RED b9c15c9d e foco 2a77de51. Exceção quiet-dialogos: r9-dialogs e r9-reopen nos dois motores (8970b24b, 2f8f1303); dc709ee9 20 falhas, 547c87ac seis de callbacks anteriores e 11229792 quatro de alteração de valor. Exceção quiet-historico: 15 divergências de retorno e quatro de foco em cada navegador e largura (ebde381e, bfb112f7); RED 53d771ca, f153a189, 8bace29c e e1e3293d. Exceção quiet-extrato: 62 acionadores para 31 linhas, escopo perdido e leitura antiga alterando intenção nova (2f10b225, ffc5b7bd). RED a86a4438, 1cdad4d9, bf7961ff, 578936e2 e e2a31a96. R13: 8358448e oito divergências de mensalidade entre UI e POST, fd3fb57e prévia; 29825854 indicadores, 44817eb5 retry; d72e5d0a perda do foco e texto de medição residual; 2d3b2328 calendário; 2e11560b expectativa antiga de permanência dos gráficos. R14: 6ec65948 13 falhas de Recorrências e três de zero negativo no detalhe, seis controles de ±1 centavo verdes. Chrome/Firefox 1332b3be e b8a28541. R15: ca39f183 24 falhas de comparação em centavos e 30 controles verdes. e948d3de: 3/18 para valores fracionários, 15/18 para agregados por navegador."
+      },
+      "green": {
+        "command": "bun --no-env-file run check",
+        "outcome": "passed",
+        "details": "181 testes cruzados na rodada de retorno; 1127 testes de produto e 72 de scripts no conjunto após correções F1 a F7. Suíte e jornada detalhadas no relatório. Onda 2/2: 245 testes em cada fuso, 169 para trava e 261 para contexto nas respectivas suítes com controles. Roteiro original e 38/38 por sentido entre UTC e Bahia no Chrome. Exceção quiet-metas: 295 testes focados; um PUT entre destinos, leitura indisponível e recuperação das seis metas por GET. Exceção quiet-feedback: 10 casos R4 e 306 regressões, terminal.js em ambos os navegadores com releitura sem reenvio; foco no botão externo, confirmação antiga ausente. Exceção quiet-overlap: seis contrastes focados 074a2c6d, 327 regressões bbe3b450. Prova de navegador e limites em verify.md. Exceção quiet-listas: 28 testes específicos e 143 no grupo de cinco arquivos (f3b7e11d); contrastes por tela e navegador em verify.md. Exceção quiet-leitura: 579 controles focados (51446731), 81/81 cenários por motor em SQLite isolado com o mesmo roteiro. Exceção quiet-transicoes: 33 casos específicos (611e9dce), 538 regressões (aed1c5d7), 216 testes após contraste adicional (f10a7e4b); resultados por navegador em verify.md. Exceção quiet-seletor: 6 testes focados (609df459), 274 regressões (00866532), roteiro picker.js em Chrome e Firefox com escolha, estado de atualização e editor corretos. Exceção quiet-dialogos: 97ffc23d seis diálogos, 131b3e3f 28 testes e 22537f6b 392 regressões, incluindo os quatro contrastes de valor. Ticket 082c25c9: 6 diálogos, 2 reaberturas, 12 casos de recuperação e 12 ordens/identidades por motor. Exceção quiet-historico: 308f11cf 28 testes permanentes, regressões a70ba454 592. Ticket 920dc6e5: histórico 17/17 e cancelamento 12/12 por navegador e largura, mais oito controles de disparador por motor. Exceção quiet-extrato: 7b85538b 81 testes, c0253951 16 e f3578c01 258 regressões. 589feef4: 31 acionadores e 31 paradas de expansão; 14/14 no roteiro original e 14/14 com escopos distintos, 8/8 corridas por navegador. R13: f92483a9 152 verificações, 587126f7 253 e 5fad51a0 39; d9dd7f24 prova UI e POST direto com SQLite, corridas, foco, alvos e privacidade; 55bfaa4b sonda nº 3 em produto nos dois motores, sem atribuir aprovação ao restante do runner histórico. R14: 56a28ea5 22/22, d6c84d84 270/270, bd39ae3f recorrências 5+1 e três contrastes adicionais, 21/21 diferenças por motor. Fluxo do botão trilíngue 74489702. A exigência de execução integral do runner histórico tem mandato próprio e permanece sem aprovação. R15: bcffcb66 54/54, ff115a07 321/321 e 6a226049 18/18 fracionários, 18/18 agregados e 21/21 originais em cada navegador, métricas e SQLite conferidos. Limites formais do runner e dos três avisos de tamanho em verify.md. Regressão global final: 3706b041 (1476 testes e 72 de scripts), SQLite 23d9371c (60 verificações)."
+      },
+      "rule_scenarios": [
+        {
+          "rule": "BR-ASSETS",
+          "scenario": "AC-INSTALLMENT-CENTS",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-SUMMARY",
+          "scenario": "AC-QUICK-STATS",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-LEDGER",
+          "scenario": "AC-MASK-FOCUS",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-QUIET",
+          "scenario": "AC-CALENDAR-TARGETS",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-PRIVACY",
+          "scenario": "AC-HIDE-CHARTS",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-QUIET",
+          "scenario": "AC-RECURRING-RECOVERY",
+          "proof": "policy_test"
+        },
+        {
+          "rule": "BR-ASSETS",
+          "scenario": "AC-SCHEDULE-DIFFERENCE",
+          "proof": "policy_test"
+        }
+      ]
+    }
+  ],
+  "structural": {
+    "command": "openspec validate implementar-financeapp-quiet --strict",
+    "result": "pass"
+  },
+  "review": {
+    "reviewer": "ref-sessao-001",
+    "status": "pass",
+    "candidate": "457d34f922390ea6705d80bdc4e1807d6a25cc1e3641c552e162a7e2b625c0e6"
+  },
+  "unresolved": []
+}

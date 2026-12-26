@@ -6,6 +6,8 @@ Relatório de fechamento da mudança `formalizar-componentizacao-extrema-fronten
 
 As contagens, linhas, disposições e evidências das seções 1–5 documentam a auditoria de componentização e os marcos históricos indicados, não o estado do checkout atual. A medição da issue #11 está separada na seção 6.1.
 
+Para a composição atual, consulte [Jornada Quiet no produto](#jornada-quiet-no-produto). Em particular, a regra de Categorias e o alcance da busca da seção 5.1 são históricos.
+
 ## 1. Sumário Quantitativo do Snapshot de `0023`
 
 | Grupo | Contagem em `eb76f7d` | Contagem no snapshot de fechamento | Observação |
@@ -194,3 +196,45 @@ No fechamento de `0023`, os `34` avisos registrados eram **sinais de revisão es
 ### 6.3 Verificação histórica de caminho protegido (`eb76f7d` → fechamento de `0023`)
 
 Confirmado por `git diff --exit-code eb76f7d -- src/components/ui src/app/api src/app/globals.css prisma package.json bun.lock openspec/config.yaml openspec/specs` (`exit 0`): **nenhuma alteração** em primitivas shadcn, rotas API, `globals.css`, schema/armazenamento Prisma, manifestos/lockfile ou especificações vigentes do OpenSpec.
+
+## Jornada Quiet no produto
+
+Esta matriz localiza a implementação do [desenho aprovado](../../openspec/changes/implementar-financeapp-quiet/design.md) e os testes correspondentes. Para as regras de navegação, tratamento de dados e foco, siga o [contrato visual vigente](design-system.contract.md#navegação-e-resumo). Os nomes abaixo são relativos a [`src/components/finance/`](../../src/components/finance/), salvo indicação. A matriz descreve o código; não atesta resultados de navegador ou de persistência.
+
+| Referência do protótipo | Composição no produto e diferença relevante | Testes de comportamento |
+|---|---|---|
+| `shell`, `more`, `settings`, `search` | [`page.tsx`](../../src/app/page.tsx), `sidebar`, `mobile-nav`, `app-header`, `quiet-preferences`, `global-search`: navegação por entrada de histórico e intenção tipada. A busca consulta dez fontes além dos destinos; abre vínculos em Categorias e identifica a transação dentro da conta. Conexão em tempo real e resultado HTTP são sinais distintos. | `quiet-shell`, `quiet-navigation`, `quiet-journey` |
+| `home`, `chart`, `openAgenda` | `dashboard-view`, `quiet-flow`, `quiet-activity`, `upcoming-bills`, `monthly-budget-tracker`: recortes de período, mês e agenda independentes. O texto do consumo pode ultrapassar 100%. A agenda usa IDs reais de pai e parcela. | `quiet-summary`, `dashboard-query` |
+| `statement`, `transfer` | `accounts-view`, `quiet-statement`, `account-transfer-dialog`: extrato e CSV filtrados, prévia dos saldos e proteção de ponta `TRANSFER`. | `quiet-statement`, `quiet-accounts-cards` |
+| `credit`, `buyRows`, `purchaseItems`, `rank` | `cards-view`, `purchases-view`, `quiet-purchase-detail`, `purchase-items-editor`: distinguir débito de crédito, saldo informado de fatura e linhas de unidades. Preservar itens na edição de metadados. | `quiet-card-purchases`, `quiet-purchases-categories` |
+| `usage`, `dependency` | `categories-view` consulta contagens das oito relações; abrir compras ou transações aplica a categoria. Um vínculo de orçamento sozinho também protege a categoria. | `quiet-category-links` |
+| `formula`, `movement` | `investments-view`, `investment-entry-editor`: diferença simples com base válida, efeitos por tipo de movimento e leitura de dividendos independente. | `quiet-position`, `quiet-investment-mutations` |
+| `paymentLine`, `pay`, `assembly` | `installments-view`, `consortiums-view`, `consortium-installment-payment`: selecionar o filho, sem contador sequencial de demonstração. Não confundir principal com agenda, nem acumulado com parcelas pagas. A prévia de datas de consórcio é estimativa; conferir a agenda do servidor. | `quiet-obligations`, `quiet-investments-installments`, `quiet-consortiums-savings` |
+| `contribute` | `savings-view`, `savings-contribution-dialog`: aporte independente da conta de referência; prioridade local à visita, sem campo persistido. | `quiet-goal` |
+| `toolButtons`, `activity`, `receipt` | `quiet-tools`, `quick-actions`, `notification-panel`, `receipt-generator`: ferramentas sob demanda; recibo resolvido por tipo e ID mesmo fora da lista recente. | `quiet-tools`, `quiet-transversal`, `quiet-recurring-receipts` |
+
+Os [componentes compartilhados](../../src/components/shared/) fornecem título, faixa de métricas, tabela responsiva e montantes (`quiet-layout`), filtros (`quiet-filters`), privacidade e releitura (`quiet-feedback`). `FinanceRow` troca o conteúdo privado por slots seguros; `FinanceMetric` distingue valores sensíveis de contagens e datas públicas. O shell de diálogo separa corpo rolável e rodapé. A suíte `quiet-foundation.test.tsx` cobre esses contratos. Reset de demonstração, guia e injeção de falhas do HTML não são controles do produto.
+
+Contrastes de integração da jornada:
+
+- `installments-view` e o POST de Parcelas usam [a mesma sugestão de mensalidade](../../src/lib/installment-amount.ts). `quiet-obligations` cobre campo, prévia e envio; [validation.test.ts](../../src/app/api/installments/validation.test.ts) confere o pai e os filhos em SQLite temporário, inclusive sem mensalidade, com resto ou valor manual.
+- `quiet-analysis-calendar` cobre consultas concorrentes de `quick-stats-overview` e a grade comum de cabeçalhos e dias de `financial-calendar-grid`. `quiet-statement` verifica a identidade do botão do Extrato durante a troca de máscara. Verificar tamanho e visibilidade do foco por teclado no navegador, nos dois temas, inclusive a 320 px.
+- `quiet-journey` cobre a retirada dos widgets privados e a limpeza do texto de medição em `dashboard-view`. A sonda nº 3 (`verifySummaryPrivacy`) de [quiet-i18n.qa.mjs](../../src/components/finance/quiet-i18n.qa.mjs) verifica [ocultação e restauração](design-system.contract.md#privacidade-e-estados-de-operação), inclusive texto, atributos, árvore acessível e largura. A execução isolada da sonda com **Mais detalhes financeiros** aberto e valores visíveis não comprova a suíte histórica inteira nem os controles de Cartões.
+
+### Verificação manual com Playwright CLI
+
+Os `.qa.mjs` citados nas seções históricas, inclusive `quiet-search-parity.qa.mjs`, registram os procedimentos daquelas versões. Para esta jornada use [quiet-journey.qa.mjs](../../src/components/finance/quiet-journey.qa.mjs), uma função para `run-code`, fora do CI. [quiet-journey.test.tsx](../../src/components/finance/quiet-journey.test.tsx) exercita o shell, Compras e o histórico com DOM e respostas controlados; não mede o layout do navegador.
+
+1. O controlador deve fornecer uma instância exclusiva da aplicação real em loopback, com SQLite descartável populado por [`prisma/seed.ts`](../../prisma/seed.ts), em português (`pt-BR`), valores visíveis e ao menos uma parcela de plano do seed na agenda dos próximos 30 dias. Execute antes das mutações. Nunca use o banco pessoal. O runner não cria instância nem dados.
+2. Na raiz do repositório, defina `URL` como a raiz HTTP local já verificada, `SLUG` como uma sessão nova exclusiva e `BROWSER` como `chrome` ou `firefox`. Confira a disponibilidade no CLI e execute uma sessão por vez, sob prazo do controlador:
+
+   ```bash
+   playwright-cli -s="$SLUG" open "$URL" --browser="$BROWSER"
+   playwright-cli -s="$SLUG" resize 1440 900
+   playwright-cli -s="$SLUG" snapshot
+   playwright-cli -s="$SLUG" run-code --filename=src/components/finance/quiet-journey.qa.mjs
+   playwright-cli -s="$SLUG" snapshot
+   ```
+
+3. Confira o Resumo inicial antes do `run-code`. Exija resultado JSON com `teclado`, `busca`, `recorte`, `foco`, `rolagem`, `agendaExata` e `mascara` verdadeiros, sem erro do CLI. Confira ao final Parcelas, a parcela selecionada e valores novamente visíveis. O percurso usa Tab, setas, Escape, Enter, busca, filtro por cartão, compra → cartão → Voltar e agenda → parcela exata. Se falhar, registre a etapa; não trate apenas o código de saída como prova.
+4. Mesmo em erro, encerre a sessão própria com `playwright-cli -s="$SLUG" close` e confira a ausência em `playwright-cli list`. Repita com outro slug para o segundo navegador. A prova é de navegação e máscara em desktop; cobertura de idiomas, temas, reflow móvel, edição, saldos e persistência por releitura requer verificações separadas. Capturas do protótipo e execuções anteriores não comprovam o candidato atual.

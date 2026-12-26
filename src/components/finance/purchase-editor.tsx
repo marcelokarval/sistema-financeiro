@@ -1,5 +1,6 @@
 'use client';
 
+import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -11,14 +12,13 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
-import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
-import { currencyFmt } from '@/lib/helpers';
+import { QuietAmount } from '@/components/shared/quiet-layout';
+import { useSafeTranslations } from '@/i18n/provider';
 import { cn } from '@/lib/utils';
 import { createFallbackTranslator, PT_OPERATIONS_MESSAGES } from './operations-i18n';
-import { PurchaseItemsEditor, type PurchaseItemDraft } from './purchase-items-editor';
+import { PurchaseItemsEditor, type ItemError, type PurchaseItemDraft } from './purchase-items-editor';
 
 const focusStyle = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring';
-const amountStyle = 'font-mono tabular-nums [overflow-wrap:anywhere]';
 
 export interface PurchaseFormDraft {
   merchant: string;
@@ -37,6 +37,7 @@ export interface PurchaseCardOption {
 export interface PurchaseCategoryOption {
   id: string;
   name: string;
+  type?: string;
 }
 
 export interface PurchaseEditorProps {
@@ -47,6 +48,13 @@ export interface PurchaseEditorProps {
   cards: readonly PurchaseCardOption[];
   categories: readonly PurchaseCategoryOption[];
   totalAmount: number;
+  errors?: ItemError[];
+  inputLocale?: string;
+  invalid?: string;
+  pending?: boolean;
+  rejected?: boolean;
+  blocked?: boolean;
+  feedback?: ReactNode;
   onFieldChange: (field: keyof PurchaseFormDraft, value: string) => void;
   onItemChange: (index: number, field: keyof PurchaseItemDraft, value: string | number) => void;
   onAddItem: () => void;
@@ -66,6 +74,7 @@ export function PurchaseEditor({
   cards,
   categories,
   totalAmount,
+  errors, inputLocale, invalid, pending, rejected, blocked, feedback,
   onFieldChange,
   onItemChange,
   onAddItem,
@@ -75,46 +84,54 @@ export function PurchaseEditor({
   onCancel,
   onSubmit,
 }: PurchaseEditorProps) {
-  const locale = useSafeLocale();
+  const shared = useSafeTranslations('shared');
   const t = createFallbackTranslator(useSafeTranslations('purchases'), PT_OPERATIONS_MESSAGES.purchases);
   const isEditing = mode === 'edit';
 
   return (
     <FinanceFormDialogShell
       open={open}
+      pending={pending} rejected={rejected}
       onOpenChange={onOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       closeLabel={t('editor.closeLabel')}
-      contentClassName="motion-reduce:animate-none max-h-[90dvh] gap-4 overflow-y-auto border-border bg-card p-4 shadow-none sm:max-w-lg sm:p-6"
+      contentClassName="sm:max-w-[44.375rem]"
       title={isEditing ? t('editor.editTitle') : t('editor.createTitle')}
-      description={t('editor.description')}
+      description={<span className="sr-only">{t('editor.description')}</span>}
       footer={
-        <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-          <div className={cn('mr-auto text-sm font-semibold', amountStyle)}>
-            {t('editor.totalPrefix', { amount: currencyFmt(totalAmount, locale) })}
+        <>
+          <div role="status" className="mr-auto flex flex-wrap items-center justify-between gap-x-3 text-sm max-sm:w-full">
+            <span>{t('records.total')}</span><QuietAmount value={totalAmount} className="text-base font-semibold" />
           </div>
-          <div className="flex flex-col-reverse gap-2 sm:flex-row">
-            <Button variant="outline" className={focusStyle} onClick={onCancel}>
+            <Button variant="ghost" disabled={pending} className={focusStyle} onClick={onCancel}>
               {t('editor.cancel')}
             </Button>
-            <Button className={focusStyle} onClick={onSubmit}>
+            <Button className={focusStyle} disabled={blocked} onClick={onSubmit}>
               {isEditing ? t('editor.update') : t('editor.register')}
             </Button>
-          </div>
-        </div>
+        </>
       }
     >
       <div className="min-w-0">
-        <div className="space-y-4 pb-4">
+        <div className="space-y-4 [&_label]:mb-2 [&_label]:text-xs [&_input]:h-11 [&_[data-slot=select-trigger]]:h-11">
+          {feedback}
+          <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <Label htmlFor="purchase-merchant">{t('editor.merchantLabel')}</Label>
             <Input
               className={focusStyle}
               id="purchase-merchant"
+              aria-invalid={invalid === 'merchant'}
               value={form.merchant}
               onChange={(e) => onFieldChange('merchant', e.target.value)}
               placeholder={t('editor.merchantPlaceholder')}
             />
+          </div>
+          <div>
+            <Label htmlFor="purchase-date">{t('editor.dateLabel')}</Label>
+            <Input className={focusStyle} id="purchase-date" type="date" aria-invalid={invalid === 'date'}
+              value={form.date} onChange={e => onFieldChange('date', e.target.value)} />
+          </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
@@ -127,7 +144,7 @@ export function PurchaseEditor({
                   <SelectValue placeholder={t('editor.selectPlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__none__">{t('editor.noCard')}</SelectItem>
+                  <SelectItem value="__none__">{shared('noneOption')}</SelectItem>
                   {cards.map((c) => (
                     <SelectItem key={c.id} value={c.id}>
                       {c.name} •••• {c.lastFourDigits}
@@ -146,7 +163,7 @@ export function PurchaseEditor({
                   <SelectValue placeholder={t('editor.selectPlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__none__">{t('editor.noCategory')}</SelectItem>
+                  <SelectItem value="__none__">{shared('noneOption')}</SelectItem>
                   {categories.map((c) => (
                     <SelectItem key={c.id} value={c.id}>
                       {c.name}
@@ -156,34 +173,25 @@ export function PurchaseEditor({
               </Select>
             </div>
           </div>
-          <div>
-            <Label htmlFor="purchase-date">{t('editor.dateLabel')}</Label>
-            <Input
-              className={focusStyle}
-              id="purchase-date"
-              type="date"
-              value={form.date}
-              onChange={(e) => onFieldChange('date', e.target.value)}
-            />
-          </div>
-
-          <PurchaseItemsEditor
+          {isEditing && items.length === 0 ? <p className="rounded-lg bg-muted p-3 text-sm">{t('editor.legacy')}</p> : <PurchaseItemsEditor
             items={items}
+            inputLocale={inputLocale} errors={errors}
             onItemChange={onItemChange}
             onAddItem={onAddItem}
             onRemoveItem={onRemoveItem}
-          />
+          />}
 
           <div>
             <Label htmlFor="purchase-notes">{t('editor.notesLabel')}</Label>
-            <Input
-              className={focusStyle}
+            <textarea
+              className={cn('min-h-20 w-full border p-3 text-sm', focusStyle)}
               id="purchase-notes"
               value={form.notes}
               onChange={(e) => onFieldChange('notes', e.target.value)}
               placeholder={t('editor.notesPlaceholder')}
             />
           </div>
+          <p className="rounded-lg bg-muted p-3 text-sm">{t('editor.effect')}</p>
         </div>
       </div>
     </FinanceFormDialogShell>

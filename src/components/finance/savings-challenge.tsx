@@ -1,14 +1,15 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { format } from 'date-fns';
+import { useState } from 'react';
+import { useQuietRefresh } from '@/hooks/use-quiet-refresh';
 import { Button } from '@/components/ui/button';
 import { FinanceMetric } from '@/components/shared/finance-metric';
 import { FinanceProgress } from '@/components/shared/finance-progress';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt, numberFmt, percentFmt } from '@/lib/helpers';
 import { cn } from '@/lib/utils';
-import { getDateFnsLocale } from './analytics-i18n';
+import { getIntlLocale } from './analytics-i18n';
+import { formatPurchaseDate } from '@/lib/purchase-date';
 
 interface ChallengeTarget {
   id: string;
@@ -21,6 +22,10 @@ interface ChallengeTarget {
 }
 
 interface SavingsData {
+  activeMonthKey: string;
+  localCutoffDay: string;
+  recurringCutoffDay: string;
+  otherMonth: { monthKey: string; income: number; expense: number; savings: number } | null;
   currentMonthSavings: number;
   dailyAverageExpense: number;
   projectedMonthExpense: number;
@@ -136,31 +141,9 @@ export function ChallengeRow({ challenge, showValues = true }: { challenge: Chal
   );
 }
 
-export function SavingsChallenge({ showValues = true }: { showValues?: boolean } = {}) {
-  const locale = useSafeLocale();
-  const [data, setData] = useState<SavingsData | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const fetchData = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await fetch('/api/savings-challenge');
-      if (res.ok) setData(await res.json());
-      else setData(null);
-    } catch (e) {
-      console.error('Erro ao carregar dados do desafio de economia', e);
-      setData(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void locale;
-    fetchData();
-  }, [fetchData, locale]);
-
-  return <SavingsChallengeContent data={data} loading={loading} onRetry={fetchData} showValues={showValues} />;
+export function SavingsChallenge({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
+  const { data, loading, retry } = useQuietRefresh<SavingsData>('/api/savings-challenge', refreshCounter);
+  return <SavingsChallengeContent data={data} loading={loading} onRetry={retry} showValues={showValues} />;
 }
 
 export function SavingsChallengeContent({
@@ -199,6 +182,12 @@ export function SavingsChallengeContent({
 
   const maskedValue = t('maskedValue');
   const money = (v: number) => (showValues ? currencyFmt(v, locale) : maskedValue);
+  const monthFormat = new Intl.DateTimeFormat(getIntlLocale(locale), { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const monthLabel = (monthKey: string) => monthFormat.format(new Date(`${monthKey}-01`));
+  const activeMonth = monthLabel(data.activeMonthKey);
+  const localDay = formatPurchaseDate(data.localCutoffDay, 'date', locale);
+  const recurringDay = formatPurchaseDate(data.recurringCutoffDay, 'date', locale);
+  const differentDays = data.localCutoffDay !== data.recurringCutoffDay;
   const motivation = data.savingsRate >= 30
     ? t('challenges.motivation.high', { rate: showValues ? numberFmt(data.savingsRate, locale, { maximumFractionDigits: 0 }) : '•••' })
     : data.savingsRate >= 20
@@ -214,7 +203,7 @@ export function SavingsChallengeContent({
     <section data-qa="quiet-savings-challenge" aria-label={t('challenges.title')} className={panel}>
       <header className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h2 className="font-semibold">{t('challenges.title')}</h2>
-        <p className="text-xs capitalize text-muted-foreground">{format(new Date(), 'MMMM yyyy', { locale: getDateFnsLocale(locale) })}</p>
+        <p className="text-xs text-muted-foreground">{activeMonth}</p>
       </header>
       <dl aria-label={t('challenges.summaryAria')} className="grid grid-cols-2 gap-3 border-y border-border py-3 text-xs sm:grid-cols-3 xl:grid-cols-5">
         <FinanceMetric variant="compact" label={t('challenges.metrics.savingsRate')} value={percentFmt(data.savingsRate, locale, { precision: 0, signed: false })} caption={t(`challenges.rateLabels.${getSavingsLabelKey(data.savingsRate)}`)} showValues={showValues} maskedValue="•••" valueClassName="text-sm" />
@@ -228,6 +217,11 @@ export function SavingsChallengeContent({
           <h3 className="text-sm font-medium">{t('challenges.today.title')}</h3>
           <p className="text-xs">{data.todaySpending > data.dailyTarget ? t('challenges.today.overTarget') : t('challenges.today.withinTarget')}</p>
         </div>
+        {differentDays && (
+          <p className="text-xs text-muted-foreground">
+            {t(data.otherMonth ? 'challenges.today.splitMonthDays' : 'challenges.today.originDays', { recurringDay, localDay })}
+          </p>
+        )}
         <p className="break-words text-xs text-muted-foreground">
           <strong className={cn(amount, 'text-foreground')}>{money(data.todaySpending)}</strong>{' '}
           {t('challenges.today.usagePrefix', { target: money(data.dailyTarget), pct: showValues ? numberFmt(todayProgress, locale, { maximumFractionDigits: 0 }) : '•••' })}
@@ -247,9 +241,16 @@ export function SavingsChallengeContent({
         <h3 className="text-sm font-medium">{t('challenges.targetsTitle')}</h3>
         <ul className="divide-y divide-border">{data.challengeTargets.map((challenge) => <ChallengeRow key={challenge.id} challenge={challenge} showValues={showValues} />)}</ul>
       </div>
+      {data.otherMonth && (
+        <div className="border-t border-border pt-3 text-xs text-muted-foreground">
+          <h3 className="text-sm font-medium text-foreground">{t('challenges.otherMonth.title', { month: monthLabel(data.otherMonth.monthKey) })}</h3>
+          <p>{t('challenges.otherMonth.summary', { income: money(data.otherMonth.income), expense: money(data.otherMonth.expense), savings: money(data.otherMonth.savings) })}</p>
+        </div>
+      )}
       <footer className="space-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
         <p>{motivation}</p>
         <p>
+          <span className="font-medium">{activeMonth}: </span>
           {t('challenges.footerSummary', {
             income: money(data.income),
             expenses: money(data.totalExpenses),

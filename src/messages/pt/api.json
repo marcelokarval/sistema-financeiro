@@ -53,7 +53,7 @@
     "fetchFailed": "Erro ao buscar próximos pagamentos.",
     "installmentSource": "Parcelamento",
     "consortiumSource": "Consórcio",
-    "cardBillTitle": "Fatura {name}",
+    "cardBillTitle": "{name}",
     "recurringSource": "Recorrente"
   },
   "receipt": {
@@ -364,6 +364,7 @@
       "idRequired": "ID da categoria é obrigatório",
       "nameRequired": "Nome da categoria é obrigatório",
       "invalidType": "Tipo de categoria inválido",
+      "inUse": "A categoria tem vínculos. Remova ou ajuste os registros vinculados antes de excluir a categoria ou trocar seu tipo.",
       "notFound": "Categoria não encontrada",
       "deleted": "Categoria excluída com sucesso"
     },
@@ -417,6 +418,7 @@
       "accountNotFound": "Conta não encontrada",
       "invalidCategory": "Categoria inválida.",
       "incompatibleCategory": "A categoria não é compatível com o tipo de transação.",
+      "transferProtected": "Não é possível alterar ou excluir uma transferência por este fluxo, nem converter um lançamento em transferência.",
       "invalidCard": "Cartão inválido.",
       "notFound": "Transação não encontrada",
       "deleted": "Transação excluída com sucesso"
@@ -519,6 +521,7 @@
       "depositDefaultDescription": "Depósito",
       "depositAmountPositive": "Valor do depósito é obrigatório e deve ser maior que zero",
       "goalAlreadyCompleted": "Esta meta de poupança já foi concluída",
+      "completedAssertionMismatch": "A situação informada não corresponde ao saldo e ao objetivo da Caixinha.",
       "depositFailed": "Falha ao depositar na meta de poupança"
     },
     "recurring": {
@@ -532,11 +535,24 @@
       "invalidFrequency": "Frequência inválida. Use WEEKLY, BIWEEKLY, MONTHLY, QUARTERLY ou YEARLY",
       "nextDateRequired": "A próxima data é obrigatória",
       "invalidNextDate": "A próxima data é inválida",
+      "resumeDateRequired": "Escolha uma data para retomar esta recorrência.",
+      "rescheduleSeparately": "Retome e altere a frequência antes de reagendar a data em outra edição.",
+      "dateConflict": "Esta data já foi registrada ou é anterior ao início conhecido da recorrência.",
+      "invalidScheduleChange": "Não foi possível definir o próximo dia da nova frequência. Reagende a data separadamente.",
+      "invalidCategory": "Escolha uma categoria ativa compatível com o tipo da recorrência.",
+      "inactiveAccount": "Escolha uma conta ativa.",
+      "inactiveCard": "Escolha um cartão ativo.",
+      "busy": "O armazenamento de recorrências está ocupado. Tente novamente mais tarde.",
       "notFound": "Transação recorrente não encontrada",
       "deleted": "Transação recorrente excluída",
       "processedCount": "{count} transação(ões) recorrente(s) processada(s)",
       "nonePending": "Nenhuma transação recorrente pendente",
-      "processFailed": "Erro ao processar transações recorrentes"
+      "processFailed": "Erro ao processar transações recorrentes",
+      "invalidConfirmation": "Confirmação de processamento de recorrências inválida.",
+      "commandConflict": "Esta confirmação já foi usada com uma seleção diferente.",
+      "cutoffMismatch": "O dia da confirmação não corresponde mais ao dia atual na Bahia.",
+      "intentClosed": "A confirmação foi encerrada sem lançamentos porque o dia de referência mudou.",
+      "outcomeNotFound": "O resultado deste processamento ainda não foi confirmado."
     },
     "investments": {
       "fetchFailed": "Erro ao buscar investimentos",

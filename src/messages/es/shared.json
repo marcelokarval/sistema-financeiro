@@ -2,7 +2,38 @@
   "maskedValue": "R$ ••••••",
   "dialogCloseLabel": "Cerrar formulario",
   "noneOption": "Ninguno(a)",
+  "cancel": "Cancelar",
+  "privacy": {
+    "title": "Importes ocultos",
+    "description": "Para continuar, muestra los importes en toda la aplicación. Las copias y los archivos incluyen los importes completos.",
+    "reveal": "Mostrar importes"
+  },
+  "filters": {
+    "search": "Buscar",
+    "title": "Filtros",
+    "close": "Cerrar filtros",
+    "apply": "Aplicar filtros",
+    "clear": "Limpiar filtros",
+    "remove": "Quitar filtro: {label}",
+    "count": "{count} de {total}"
+  },
+  "feedback": {
+    "listFailed": "No se pudo actualizar la lista. Vuelve a consultarla antes de confirmar.",
+    "recordUnavailable": "El registro seleccionado no está disponible para esta acción. Vuelve a consultar la lista.",
+    "pending": "Guardando…",
+    "rejected": "No se pudo guardar. Revisa los datos e inténtalo de nuevo.",
+    "uncertain": "No se pudo confirmar la operación. Comprueba el registro antes de repetirla.",
+    "checking": "Consultando los registros…",
+    "checked": "Lista actualizada. Comprueba si la operación se registró antes de repetirla.",
+    "refreshing": "Guardado. Actualizando la lista…",
+    "readback": "Guardado. No se pudo actualizar la lista.",
+    "lastReading": "Se muestra la última consulta.",
+    "saved": "Guardado. Lista actualizada.",
+    "refresh": "Actualizar lista",
+    "check": "Comprobar registro"
+  },
   "queryPanel": {
+    "filtered": "No hay resultados para estos filtros.",
     "loading": "Cargando…",
     "error": "No fue posible cargar los datos.",
     "empty": "No hay datos disponibles.",

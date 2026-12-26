@@ -1,9 +1,33 @@
 {
   "eyebrow": "Activity",
   "title": "Purchases",
-  "subtitle": "Track spending and items for each purchase.",
+  "subtitle": "Browse merchants, cards and items.",
+  "filters": {
+    "all": "All",
+    "from": "From",
+    "to": "To",
+    "range": "Check the date range.",
+    "cardId": "Card",
+    "categoryId": "Category",
+    "none": "Uncategorized",
+    "merchant": "Merchant",
+    "sort": "Sort by",
+    "default": "Default order",
+    "date": "Most recent",
+    "name": "Name",
+    "amount": "Highest amount",
+    "month": "This month",
+    "previous": "Last month",
+    "quarter": "Last 3 months",
+    "unknown": "Unavailable"
+  },
   "loading": "Loading purchases…",
   "actions": {
+    "csv": "Export CSV",
+    "download": "Download CSV",
+    "edit": "Edit",
+    "view": "View purchase",
+    "receipt": "View receipt",
     "newPurchase": "New purchase",
     "retryList": "Retry refreshing list",
     "retryOptions": "Try again",
@@ -11,6 +35,9 @@
     "delete": "Delete"
   },
   "errors": {
+    "date": "Enter the purchase date.",
+    "changed": "This purchase changed. Close and review the current details.",
+    "missing": "Purchase not found.",
     "merchantRequired": "Enter the merchant",
     "itemsRequired": "Add at least one item",
     "invalidItems": "Check item quantities and prices",
@@ -27,12 +54,21 @@
   },
   "summary": {
     "ariaLabel": "Purchase totals",
-    "totalSpent": "Total purchases",
-    "avgPurchase": "Average per purchase",
+    "totalSpent": "In this selection",
+    "all": "All purchases",
+    "avgPurchase": "Average purchase",
+    "units": "Units · {count}",
     "merchants": "Merchants",
-    "items": "Items purchased"
+    "items": "Item lines"
   },
   "records": {
+    "total": "Total",
+    "purchase": "Purchase",
+    "type": "Type",
+    "action": "Action",
+    "details": "Details",
+    "open": "Purchase details: {merchant}",
+    "fullValues": "The file includes the full amounts for this selection.",
     "title": "Purchase records",
     "searchLabel": "Search by merchant or card",
     "searchPlaceholder": "Merchant or card",
@@ -50,15 +86,18 @@
     "notesPrefix": "Notes: {notes}"
   },
   "ranking": {
-    "title": "Top spending merchants",
-    "subtitle": "Includes all purchases, ignoring search filter.",
+    "title": "Where you spent the most",
+    "subtitle": "In this selection · select to filter",
+    "filter": "Filter by {merchant}",
     "purchaseCount": "{count, plural, one {# purchase} other {# purchases}}"
   },
   "deleteDialog": {
     "title": "Delete purchase?",
-    "description": "This action cannot be undone. All purchase items will be removed."
+    "description": "Items will also be removed. Balances will not change. This action cannot be undone."
   },
   "editor": {
+    "legacy": "Legacy purchase without items. The total will be preserved.",
+    "effect": "Included in expenses for the period and in the selected card’s history. Card and account balances do not change.",
     "closeLabel": "Close form",
     "editTitle": "Edit purchase",
     "createTitle": "New purchase",
@@ -79,6 +118,8 @@
     "notesPlaceholder": "Additional notes..."
   },
   "itemsEditor": {
+    "title": "Items",
+    "nameRequired": "Enter an item name.",
     "legend": "Purchase items",
     "itemGroupAria": "Item {index}",
     "itemNameLabel": "Item name",

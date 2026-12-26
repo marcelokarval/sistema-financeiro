@@ -7,6 +7,9 @@ import { useSafeTranslations } from '@/i18n/provider';
 interface InvestmentDeleteConfirmationProps {
   open: boolean;
   deleting: boolean;
+  blocked?: boolean;
+  rejected?: boolean;
+  feedback?: React.ReactNode;
   investmentName?: string;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus: (event: Event) => void;
@@ -14,12 +17,14 @@ interface InvestmentDeleteConfirmationProps {
 }
 
 export function InvestmentDeleteConfirmation({
-  open, deleting, investmentName, onOpenChange, onCloseAutoFocus, onConfirm,
+  open, deleting, blocked, rejected, feedback, investmentName, onOpenChange, onCloseAutoFocus, onConfirm,
 }: InvestmentDeleteConfirmationProps) {
   const t = useSafeTranslations('investments');
   return (
     <FinanceConfirmationDialogShell
       open={open}
+      pending={deleting}
+      rejected={rejected}
       onOpenChange={onOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       contentClassName="motion-reduce:animate-none"
@@ -34,9 +39,10 @@ export function InvestmentDeleteConfirmation({
       }
       footer={
         <>
+          {feedback}
           <AlertDialogCancel disabled={deleting}>{t('delete.cancel')}</AlertDialogCancel>
           <AlertDialogAction
-            disabled={deleting}
+            disabled={deleting || blocked}
             onClick={(event) => {
               event.preventDefault();
               return onConfirm();

@@ -1,9 +1,33 @@
 {
   "eyebrow": "Movimentação",
   "title": "Compras",
-  "subtitle": "Acompanhe os gastos e os itens de cada compra.",
+  "subtitle": "Consulte estabelecimentos, cartões e itens.",
+  "filters": {
+    "all": "Todos",
+    "from": "De",
+    "to": "Até",
+    "range": "Confira o intervalo de datas.",
+    "cardId": "Cartão",
+    "categoryId": "Categoria",
+    "none": "Sem categoria",
+    "merchant": "Estabelecimento",
+    "sort": "Ordenar",
+    "default": "Ordem padrão",
+    "date": "Mais recentes",
+    "name": "Nome",
+    "amount": "Maior valor",
+    "month": "Este mês",
+    "previous": "Mês anterior",
+    "quarter": "Últimos 3 meses",
+    "unknown": "Indisponível"
+  },
   "loading": "Carregando compras…",
   "actions": {
+    "csv": "Exportar CSV",
+    "download": "Baixar CSV",
+    "edit": "Editar",
+    "view": "Ver compra",
+    "receipt": "Ver recibo",
     "newPurchase": "Nova compra",
     "retryList": "Tentar atualizar lista",
     "retryOptions": "Tentar novamente",
@@ -11,6 +35,9 @@
     "delete": "Excluir"
   },
   "errors": {
+    "date": "Informe a data da compra.",
+    "changed": "A compra mudou. Feche e confira os dados atuais.",
+    "missing": "Compra não encontrada.",
     "merchantRequired": "Informe o estabelecimento",
     "itemsRequired": "Adicione ao menos um item",
     "invalidItems": "Verifique quantidade e preço dos itens",
@@ -27,12 +54,21 @@
   },
   "summary": {
     "ariaLabel": "Totais de compras",
-    "totalSpent": "Total das compras",
-    "avgPurchase": "Valor médio por compra",
+    "totalSpent": "Neste recorte",
+    "all": "Toda a base",
+    "avgPurchase": "Ticket médio",
+    "units": "Unidades · {count}",
     "merchants": "Estabelecimentos",
-    "items": "Itens comprados"
+    "items": "Linhas de item"
   },
   "records": {
+    "total": "Total",
+    "purchase": "Compra",
+    "type": "Tipo",
+    "action": "Ação",
+    "details": "Detalhes",
+    "open": "Detalhes da compra: {merchant}",
+    "fullValues": "O arquivo inclui os valores integrais deste recorte.",
     "title": "Registros de compras",
     "searchLabel": "Buscar por estabelecimento ou cartão",
     "searchPlaceholder": "Estabelecimento ou cartão",
@@ -50,15 +86,18 @@
     "notesPrefix": "Observações: {notes}"
   },
   "ranking": {
-    "title": "Estabelecimentos com mais gastos",
-    "subtitle": "Considera todas as compras, sem aplicar a busca.",
+    "title": "Onde você mais gastou",
+    "subtitle": "Neste recorte · selecione para filtrar",
+    "filter": "Filtrar por {merchant}",
     "purchaseCount": "{count, plural, =0 {# compras} one {# compra} other {# compras}}"
   },
   "deleteDialog": {
     "title": "Excluir compra?",
-    "description": "Esta ação não pode ser desfeita. Todos os itens da compra serão removidos."
+    "description": "Os itens também serão removidos. Os saldos não mudam. Esta ação não pode ser desfeita."
   },
   "editor": {
+    "legacy": "Compra legada sem itens. O total será preservado.",
+    "effect": "Entra nas despesas do período e no histórico do cartão escolhido. Os saldos do cartão e da conta não mudam.",
     "closeLabel": "Fechar formulário",
     "editTitle": "Editar compra",
     "createTitle": "Nova compra",
@@ -79,6 +118,8 @@
     "notesPlaceholder": "Notas adicionais..."
   },
   "itemsEditor": {
+    "title": "Itens",
+    "nameRequired": "Informe o nome do item.",
     "legend": "Itens da compra",
     "itemGroupAria": "Item {index}",
     "itemNameLabel": "Nome do item",

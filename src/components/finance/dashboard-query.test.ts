@@ -31,6 +31,40 @@ test('não transforma HTTP, conexão ou conteúdo inválido em números zerados'
   await expect(fetchDashboard(previous, signal, invalid)).rejects.toThrow();
 });
 
+test('a leitura conserva o mês efetivo, a composição das saídas e os IDs da origem', async () => {
+  const { fetchDashboard, activityRows } = await import('./dashboard-query');
+  const payload = { ...empty, expenseTransactions: 80, expensePurchases: 20, monthExpense: 100,
+    monthlyTrend: [{ month: 'jan.', monthKey: '2026-01', expense: 100, income: 0 }],
+    recentTransactions: [{ id: 't-1', accountId: 'a-1', account: { name: 'Conta' }, type: 'EXPENSE', description: 'Transporte', date: '2026-01-12', amount: 80 }],
+  };
+  const result = await fetchDashboard(previous, new AbortController().signal, Object.assign(async () => Response.json(payload), { preconnect }));
+  expect(result).toEqual(payload);
+  expect(activityRows(result.recentTransactions, [])[0].target).toEqual({ view: 'accounts', id: 'a-1', childId: 't-1' });
+  expect(activityRows([{ ...payload.recentTransactions[0], accountId: null }], [])[0].target).toBeNull();
+});
+
+test('R2 F4 ambas as leituras de atividade conservam dia e instante, com ordenação pelo instante', async () => {
+  const { fetchDashboard, fetchActivity, activityRows } = await import('./dashboard-query');
+  const range = { from: '2026-11-30', to: '2026-12-01' };
+  const signal = new AbortController().signal;
+  const transactions = [
+    { id: 'a', type: 'TRANSFER', description: 'Histórica', date: '2026-12-01T00:00:00.000Z', civilDay: '2026-11-30', amount: 12 },
+    { id: 'b', type: 'TRANSFER', description: 'Nova', date: '2026-12-01T03:00:00.000Z', civilDay: '2026-12-01', amount: 13 },
+  ];
+  const fetcher = Object.assign(async (url: Parameters<typeof fetch>[0]) => Response.json(
+    String(url).startsWith('/api/dashboard') ? { ...empty, recentTransactions: transactions }
+      : String(url).startsWith('/api/transactions') ? transactions : [],
+  ), { preconnect });
+  const summary = await fetchDashboard(range, signal, fetcher);
+  const full = await fetchActivity(range, signal, fetcher);
+  for (const rows of [activityRows(summary.recentTransactions, []), full]) {
+    expect(rows).toMatchObject([
+      { id: 'b', date: '2026-12-01T03:00:00.000Z', civilDay: '2026-12-01' },
+      { id: 'a', date: '2026-12-01T00:00:00.000Z', civilDay: '2026-11-30' },
+    ]);
+  }
+});
+
 test('suprime sucesso e falha atrasados mesmo quando o transporte ignora cancelamento', async () => {
   const { observeQuery } = await import('./dashboard-query');
   const staleSuccess = Promise.withResolvers<string>();

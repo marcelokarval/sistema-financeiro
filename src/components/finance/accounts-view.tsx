@@ -1,1098 +1,801 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
-import { Plus, Pencil, Trash2, Wallet, Landmark, Smartphone, ArrowLeft, ArrowLeftRight, ChevronRight, X } from 'lucide-react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { endOfMonth, format, startOfMonth } from 'date-fns';
+import { ArrowLeft, ArrowLeftRight, ChevronRight, Download, Landmark, Pencil, Plus, ReceiptText, Smartphone, Trash2, Wallet } from 'lucide-react';
+import { toast } from 'sonner';
+import { z } from 'zod';
+import { FinanceConfirmationDialogShell, FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
+import { FinanceMetric } from '@/components/shared/finance-metric';
+import { FinanceRow } from '@/components/shared/finance-row';
+import { QueryPanel } from '@/components/shared/query-panel';
+import { createQuietAction, QuietFeedback, QuietSensitive, type QuietStatus, useDialogListFeedback, useQuietPrivacy } from '@/components/shared/quiet-feedback';
+import { QuietAmount, QuietHeading, QuietStrip, QuietTable } from '@/components/shared/quiet-layout';
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-  DialogDescription,
-} from '@/components/ui/dialog';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
-import { toast } from 'sonner';
-import { FinanceMetric } from '@/components/shared/finance-metric';
-import { FinanceRow } from '@/components/shared/finance-row';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
-import { currencyFmt, dateFmt } from '@/lib/helpers';
-import { purchaseDateForInput } from '@/lib/purchase-date';
-import { useAppStore } from '@/lib/store';
+import { currencyFmt, numberFmt } from '@/lib/helpers';
+import { formatPurchaseDate, purchaseDateForInput } from '@/lib/purchase-date';
+import { maskQuietText, statementDay } from '@/lib/quiet-format';
+import { useAppStore, type QuietTarget } from '@/lib/store';
 import { useKeyedMutationLock } from '@/hooks/use-keyed-mutation-lock';
-import {
-  ACCOUNT_COLORS,
-  ACCOUNT_TYPE_KEYS,
-  createFallbackTranslator,
-  PT_OPERATIONS_MESSAGES,
-} from './operations-i18n';
-import { AccountTransactionFields, type AccountTransactionForm } from './account-transaction-fields';
+import { useQuietReadState } from '@/hooks/use-quiet-read-state';
 import { AccountPicker } from './account-picker';
+import { AccountTransactionFields, type AccountTransactionForm } from './account-transaction-fields';
 import { AccountTransferDialog, type AccountTransferDraft } from './account-transfer-dialog';
+import { ACCOUNT_COLORS, ACCOUNT_TYPE_KEYS } from './operations-i18n';
+import { accountAmount, downloadStatement, movement, txLabel, useAccountsText, useStatement,
+  type Account, type Category, type Transaction } from './quiet-statement';
+import { QuietEntryContext, useQuietHistoryState, type QuietEntry } from './sidebar';
 
-// ── Helpers ────────────────────────────────────────────────────────
-const typeIcons: Record<string, React.ElementType> = {
-  CASH: Wallet,
-  BANK: Landmark,
-  DIGITAL_WALLET: Smartphone,
-};
-
-const accountPanel = 'min-w-0 rounded-xl border border-border bg-card';
-const accountStrip = `${accountPanel} grid grid-cols-2 sm:grid-cols-4`;
-const dialogSurface = 'max-h-[calc(100dvh-2rem)] overflow-y-auto motion-reduce:animate-none';
-
-// ── Interfaces ─────────────────────────────────────────────────────
-interface Account {
-  id: string;
-  name: string;
-  type: string;
-  balance: number;
-  color: string;
-  icon: string;
-  isActive: boolean;
-  _count?: { transactions: number };
-}
-
-interface Transaction {
-  id: string;
-  type: string;
-  amount: number;
-  description: string;
-  date: string;
-  categoryId?: string | null;
-  notes?: string | null;
-  category?: { id: string; name: string; color: string } | null;
-}
-
-interface Category {
-  id: string;
-  name: string;
-  type: string;
-  color: string;
-}
-
-type AccountIdentity = { id: string };
 type BoundTransactionDraft<T> = { accountId: string; data: T };
-
-export function reconcileTransactionDraft<T>(
-  draft: BoundTransactionDraft<T> | null,
-  accounts: readonly AccountIdentity[] | null,
-  isCurrentResponse: boolean,
-): BoundTransactionDraft<T> | null {
+export function reconcileTransactionDraft<T>(draft: BoundTransactionDraft<T> | null,
+  accounts: readonly { id: string }[] | null, isCurrentResponse: boolean) {
   if (!draft || !isCurrentResponse || !accounts) return draft;
-  return accounts.some(({ id }) => id === draft.accountId) ? draft : null;
+  return accounts.some(a => a.id === draft.accountId) ? draft : null;
 }
 
-export function transactionDraftForAccount<T>(
-  draft: BoundTransactionDraft<T> | null,
-  accountId: string | null,
-  accounts: readonly AccountIdentity[],
-): BoundTransactionDraft<T> | null {
+export function transactionDraftForAccount<T>(draft: BoundTransactionDraft<T> | null,
+  accountId: string | null, accounts: readonly { id: string }[]) {
   return draft?.accountId === accountId ? reconcileTransactionDraft(draft, accounts, true) : null;
 }
 
-const emptyTransactionForm = (): AccountTransactionForm => ({
-  type: 'EXPENSE',
-  amount: '',
-  description: '',
-  date: new Date().toISOString().split('T')[0],
-  categoryId: '',
-  notes: '',
-});
+const validAccount = (a: Account) => !!a?.id && typeof a.name === 'string' && Number.isFinite(a.balance) && typeof a.isActive === 'boolean';
+const validCategory = (c: Category) => !!c?.id && typeof c.name === 'string';
+const civilDay = z.iso.date().optional();
+const validTransaction = (tx: Transaction) => !!tx?.id && typeof tx.description === 'string' && !!tx.date && !!purchaseDateForInput(tx.date)
+  && civilDay.safeParse(tx.civilDay).success
+  && ['EXPENSE', 'INCOME', 'TRANSFER'].includes(tx.type) && Number.isFinite(tx.amount);
 
-type TransactionDraft = BoundTransactionDraft<AccountTransactionForm> & { session: symbol };
+/** Uma resposta só pertence ao recurso solicitado e à última consulta dessa abertura. */
+function useCollection<T>(url: string | null, refresh: number, valid: (row: T) => boolean, entry?: QuietEntry | null) {
+  const revision = useRef(0);
+  const validRows = useRef<T[] | null>(null);
+  const [reading, setReading] = useState(false);
+  const invalidate = useCallback(() => { ++revision.current; }, []);
+  const [result, setResult] = useState<{ url: string; entry?: QuietEntry | null; rows: T[] | null; error: boolean } | null>(null);
+  const latest = useRef<Promise<boolean>>(Promise.resolve(false));
+  const load = useCallback(async () => {
+    const request = ++revision.current;
+    if (!url) { validRows.current = null; setResult(null); setReading(false); return null; }
+    setReading(true);
+    try {
+      const response = await fetch(url);
+      const data: T[] = response.ok ? await response.json() : null;
+      if (request !== revision.current) return null;
+      if (!Array.isArray(data) || !data.every(valid)) throw new Error();
+      validRows.current = data;
+      setResult({ url, entry, rows: data, error: false });
+      return data;
+    } catch {
+      if (request === revision.current) {
+        validRows.current = null;
+        setResult(last => ({ url, entry, rows: last?.url === url && last.entry === entry ? last.rows : null, error: true }));
+      }
+      return null;
+    } finally { if (request === revision.current) setReading(false); }
+  }, [url, valid, entry]);
+  useEffect(() => {
+    latest.current = load().then(Boolean);
+    return invalidate;
+  }, [load, refresh, invalidate]);
+  const active = result?.url === url && result.entry === entry ? result : null;
+  const isValid = () => !!active?.rows && active.rows === validRows.current;
+  return { load, latest, reading, isValid, hasReading: !!active?.rows, rows: active?.rows ?? [], error: !!active?.error, loading: !active && !!url };
+}
 
-// ── Component ──────────────────────────────────────────────────────
+type Editor = { kind: 'account'; original?: Account; initialBalance: string; form: { name: string; type: string; balance: string; color: string; icon: string; isActive: boolean } }
+  | { kind: 'deleteAccount'; account: Account }
+  | { kind: 'transfer'; form: AccountTransferDraft }
+  | { kind: 'transaction'; original?: Transaction; accountId: string; initialAmount: string; data: AccountTransactionForm }
+  | { kind: 'deleteTransaction'; tx: Transaction; accountId: string }
+  | { kind: 'csv'; scope: string | null; rows: Transaction[]; accountName?: string };
+type Opening = Editor & { key: string; session: symbol };
+type LocalContext = { entry: QuietEntry | null; scope: string | null; locale: string };
+type DialogTrigger = HTMLButtonElement | 'launch';
+type DialogOrigin = LocalContext & {
+  session: symbol; trigger: DialogTrigger | null; submitted: boolean; confirmed: boolean;
+  localConfirmation?: boolean;
+};
+type CancelledTransfer = LocalContext & { trigger: HTMLButtonElement; form: AccountTransferDraft };
+function unavailableTransfer(form: AccountTransferDraft, accounts: Account[]) {
+  return [form.fromAccountId, form.toAccountId].some(id => {
+    if (!id) return false;
+    const matches = accounts.filter(a => a.id === id);
+    return matches.length !== 1 || !matches[0].isActive;
+  });
+}
+type Notice = { key: string; status: QuietStatus; retry: () => Promise<void>; pair?: string[]; editOrigin?: LocalContext };
+const emptyTransfer = (): AccountTransferDraft => ({ fromAccountId: '', toAccountId: '', amount: '', date: purchaseDateForInput(), description: '' });
+const blocked = (status?: QuietStatus) => status === 'uncertain' || status === 'readback' || status === 'checking' || status === 'refreshing';
+const jsonHeaders = { 'Content-Type': 'application/json' };
+
+// O cancelamento e o pedido seguinte podem chegar ao React no mesmo render.
+function usePickerSession(open: boolean, entry: QuietEntry | null) {
+  const [picker, setPicker] = useState(() => ({ open, entry, session: Symbol() }));
+  const ended = useRef<symbol | null>(null);
+  const changed = picker.open !== open || picker.entry !== entry;
+  const session = changed && open ? Symbol() : picker.session;
+  if (changed) setPicker({ open, entry, session });
+  const retire = () => {
+    // Bloquear callbacks repetidos agora, mas manter a identidade para o autofocus de saída.
+    if (ended.current === session) return false;
+    ended.current = session;
+    setPicker({ open: false, entry, session });
+    return true;
+  };
+  return { session, retire };
+}
+
 export function AccountsView({ onLaunchClose, refreshCounter }: { onLaunchClose: () => void; refreshCounter: number }) {
+  const t = useAccountsText();
+  const quick = useSafeTranslations('shell.quickActions');
+  const shared = useSafeTranslations('shared');
   const locale = useSafeLocale();
-  const t = createFallbackTranslator(useSafeTranslations('accounts'), PT_OPERATIONS_MESSAGES.accounts);
-  const newTransactionRequested = useAppStore((state) => state.newTransactionRequested);
-  const clearNewTransactionRequest = useAppStore((state) => state.clearNewTransactionRequest);
-  const storeSelectedAccountId = useAppStore((state) => state.selectedAccountId);
-  const setStoreSelectedAccountId = useAppStore((state) => state.setSelectedAccountId);
-  const launchDialog = useRef<'transaction' | 'account' | null>(null);
-  const transactionButton = useRef<HTMLButtonElement>(null);
+  const { showValues, guard } = useQuietPrivacy();
+  const target = useAppStore(s => s.target);
+  const selectedAccountId = useAppStore(s => s.selectedAccountId);
+  const newTransactionRequested = useAppStore(s => s.newTransactionRequested);
+  const clearLaunch = useAppStore(s => s.clearNewTransactionRequest);
+  const entry = useContext(QuietEntryContext);
+  const accounts = useCollection('/api/accounts', refreshCounter, validAccount, entry);
+  const categories = useCollection('/api/categories', refreshCounter, validCategory);
+  const now = new Date();
+  const monthly = useCollection(`/api/transactions?from=${format(startOfMonth(now), 'yyyy-MM-dd')}&to=${format(endOfMonth(now), 'yyyy-MM-dd')}`, refreshCounter, validTransaction);
+  const [scope, setScope] = useQuietHistoryState<string | null>('accounts.scope', null);
+  const transactions = useCollection(scope === null ? null : `/api/transactions${scope ? `?accountId=${encodeURIComponent(scope)}` : ''}`, refreshCounter, validTransaction, entry);
+  const selected = accounts.rows.find(a => a.id === scope);
+  const active = accounts.rows.filter(a => a.isActive);
+  const ready = !accounts.loading && !accounts.error;
+  const loadingTx = transactions.loading;
+  const [missing, setMissing] = useQuietHistoryState('accounts.missing', false);
+  const [focusId, setFocusId] = useQuietHistoryState<string | null>('accounts.focus', null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const accountRetry = useRef<HTMLButtonElement>(null);
   const newAccountButton = useRef<HTMLButtonElement>(null);
-  const dialogReturn = useRef<HTMLButtonElement | null>(null);
-  const detailReturn = useRef<string | null>(null);
-  const detailBack = useRef<HTMLButtonElement>(null);
-  const accountList = useRef<HTMLUListElement>(null);
-  const latestAccountQuery = useRef(0);
-  const latestTransactionQuery = useRef(0);
-  const latestMonthlyQuery = useRef(0);
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
-  const [transactionRefresh, setTransactionRefresh] = useState(0);
-  const selectedAccount = accounts.find(({ id }) => id === selectedAccountId) ?? null;
-  const [loading, setLoading] = useState(true);
-  const [accountsLoadFailed, setAccountsLoadFailed] = useState(false);
-  const [txLoading, setTxLoading] = useState(false);
-  const [txError, setTxError] = useState(false);
-
-  // Dialogs
-  const { pending, tryAcquire, release } = useKeyedMutationLock();
-  const [showAccountDialog, setAccountDialogOpen] = useState(false);
-  const accountOpening = useRef(0);
-  const setShowAccountDialog = (open: boolean) => {
-    ++accountOpening.current;
-    setAccountDialogOpen(open);
-  };
-  const [showDeleteDialog, setDeleteTarget] = useState<string | null>(null);
-  const deleteOpening = useRef(0);
-  const setShowDeleteDialog = (id: string | null) => {
-    ++deleteOpening.current;
-    setDeleteTarget(id);
-  };
-  const [showTransferDialog, setTransferDialogOpen] = useState(false);
-  const transferOpening = useRef(0);
-  const setShowTransferDialog = (open: boolean) => {
-    // Cancel preserves the form; only a later opening owns a different draft.
-    if (open) ++transferOpening.current;
-    setTransferDialogOpen(open);
-  };
-  const [editingAccount, setEditingAccount] = useState<Account | null>(null);
-  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
-  const [editTxForm, setEditTxForm] = useState(emptyTransactionForm);
-  const [deletingTransaction, setDeletingTransaction] = useState<Transaction | null>(null);
-  const editTxOpening = useRef(0);
-  const deleteTxOpening = useRef(0);
-  const txActionOrigin = useRef<HTMLButtonElement | null>(null);
-
-  // Transfer form
-  const [transferForm, setTransferForm] = useState<AccountTransferDraft>({
-    fromAccountId: '',
-    toAccountId: '',
-    amount: '',
-    date: new Date().toISOString().split('T')[0],
-    description: '',
+  const newTransactionButton = useRef<HTMLButtonElement>(null);
+  const origin = useRef<DialogOrigin | null>(null);
+  const cancelled = useRef<CancelledTransfer | null>(null);
+  // O Radix pode entregar o evento depois do render que já retirou o editor.
+  const [returnSession, setReturnSession] = useState<symbol | null>(null);
+  const { session: pickerSession, retire: retirePicker } = usePickerSession(newTransactionRequested, entry);
+  const lastAccount = useRef<string | null>(null);
+  const focusStatement = useRef(false);
+  const requested = useRef<typeof target | string>(null);
+  const focused = useRef<string | null>(null);
+  const [expanded, setExpanded] = useQuietHistoryState<string | null>('accounts.expanded', null);
+  const [editor, setEditor] = useState<Opening | null>(null);
+  const current = useRef<symbol | null>(null);
+  const [rejected, setRejected] = useState(false);
+  const [insufficient, setInsufficient] = useState(false);
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const { tryAcquire, pending, release } = useKeyedMutationLock();
+  const busy = !!editor && pending.has(editor.key);
+  const recovery = notices.find(n => blocked(n.status));
+  const recovering = notices.some(n => n.status === 'refreshing' || n.status === 'readback');
+  const close = useCallback(() => {
+    current.current = null;
+    setEditor(null);
+    setRejected(false);
+    setInsufficient(false);
+  }, []);
+  const sameContext = (source: LocalContext) => source.entry === entry && source.scope === scope && source.locale === locale;
+  useLayoutEffect(() => {
+    const saved = cancelled.current;
+    if (saved && (!sameContext(saved) || !showValues || newTransactionRequested || !saved.trigger.isConnected
+      || !ready || unavailableTransfer(saved.form, accounts.rows))) cancelled.current = null;
+    if (newTransactionRequested && !current.current) {
+      origin.current = { session: pickerSession, trigger: 'launch', entry, scope, locale, submitted: false, confirmed: false };
+      return;
+    }
+    const source = origin.current;
+    if (!source) return;
+    // A edição de conta mantém o alvo durante a recuperação de uma lista sem a linha.
+    const changed = source.entry !== entry || (source.scope !== scope && editor?.kind !== 'account');
+    if (changed || (source.localConfirmation && (!sameContext(source) || !showValues))
+      || (editor?.kind === 'transfer' && (!showValues || newTransactionRequested || source.locale !== locale))) {
+      origin.current = null;
+      if (current.current === source.session) close();
+    }
   });
-  const changeTransferField = (field: keyof AccountTransferDraft, value: string) => {
-    setTransferForm((current) => ({ ...current, [field]: value }));
-  };
-
-  // Form state
-  const [form, setForm] = useState({
-    name: '',
-    type: 'CASH',
-    balance: '0',
-    color: '#22c55e',
-    icon: 'wallet',
-  });
-  const confirmedAccounts = useRef<readonly Account[]>([]);
-  const liveDraft = useRef<TransactionDraft | null>(null);
-  const [draft, setDraftState] = useState<TransactionDraft | null>(null);
-  const setDraft = useCallback((next: TransactionDraft | null) => {
-    liveDraft.current = next;
-    setDraftState(next);
+  useLayoutEffect(() => () => {
+    origin.current = null;
+    current.current = null;
+    cancelled.current = null;
   }, []);
-  const activeDraft = draft?.accountId === selectedAccount?.id && selectedAccount ? draft : null;
-  const txForm = activeDraft?.data;
-  const closeTransaction = () => {
-    if (activeDraft && liveDraft.current?.session === activeDraft.session) setDraft(null);
-  };
-  const setTxForm = (data: TransactionDraft['data']) => {
-    const current = liveDraft.current;
-    if (current && current.session === activeDraft?.session) setDraft({ ...current, data });
-  };
-  const openTransaction = (accountId: string) => {
-    if (!confirmedAccounts.current.some(({ id }) => id === accountId)) return;
-    setDraft({ accountId, data: emptyTransactionForm(), session: Symbol() });
-  };
-
-  // ── Data fetching ────────────────────────────────────────────────
-  const fetchAccounts = useCallback(async () => {
-    const query = ++latestAccountQuery.current;
-    try {
-      const res = await fetch('/api/accounts');
-      if (query !== latestAccountQuery.current) return;
-      if (!res.ok) {
-        setAccountsLoadFailed(true);
-        return;
-      }
-      const result: Account[] = await res.json();
-      if (query !== latestAccountQuery.current) return;
-      confirmedAccounts.current = result;
-      const draft = liveDraft.current;
-      if (draft && !reconcileTransactionDraft(draft, result, true)) setDraft(null);
-      setSelectedAccountId((id) => result.some((account) => account.id === id) ? id : null);
-      setAccounts(result);
-      setAccountsLoadFailed(false);
-    } catch (e) {
-      if (query === latestAccountQuery.current) setAccountsLoadFailed(true);
-      console.error(e);
-    } finally {
-      if (query === latestAccountQuery.current) setLoading(false);
-    }
-  }, [setDraft]);
-
-  const fetchTransactions = useCallback(async (accountId: string) => {
-    const query = ++latestTransactionQuery.current;
-    setTxLoading(true);
-    setTxError(false);
-    try {
-      const res = await fetch(`/api/transactions?accountId=${accountId}`);
-      if (!res.ok) {
-        if (query === latestTransactionQuery.current) setTxError(true);
-        return;
-      }
-      const result = await res.json();
-      if (query === latestTransactionQuery.current) {
-        setTransactions(result);
-        setTxError(false);
-      }
-    } catch (e) {
-      if (query === latestTransactionQuery.current) setTxError(true);
-      console.error(e);
-    } finally {
-      if (query === latestTransactionQuery.current) setTxLoading(false);
-    }
-  }, []);
-
-  const fetchCategories = useCallback(async () => {
-    try {
-      const res = await fetch('/api/categories');
-      if (res.ok) setCategories(await res.json());
-    } catch (e) {
-      console.error(e);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchAccounts();
-    fetchCategories();
-  }, [fetchAccounts, fetchCategories, refreshCounter]);
-
-  useEffect(() => {
-    if (selectedAccountId) void fetchTransactions(selectedAccountId);
-  }, [fetchTransactions, refreshCounter, selectedAccountId, transactionRefresh]);
-
-  useEffect(() => {
-    if (!storeSelectedAccountId || loading) return;
-    const target = accounts.find(({ id }) => id === storeSelectedAccountId);
-    if (target) {
-      ++latestTransactionQuery.current;
-      setTransactions([]);
-      setSelectedAccountId(target.id);
-    }
-    setStoreSelectedAccountId(null);
-  }, [accounts, loading, setStoreSelectedAccountId, storeSelectedAccountId]);
-
-  // ── Computed summary data ────────────────────────────────────────
-  const summary = useMemo(() => {
-    const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-
-    const allTxs: Transaction[] = [];
-    // We'll compute from the transactions we have for the selected detail view
-    // For the summary, we need all transactions this month
-    // We'll use a separate fetch for this
-
-    const totalPatrimonio = accounts.reduce((sum, a) => sum + (a.balance || 0), 0);
-    const accountCount = accounts.length;
-
-    return { totalPatrimonio, accountCount };
-  }, [accounts]);
-
-  const [monthIncome, setMonthIncome] = useState(0);
-  const [monthExpense, setMonthExpense] = useState(0);
-
-  const fetchMonthlyStats = useCallback(async () => {
-    const query = ++latestMonthlyQuery.current;
-    try {
-      const now = new Date();
-      const monthStart = format(startOfMonth(now), 'yyyy-MM-dd');
-      const monthEnd = format(endOfMonth(now), 'yyyy-MM-dd');
-
-      const res = await fetch(
-        `/api/transactions?from=${monthStart}&to=${monthEnd}`
-      );
-      if (res.ok) {
-        const txs: Transaction[] = await res.json();
-        let income = 0;
-        let expense = 0;
-        for (const tx of txs) {
-          if (tx.type === 'INCOME') income += tx.amount;
-          else if (tx.type === 'EXPENSE') expense += tx.amount;
-        }
-        if (query === latestMonthlyQuery.current) {
-          setMonthIncome(income);
-          setMonthExpense(expense);
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchMonthlyStats();
-  }, [fetchMonthlyStats, refreshCounter]);
-
-  // ── Account detail computed stats ────────────────────────────────
-  const accountStats = useMemo(() => {
-    if (!selectedAccount) return { income: 0, expense: 0, count: 0 };
-    let income = 0;
-    let expense = 0;
-    for (const tx of transactions) {
-      if (tx.type === 'INCOME') income += tx.amount;
-      else if (tx.type === 'EXPENSE') expense += tx.amount;
-    }
-    return { income, expense, count: transactions.length };
-  }, [selectedAccount, transactions]);
-
-  // ── Actions ──────────────────────────────────────────────────────
-  const openAccount = (acc: Account) => {
-    if (selectedAccount?.id !== acc.id) {
-      ++latestTransactionQuery.current;
-      setTransactions([]);
-    }
-    setSelectedAccountId(acc.id);
-  };
-
-  const openNewAccount = () => {
-    setEditingAccount(null);
-    setForm({ name: '', type: 'CASH', balance: '0', color: '#22c55e', icon: 'wallet' });
-    setShowAccountDialog(true);
-  };
-
-  const openEditAccount = (acc: Account) => {
-    setEditingAccount(acc);
-    setForm({
-      name: acc.name,
-      type: acc.type,
-      balance: String(acc.balance),
-      color: acc.color,
-      icon: acc.icon,
+  const begin = (next: Editor, key: string, trigger?: DialogTrigger | null) => {
+    // aria-disabled conserva o foco. Clique, Enter e Espaço passam pela mesma trava.
+    if (recovery) return;
+    const localTrigger = trigger && trigger !== 'launch'
+      && (next.kind === 'account' || next.kind === 'deleteTransaction' || (next.kind === 'transaction' && !next.original)) ? trigger : null;
+    guard(() => {
+      if (!useAppStore.getState().showValues) return;
+      // Um callback guardado antes da releitura ainda precisa respeitar o estado do botão atual.
+      if (localTrigger && (!localTrigger.isConnected || localTrigger.matches(':disabled, [aria-disabled="true"]'))) return;
+      const session = Symbol();
+      const saved = cancelled.current;
+      cancelled.current = null;
+      if (next.kind === 'transfer' && saved && saved.trigger === trigger && trigger.isConnected && sameContext(saved)
+        && accounts.isValid() && !unavailableTransfer(saved.form, accounts.rows)) next = { ...next, form: saved.form };
+      // A seleção global muda o extrato no mesmo evento que abre o editor.
+      const openingScope = trigger === 'launch' && next.kind === 'transaction' ? next.accountId : scope;
+      origin.current = { session, trigger: trigger ?? null, entry, scope: openingScope, locale, submitted: false, confirmed: false };
+      current.current = session;
+      setReturnSession(session);
+      setEditor({ ...next, session, key });
+      setRejected(false);
+      setInsufficient(false);
+      setNotices(old => old.filter(n => blocked(n.status)));
     });
-    setShowAccountDialog(true);
+  };
+  const restore = (event: Event, session = returnSession) => {
+    event.preventDefault();
+    const source = origin.current;
+    if (!source || source.session !== session || current.current) return;
+    const store = useAppStore.getState();
+    if (store.newTransactionRequested) return;
+    origin.current = null;
+    if (store.currentView !== 'accounts' || !store.showValues) return;
+    const button = source.trigger === 'launch' ? null : source.trigger;
+    const doc = button?.ownerDocument ?? heading.current?.ownerDocument;
+    if (doc && ((doc.activeElement && doc.activeElement !== doc.body)
+      || doc.querySelector('dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'))) return;
+    if (source.trigger === 'launch') { onLaunchClose(); return; }
+    if (button?.isConnected && !button.disabled && (source.confirmed || !button.matches?.(':disabled, [aria-disabled="true"]'))) {
+      button.focus();
+      if (!button.ownerDocument || button.ownerDocument.activeElement === button) {
+        if (source.localConfirmation) button.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+        return;
+      }
+    }
+    // A lista pode ter falhado com o diálogo aberto. O disparador continua no DOM,
+    // mas está desabilitado; trazer a recuperação para dentro da área rolável.
+    const fallback = accountRetry.current ?? (source.localConfirmation ? null : newAccountButton.current ?? newTransactionButton.current);
+    const destination = fallback && !fallback.disabled && (source.confirmed || fallback.getAttribute?.('aria-disabled') !== 'true') ? fallback : heading.current;
+    destination?.focus();
+    destination?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
   };
 
-  const saveKey = editingAccount ? `edit:${editingAccount.id}` : 'create';
+  useEffect(() => {
+    if (scope !== null && focusStatement.current && origin.current?.trigger !== 'launch') heading.current?.focus();
+    focusStatement.current = false;
+  }, [scope]);
+
+  const request = target?.view === 'accounts' ? target : selectedAccountId;
+  const finishRequest = useCallback(() => {
+    const store = useAppStore.getState();
+    if (store.target !== target || store.selectedAccountId !== selectedAccountId) return;
+    entry?.filters.set('accounts.consumed', true);
+    if (selectedAccountId) store.setSelectedAccountId(null);
+    if (target?.view === 'accounts' && useAppStore.getState().target === target) store.clearTarget();
+  }, [entry, target, selectedAccountId]);
+  const chooseScope = (id: string | null) => {
+    finishRequest();
+    setMissing(false); setExpanded(null); setFocusId(null);
+    setScope(id);
+  };
+  const { filters, visible, rows, accountType, text, resetStatement } = useStatement(
+    accounts.rows, transactions.rows, categories.rows, scope, chooseScope, transactions.loading, transactions.error);
+  useEffect(() => {
+    if (!request) { requested.current = null; return; }
+    if (newTransactionRequested) return;
+    const store = useAppStore.getState();
+    if (store.target !== target || store.selectedAccountId !== selectedAccountId) return;
+    const intent: QuietTarget = typeof request === 'string' ? { view: 'accounts', id: request } : request;
+    const detail = !!(intent.id || intent.categoryId || intent.childId);
+    // Uma visita já resolvida tem escopo e filtros próprios. Uma busca interrompida
+    // antes do GET ainda precisa resolver o alvo, exceto se houve escolha explícita.
+    if (target && entry?.restoredTarget === target && entry.filters.get('accounts.consumed')) {
+      finishRequest(); return;
+    }
+    if (detail && !ready) return;
+    if (!detail || (intent.id && !accounts.rows.some(a => a.id === intent.id))) {
+      setScope(null);
+      setMissing(detail);
+      setExpanded(null); setFocusId(null);
+      finishRequest();
+      return;
+    }
+    if (requested.current !== request) {
+      requested.current = request;
+      focused.current = null;
+      setMissing(false);
+      setExpanded(null);
+      setFocusId(null);
+      setScope(intent.id ?? '');
+      resetStatement(intent.categoryId);
+      if (scope !== (intent.id ?? '')) return;
+    }
+    if (scope !== (intent.id ?? '') || loadingTx || transactions.error) return;
+    if (intent.childId) {
+      const child = transactions.rows.find(tx => tx.id === intent.childId && (!intent.id || tx.accountId === intent.id));
+      setMissing(!child);
+      setFocusId(child?.id ?? null);
+      if (!child) heading.current?.focus();
+    } else heading.current?.focus();
+    finishRequest();
+  }, [request, entry, ready, accounts.rows, newTransactionRequested, target, selectedAccountId, scope, setScope, loadingTx, transactions, resetStatement, finishRequest, setExpanded, setFocusId, setMissing]);
+
+  useEffect(() => {
+    if (!ready) return;
+    if (scope && !selected) { setScope(null); setMissing(true); }
+    if (editor?.kind === 'transaction' && !reconcileTransactionDraft(editor, accounts.rows, true)) {
+      queueMicrotask(() => { if (current.current === editor.session) close(); });
+    }
+  }, [ready, scope, selected, setScope, setMissing, accounts.rows, editor, close]);
+
+  const reads = useQuietReadState();
+  const readback = useRef<() => Promise<boolean>>(async () => false);
+  const retries = useRef(new Map<string, () => Promise<void>>());
+  const joining = useRef(false);
+  useLayoutEffect(() => {
+    // Ausência em uma lista válida é uma divergência de dados, não uma falha de transporte.
+    readback.current = () => reads.follow({
+      accounts: joining.current ? accounts.latest.current : accounts.load().then(Boolean),
+      month: joining.current ? monthly.latest.current : monthly.load().then(Boolean),
+      ...(scope === null ? {} : { detail: joining.current ? transactions.latest.current : transactions.load().then(Boolean) }),
+    });
+  });
+  const { latest: all } = accounts, { latest: monthRead } = monthly, { latest: detailRead } = transactions;
+  useEffect(() => {
+    setNotices(old => old.filter(n => blocked(n.status)));
+    reads.replace({ accounts: all.current, month: monthRead.current });
+    joining.current = true;
+    try { for (const retry of retries.current.values()) void retry(); }
+    finally { joining.current = false; }
+  }, [reads, all, monthRead, refreshCounter, entry]);
+  useEffect(() => {
+    reads.replace({ detail: scope === null ? Promise.resolve(true) : detailRead.current });
+  }, [reads, detailRead, scope, refreshCounter, entry]);
+
+  async function submit(opening: Opening, url: string, init: RequestInit, message: string, failure: string, pair?: string[]) {
+    const { key, session } = opening;
+    const isCurrent = () => current.current === session;
+    if (!isCurrent() || !useAppStore.getState().showValues || recovery || !tryAcquire(key)) return;
+    if (origin.current?.session === session) origin.current.submitted = true;
+    const action = createQuietAction();
+    let editOrigin: LocalContext | undefined;
+    const retry = async () => {
+      await action.getState().onReadback();
+      if (action.getState().status === 'checked' && isCurrent()) close();
+    };
+    const unsubscribe = action.subscribe(({ status }) => {
+      if (status === 'readback') retries.current.set(key, retry);
+      else retries.current.delete(key);
+      if (status === 'pending' || status === 'rejected') return;
+      setNotices(previous => [...previous.filter(n => n.key !== key && blocked(n.status)), { key, status, retry, pair, editOrigin }]);
+      if (status === 'saved' || status === 'checked') { release(key); unsubscribe(); }
+    });
+    let error = failure;
+    await action.getState().submit({
+      isCurrent,
+      async write() {
+        const response = await fetch(url, { ...init, headers: jsonHeaders });
+        if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+          const data = await response.json().catch(() => null);
+          if (isCurrent() && data?.code === 'INSUFFICIENT_BALANCE') setInsufficient(true);
+          if (typeof data?.error === 'string' && data.error) error = data.error;
+        }
+        return response;
+      },
+      read: () => readback.current(),
+      onConfirmed() {
+        const source = origin.current;
+        if (source?.session === session) {
+          const localAccount = opening.kind === 'account' && !!source.trigger && source.trigger !== 'launch';
+          if (opening.kind === 'deleteAccount') source.trigger = null;
+          if (opening.kind === 'deleteTransaction') {
+            source.trigger = source.scope === opening.accountId ? newTransactionButton.current : null;
+          }
+          source.localConfirmation = localAccount || (opening.kind === 'deleteTransaction' && !!source.trigger);
+          if (localAccount && opening.original) editOrigin = { entry: source.entry, scope: source.scope, locale: source.locale };
+          source.confirmed = source.localConfirmation || opening.kind === 'deleteAccount' || opening.kind === 'transfer'
+            || (opening.kind === 'transaction' && !opening.original);
+        }
+        if (opening.kind === 'deleteAccount' && opening.account.id === scope) {
+          // A lista ainda pode montar a linha excluída antes de terminar o GET.
+          lastAccount.current = null;
+          if (source) source.scope = null;
+          setScope(null);
+        }
+        if (opening.kind === 'deleteTransaction') setExpanded(null);
+        close();
+        toast.success(message);
+      },
+    });
+    if (action.getState().status === 'rejected') {
+      unsubscribe();
+      release(key);
+      if (isCurrent()) {
+        setRejected(true);
+        toast.error(/\d/.test(error) ? failure : error);
+      }
+    }
+  }
+
+  const openAccount = (acc?: Account) => {
+    focusStatement.current = true;
+    lastAccount.current = acc?.id ?? null;
+    chooseScope(acc?.id ?? '');
+    resetStatement();
+  };
+  const balanceInput = (value: number) => numberFmt(value, locale, { useGrouping: false, maximumFractionDigits: 2 });
+  const accountForm = (acc?: Account, trigger?: DialogTrigger) => {
+    const initialBalance = balanceInput(acc?.balance ?? 0);
+    begin({ kind: 'account', original: acc, initialBalance,
+      form: { name: acc?.name ?? '', type: acc?.type ?? 'CASH', balance: initialBalance, color: acc?.color ?? ACCOUNT_COLORS[0].value,
+        icon: acc?.icon ?? 'wallet', isActive: acc?.isActive ?? true } }, acc ? `edit:${acc.id}` : 'create', trigger);
+  };
+  const account = editor?.kind === 'account' ? editor : null;
+  const changeAccountForm = (changes: Partial<NonNullable<typeof account>['form']>) => {
+    if (!account || current.current !== account.session || !useAppStore.getState().showValues) return;
+    setEditor(latest => latest?.kind === 'account' && latest.session === account.session
+      ? { ...latest, form: { ...latest.form, ...changes } }
+      : latest);
+  };
+  const transfer = editor?.kind === 'transfer' ? editor : null;
+  const unavailable = account?.original ? accounts.rows.filter(a => a.id === account.original?.id).length !== 1
+    : !!transfer && unavailableTransfer(transfer.form, accounts.rows);
+  const dismissTransfer = (open: boolean) => {
+    const source = origin.current;
+    if (open || !transfer || current.current !== transfer.session || source?.session !== transfer.session) return;
+    if (!source.submitted && source.trigger !== 'launch' && source.trigger?.isConnected && sameContext(source) && useAppStore.getState().showValues
+      && accounts.isValid() && !unavailable && !recovery) {
+      cancelled.current = { entry, scope, locale, trigger: source.trigger, form: transfer.form };
+    }
+    close();
+  };
+  const listFeedback = useDialogListFeedback(!ready, unavailable, accounts.reading, accounts.load);
   const saveAccount = async () => {
-    if (!form.name.trim()) {
-      toast.error(t('errors.accountNameRequired'));
-      return;
-    }
-    if (!tryAcquire(saveKey)) return;
-    const opening = accountOpening.current;
-    try {
-      const body = { ...form, balance: parseFloat(form.balance) || 0 };
-      if (editingAccount) {
-        const res = await fetch('/api/accounts', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: editingAccount.id, ...body }),
-        });
-        if (!res.ok) { const d = await res.json().catch(() => ({})); toast.error(d.error || t('errors.updateAccount')); return; }
-        toast.success(t('toasts.accountUpdated'));
-      } else {
-        const res = await fetch('/api/accounts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        if (!res.ok) { const d = await res.json().catch(() => ({})); toast.error(d.error || t('errors.createAccount')); return; }
-        toast.success(t('toasts.accountCreated'));
-      }
-      if (accountOpening.current === opening) setShowAccountDialog(false);
-      fetchAccounts();
-      fetchMonthlyStats();
-    } catch {
-      toast.error(t('errors.saveAccount'));
-    } finally {
-      release(saveKey);
-    }
+    if (!account) return;
+    const { form, original } = account;
+    if (!form.name.trim()) { toast.error(t('errors.accountNameRequired')); return; }
+    const { balance: input, name, type, isActive, color, icon } = form;
+    const amount = !input && !original ? 0 : accountAmount(input.replace(/^-/, ''), locale);
+    const changed = !original || input !== account.initialBalance;
+    if (changed && amount === null) { toast.error(t('statement.invalidBalance')); return; }
+    if (original && (listFeedback || !accounts.isValid())) return;
+    const body = {
+      id: original?.id,
+      ...(name.trim() !== original?.name.trim() && { name: name.trim() }),
+      ...(type !== original?.type && { type }),
+      ...(isActive !== original?.isActive && { isActive }),
+      ...(color !== original?.color && { color }),
+      ...(!original && { icon }),
+      ...(changed && amount !== null && { balance: input.startsWith('-') ? -amount : amount }),
+    };
+    await submit(account, '/api/accounts', { method: original ? 'PUT' : 'POST', body: JSON.stringify(body) },
+      t(original ? 'toasts.accountUpdated' : 'toasts.accountCreated'), t(original ? 'errors.updateAccount' : 'errors.createAccount'));
   };
-
-  const deleteAccount = async (id: string) => {
-    const key = `delete:${id}`;
-    if (!tryAcquire(key)) return;
-    const opening = deleteOpening.current;
-    try {
-      const res = await fetch('/api/accounts', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-      if (!res.ok) { const d = await res.json().catch(() => ({})); toast.error(d.error || t('errors.deleteAccount')); return; }
-      toast.success(t('toasts.accountDeleted'));
-      if (deleteOpening.current === opening) {
-        dialogReturn.current = null;
-        setShowDeleteDialog(null);
-      }
-      if (liveDraft.current?.accountId === id) setDraft(null);
-      setSelectedAccountId((current) => current === id ? null : current);
-      fetchAccounts();
-      fetchMonthlyStats();
-    } catch {
-      toast.error(t('errors.deleteAccount'));
-    } finally {
-      release(key);
-    }
+  const openTransaction = (id: string, trigger?: DialogTrigger, tx?: Transaction) => {
+    if (tx?.type === 'TRANSFER' || !accounts.rows.some(a => a.id === id && (tx || a.isActive))) return;
+    const initialAmount = tx ? String(tx.amount).replace('.', locale === 'en' ? '.' : ',') : '';
+    begin({ kind: 'transaction', original: tx, accountId: id, initialAmount, data: {
+      type: tx?.type ?? 'EXPENSE', amount: initialAmount,
+      description: tx?.description ?? '', notes: tx?.notes ?? '', categoryId: tx?.category?.id ?? tx?.categoryId ?? '', date: tx ? statementDay(tx) : purchaseDateForInput(),
+    } }, tx ? `tx-edit:${tx.id}` : `transaction:${id}`, trigger);
   };
-
+  const draft = editor?.kind === 'transaction' ? editor : null;
+  const bound = accounts.rows.find(a => a.id === draft?.accountId);
+  // A criação depende da conta, não do extrato. A edição também exige a linha consultada.
+  const originalTx = draft?.original;
+  const accountIssue = !ready ? t('errors.loadAccounts')
+    : bound && !bound.isActive && bound.id !== originalTx?.accountId ? t('statement.inactiveTransaction') : null;
+  const transactionIssue = accountIssue ?? (originalTx && (transactions.error || loadingTx) ? t('errors.loadTransactions') : null);
+  // Um Float histórico pode ter mais de duas casas. Só interpretar uma nova entrada monetária.
+  const amount = draft && (draft.original && draft.data.amount === draft.initialAmount
+    ? draft.original.amount : accountAmount(draft.data.amount, locale));
   const saveTransaction = async () => {
-    const draft = liveDraft.current;
-    if (!draft || draft.session !== activeDraft?.session) return;
-    const eligible = transactionDraftForAccount(draft, selectedAccountId, confirmedAccounts.current);
-    if (!eligible) return;
-    if (!eligible.data.description.trim()) {
-      toast.error(t('errors.descriptionRequired'));
-      return;
+    if (!draft || transactionIssue || !bound || !transactionDraftForAccount(draft, bound.id, accounts.rows)) return;
+    const { original, data } = draft;
+    if (!data.description.trim()) { toast.error(t('errors.descriptionRequired')); return; }
+    if (!amount || amount < 0) { toast.error(t('errors.amountPositive')); return; }
+    if (!data.date) { toast.error(t('statement.range')); return; }
+    if (!['INCOME', 'EXPENSE'].includes(data.type)) return;
+    if (original && !transactions.rows.some(tx => tx.id === original.id && tx.type === original.type && tx.amount === original.amount && tx.accountId === original.accountId)) {
+      toast.error(t('statement.unavailable')); return;
     }
-    const parsedAmount = parseFloat(eligible.data.amount);
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      toast.error(t('errors.amountPositive'));
-      return;
-    }
-    const key = `transaction:${eligible.accountId}`;
-    if (!tryAcquire(key)) return;
-    try {
-      const body = {
-        ...eligible.data,
-        description: eligible.data.description.trim(),
-        amount: parsedAmount,
-        accountId: eligible.accountId,
-      };
-      const res = await fetch('/api/transactions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        toast.error(t('errors.createTransaction'));
-        return;
-      }
-      toast.success(t('toasts.transactionCreated'));
-      if (liveDraft.current?.session === draft.session) setDraft(null);
-      setTransactionRefresh((current) => current + 1);
-      fetchAccounts();
-      fetchMonthlyStats();
-    } catch {
-      toast.error(t('errors.createTransaction'));
-    } finally {
-      release(key);
-    }
+    const { categoryId, date, notes, type, description } = data;
+    const body = original ? {
+      id: original.id,
+      ...(type !== original.type && { type }),
+      ...(amount !== original.amount && { amount }),
+      ...(description.trim() !== original.description.trim() && { description: description.trim() }),
+      ...(notes !== (original.notes ?? '') && { notes }),
+      ...(bound.id !== original.accountId && { accountId: bound.id }),
+      ...(date !== statementDay(original) && { date }),
+      ...(categoryId !== (original.category?.id ?? original.categoryId ?? '') && { categoryId: categoryId || null }),
+    } : { ...data, amount, description: description.trim(), accountId: bound.id };
+    await submit(draft, '/api/transactions', { ...(original ? { method: 'PUT' } : { method: 'POST' }), body: JSON.stringify(body) },
+      t(original ? 'toasts.transactionUpdated' : 'toasts.transactionCreated'), t(original ? 'errors.updateTransaction' : 'errors.createTransaction'));
   };
-
-  const openEditTransaction = (tx: Transaction) => {
-    ++editTxOpening.current;
-    setEditingTransaction(tx);
-    setEditTxForm({
-      type: tx.type,
-      amount: String(tx.amount),
-      description: tx.description,
-      date: purchaseDateForInput(tx.date),
-      categoryId: tx.category?.id ?? tx.categoryId ?? '',
-      notes: tx.notes ?? '',
-    });
-  };
-
-  const saveEditedTransaction = async () => {
-    if (!editingTransaction || !selectedAccount) return;
-    if (!editTxForm.description.trim()) {
-      toast.error(t('errors.descriptionRequired'));
-      return;
-    }
-    const parsedAmount = parseFloat(editTxForm.amount);
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      toast.error(t('errors.amountPositive'));
-      return;
-    }
-    const key = `tx-edit:${editingTransaction.id}`;
-    if (!tryAcquire(key)) return;
-    const opening = editTxOpening.current;
-    try {
-      const res = await fetch('/api/transactions', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: editingTransaction.id,
-          type: editTxForm.type,
-          amount: parsedAmount,
-          description: editTxForm.description.trim(),
-          date: editTxForm.date,
-          // Omitir o vínculo não editado também preserva associações legadas incompatíveis.
-          ...(editTxForm.categoryId !== (editingTransaction.category?.id ?? editingTransaction.categoryId ?? '') && {
-            categoryId: editTxForm.categoryId || null,
-          }),
-          notes: editTxForm.notes,
-          accountId: selectedAccount.id,
-        }),
-      });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        toast.error(d.error || t('errors.updateTransaction'));
-        return;
-      }
-      toast.success(t('toasts.transactionUpdated'));
-      if (editTxOpening.current === opening) setEditingTransaction(null);
-      setTransactionRefresh((current) => current + 1);
-      fetchAccounts();
-      fetchMonthlyStats();
-    } catch {
-      toast.error(t('errors.updateTransaction'));
-    } finally {
-      release(key);
-    }
-  };
-
-  const deleteTransaction = async (id: string) => {
-    const key = `tx-delete:${id}`;
-    if (!tryAcquire(key)) return;
-    const opening = deleteTxOpening.current;
-    try {
-      const res = await fetch(`/api/transactions?id=${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        toast.error(d.error || t('errors.deleteTransaction'));
-        return;
-      }
-      toast.success(t('toasts.transactionDeleted'));
-      if (deleteTxOpening.current === opening) setDeletingTransaction(null);
-      setTransactionRefresh((current) => current + 1);
-      fetchAccounts();
-      fetchMonthlyStats();
-    } catch {
-      toast.error(t('errors.deleteTransaction'));
-    } finally {
-      release(key);
-    }
-  };
-
   const saveTransfer = async () => {
-    if (!tryAcquire('transfer')) return;
-    const opening = transferOpening.current;
-    try {
-      const body = {
-        fromAccountId: transferForm.fromAccountId,
-        toAccountId: transferForm.toAccountId,
-        amount: parseFloat(transferForm.amount),
-        date: transferForm.date,
-        description: transferForm.description || undefined,
-      };
-
-      const res = await fetch('/api/transfer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        toast.error(data?.error || t('errors.transferFailed'));
-        return;
-      }
-
-      toast.success(t('toasts.transferSuccess'));
-      if (transferOpening.current === opening) {
-        setShowTransferDialog(false);
-        setTransferForm({
-          fromAccountId: '',
-          toAccountId: '',
-          amount: '',
-          date: new Date().toISOString().split('T')[0],
-          description: '',
-        });
-      }
-      fetchAccounts();
-      fetchMonthlyStats();
-      setTransactionRefresh((current) => current + 1);
-    } catch {
-      toast.error(t('errors.transferError'));
-    } finally {
-      release('transfer');
+    if (!transfer || listFeedback || !accounts.isValid()) return;
+    const { fromAccountId, toAccountId, amount: value, date, description } = transfer.form;
+    const from = active.find(a => a.id === fromAccountId);
+    const parsed = accountAmount(value, locale);
+    if (!from || !active.some(a => a.id === toAccountId) || fromAccountId === toAccountId || !parsed || parsed > from.balance || !date || insufficient) return;
+    await submit(transfer, '/api/transfer', { method: 'POST', body: JSON.stringify({ fromAccountId, toAccountId, amount: parsed, date, description: description.trim() || undefined }) },
+      t('toasts.transferSuccess'), t('errors.transferFailed'), [fromAccountId, toAccountId]);
+  };
+  const deletion = editor?.kind === 'deleteAccount' || editor?.kind === 'deleteTransaction' ? editor : null;
+  const deletingTx = deletion?.kind === 'deleteTransaction' ? deletion.tx : null;
+  const deletingAccount = deletion?.kind === 'deleteAccount' ? accounts.rows.find(a => a.id === deletion.account.id)
+    : deletion && accounts.rows.find(a => a.id === deletion.accountId);
+  const remove = async () => {
+    if (!deletion || !deletingAccount || !ready || (deletingTx && transactions.error)) return;
+    if (deletingTx && !transactions.rows.some(tx => tx.id === deletingTx.id && tx.type !== 'TRANSFER' && tx.type === deletingTx.type
+      && tx.amount === deletingTx.amount && tx.accountId === deletingTx.accountId)) { toast.error(t('statement.unavailable')); return; }
+    const id = deletingTx?.id ?? deletingAccount.id;
+    await submit(deletion, deletingTx ? `/api/transactions?id=${encodeURIComponent(id)}` : '/api/accounts',
+      { method: 'DELETE', body: JSON.stringify({ id }) }, t(deletingTx ? 'toasts.transactionDeleted' : 'toasts.accountDeleted'),
+      t(deletingTx ? 'errors.deleteTransaction' : 'errors.deleteAccount'));
+  };
+  const notice = (n: Notice) => {
+    const pair = n.pair?.map(id => accounts.rows.find(a => a.id === id));
+    if (ready && (n.status === 'saved' || n.status === 'checked') && pair?.some(a => !a)) {
+      return <p key={n.key} className="quiet-feedback text-[var(--ds-accent-warning)]" role="alert">
+        {t(n.status === 'saved' ? 'statement.transferSaved' : 'statement.transferUnconfirmed')} {t('statement.accountMissing')}
+      </p>;
     }
+    return <QuietFeedback key={n.key} status={n.status} onReadback={n.retry} lastReading={accounts.rows.length > 0}
+      detail={n.status === 'saved' && ready && pair?.map(a => a && <p key={a.id}>{a.name} · <QuietAmount value={a.balance} /></p>)} />;
   };
-
-  const restoreFocusAfterLaunch = (event: Event) => {
-    event.preventDefault();
-    launchDialog.current = null;
-    onLaunchClose();
+  const reconcile = recovery && editor?.key === recovery.key ? notice(recovery) : null;
+  const dismiss = () => { if (editor && current.current === editor.session) close(); };
+  const shell = { pending: busy && !reconcile, rejected, onOpenChange: (next: boolean) => { if (!next) dismiss(); },
+    onCloseAutoFocus: restore, closeLabel: t('actions.closeDialog') };
+  const retry = (message: string, load: () => Promise<unknown>, ref?: React.Ref<HTMLButtonElement>) => <div role="alert" className="quiet-actions mb-4 text-sm">
+    <p className="text-destructive">{message}</p><Button ref={ref} variant="outline" onClick={() => void load()}>{t('actions.retry')}</Button>
+  </div>;
+  const footer = (label: string, kind: 'account' | 'transaction') => {
+    const disabled = busy || !!recovery || (kind === 'transaction' ? !!transactionIssue : !!account?.original && !!listFeedback);
+    return <>
+      <Button data-dialog-cancel variant="outline" onClick={dismiss}>{t('actions.cancel')}</Button>
+      {reconcile ?? <Button disabled={disabled} aria-disabled={disabled}
+        onClick={kind === 'account' ? saveAccount : saveTransaction}>{label}</Button>}
+    </>;
   };
-
-  const restoreDialogFocus = (event: Event) => {
-    event.preventDefault();
-    const trigger = dialogReturn.current;
-    dialogReturn.current = null;
-    (trigger?.isConnected ? trigger : newAccountButton.current)?.focus();
-  };
-
+  const openCSV = (trigger: HTMLButtonElement) => begin({ kind: 'csv', scope, rows, accountName: selected?.name }, 'csv', trigger);
+  const csv = editor?.kind === 'csv' ? editor : null;
+  const allCSV = csv?.scope === null;
+  const validCSV = !!csv && csv.scope === scope && ready && (!csv.scope || !!selected) &&
+    (allCSV || (!loadingTx && !transactions.error && csv.rows.length > 0));
+  const activeCSV = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    activeCSV.current = validCSV && showValues ? csv.session : null;
+    return () => { activeCSV.current = null; };
+  }, [csv, validCSV, showValues]);
   useEffect(() => {
-    if (selectedAccountId) {
-      if (!launchDialog.current) detailBack.current?.focus();
-    } else if (detailReturn.current) {
-      const buttons = Array.from(accountList.current?.querySelectorAll<HTMLButtonElement>('[data-account-detail]') ?? []);
-      (buttons.find((button) => button.dataset.accountDetail === detailReturn.current) ?? newAccountButton.current)?.focus();
-      detailReturn.current = null;
-    }
-  }, [selectedAccountId]);
+    if (csv && !validCSV) queueMicrotask(() => { if (current.current === csv.session) close(); });
+  }, [csv, validCSV, close]);
+  const download = () => {
+    if (!csv || current.current !== csv.session || activeCSV.current !== csv.session || !useAppStore.getState().showValues) return;
+    if (csv.scope === null) window.open('/api/export?type=transactions&format=csv', '_blank', 'noopener');
+    else downloadStatement(csv.rows, locale, t);
+    close();
+  };
+  const finishPicker = () => {
+    if (origin.current?.session !== pickerSession || !useAppStore.getState().newTransactionRequested) return false;
+    if (!retirePicker()) return false;
+    clearLaunch();
+    return true;
+  };
+  const dialogs = showValues && <>
+    {/* A lista pode chegar antes do mês ou do extrato. Só a operação libera begin. */}
+    <AccountPicker open={newTransactionRequested} loading={accounts.loading} loadFailed={accounts.error} accounts={active}
+      recovery={recovery?.status} onRetry={recovery?.retry ?? accounts.load} onClose={finishPicker}
+      onCreateAccount={() => { if (finishPicker()) accountForm(undefined, 'launch'); }}
+      onSelectAccount={a => { if (finishPicker()) { openAccount(a); openTransaction(a.id, 'launch'); } }}
+      onCloseAutoFocus={event => restore(event, pickerSession)} />
+    <FinanceFormDialogShell {...shell} open={!!account}
+      title={t(account?.original ? 'accountForm.editTitle' : 'accountForm.createTitle')}
+      description={t(account?.original ? 'accountForm.editDescription' : 'accountForm.createDescription')}
+      footer={footer(t(account?.original ? 'actions.update' : 'actions.create'), 'account')}>
+      {account?.original && !busy && !recovery && listFeedback}
+      {account && <fieldset disabled={!!reconcile} className="quiet-filter-fields [&>div]:grid [&>div]:gap-2">
+        <div className="col-span-full"><Label htmlFor="account-name">{t('accountForm.nameLabel')}</Label>
+          <Input id="account-name" value={account.form.name} placeholder={t('accountForm.namePlaceholder')}
+            onChange={e => changeAccountForm({ name: e.target.value })} /></div>
+        <div><Label htmlFor="account-type">{t('accountForm.typeLabel')}</Label>
+          <Select value={account.form.type} onValueChange={type => changeAccountForm({ type })}>
+            <SelectTrigger id="account-type" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>{ACCOUNT_TYPE_KEYS.map(key => <SelectItem key={key} value={key}>{accountType(key)}</SelectItem>)}</SelectContent>
+          </Select></div>
+        <div><Label htmlFor="account-active">{t('statement.status')}</Label>
+          <select id="account-active" className="min-h-11 rounded-lg border px-2" value={account.form.isActive ? 'active' : 'inactive'}
+            onChange={e => changeAccountForm({ isActive: e.target.value === 'active' })}>
+            <option value="active">{t('statement.active')}</option><option value="inactive">{t('statement.inactive')}</option>
+          </select></div>
+        <div className="col-span-full"><Label htmlFor="account-balance">{t(account.original ? 'detail.currentBalance' : 'accountForm.balanceLabel')}</Label>
+          <Input id="account-balance" inputMode="decimal" value={account.form.balance}
+            onChange={e => changeAccountForm({ balance: e.target.value })} />
+          <p className="text-xs text-muted-foreground">{t('statement.balanceEffect')}</p></div>
+        <div className="col-span-full"><p id="account-color" className="text-sm font-medium">{t('accountForm.colorLabel')}</p>
+          <div role="group" aria-labelledby="account-color" className="quiet-actions">
+            {ACCOUNT_COLORS.map(({ value, key }) => <button key={key} type="button" aria-label={t(`colors.${key}`)}
+              aria-pressed={account.form.color === value} className="grid size-11 place-items-center rounded-lg aria-pressed:outline-2"
+              onClick={() => changeAccountForm({ color: value })}>
+              <span className="size-7 rounded-full" style={{ backgroundColor: value }} />
+            </button>)}
+          </div></div>
+      </fieldset>}
+    </FinanceFormDialogShell>
+    <AccountTransferDialog {...shell} open={!!transfer} onOpenChange={dismissTransfer} form={transfer?.form ?? emptyTransfer()} accounts={active}
+      recovery={reconcile} listFeedback={transfer && !busy && !recovery && listFeedback} insufficient={insufficient} onCreate={() => accountForm()}
+      onFieldChange={(field, value) => {
+        if (!transfer || current.current !== transfer.session) return;
+        setEditor({ ...transfer, form: { ...transfer.form, [field]: value } });
+        setInsufficient(false);
+      }} onSubmit={saveTransfer} />
+    <FinanceFormDialogShell {...shell} open={!!draft && !newTransactionRequested}
+      title={t(draft?.original ? 'transactionDialog.editTitle' : 'transactionDialog.createTitle')}
+      description={t('transactionDialog.help')}
+      footer={footer(t(draft?.original ? 'actions.save' : 'actions.register'), 'transaction')}>
+      {draft && bound && <fieldset disabled={!!reconcile} className="min-w-0 space-y-4">
+        <p className="wrap-anywhere text-sm text-muted-foreground">
+          {t(draft.original ? 'transactionDialog.editDescription' : 'transactionDialog.createDescription', { account: bound.name })}
+        </p>
+        {draft.original && <label className="grid gap-2 text-sm">{t('statement.account')}
+          <select className="min-h-11 w-full rounded-lg border px-2" value={bound.id} onChange={e => setEditor({ ...draft, accountId: e.target.value })}>
+            {accounts.rows.filter(a => a.isActive || a.id === draft.original?.accountId).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select></label>}
+        <AccountTransactionFields mode={draft.original ? 'edit' : 'create'} value={draft.data} categories={categories.rows}
+          onChange={data => setEditor({ ...draft, data })} />
+        {transactionIssue && !busy && !recovery && retry(transactionIssue, accountIssue ? accounts.load : transactions.load)}
+        {!transactionIssue && !!amount && <div aria-live="polite" className="rounded-lg bg-muted p-3 text-sm">
+          <p>{t('statement.preview')}</p>
+          {accounts.rows.filter(a => a.id === bound.id || a.id === draft.original?.accountId).map(a => <p key={a.id}>{a.name} · <QuietAmount value={a.balance
+            - (draft.original && a.id === draft.original.accountId ? movement(draft.original) : 0)
+            + (a.id === bound.id ? (draft.data.type === 'EXPENSE' ? -amount : amount) : 0)} /></p>)}
+        </div>}
+      </fieldset>}
+    </FinanceFormDialogShell>
+    <FinanceConfirmationDialogShell {...shell} open={!!deletion}
+      title={deletingTx ? t('transactionDialog.deleteTitle') : t('deleteAccountDialog.title')}
+      description={deletingAccount ? deletingTx ? <>{deletingTx.description} · {currencyFmt(deletingTx.amount, locale)}<br />
+        {t('transactionDialog.deleteDescription', { account: deletingAccount.name })}<br />{t('statement.afterDelete')} <QuietAmount value={deletingAccount.balance - movement(deletingTx)} /></>
+        : <>{deletingAccount.name} · {currencyFmt(deletingAccount.balance, locale)}<br />{t('deleteAccountDialog.description')}<br />
+          {deletingAccount._count && t('statement.links', { count: numberFmt(Object.values(deletingAccount._count).reduce((sum, n) => sum + n, 0), locale) })}</>
+        : t('statement.unavailable')}
+      footer={<><AlertDialogCancel>{t('actions.cancel')}</AlertDialogCancel>
+        {reconcile ?? <AlertDialogAction disabled={!ready || !deletingAccount || busy || (!!deletingTx && transactions.error)} aria-disabled={busy}
+          onClick={event => { event.preventDefault(); void remove(); }}
+          className="bg-destructive text-[var(--ds-destructive-fg)] hover:bg-destructive hover:underline">{t('actions.delete')}</AlertDialogAction>}</>} />
+    <FinanceFormDialogShell open={validCSV} onOpenChange={shell.onOpenChange} onCloseAutoFocus={restore}
+      title={allCSV ? quick('transactionCsv') : t('statement.csv')} description={t('statement.exportDetail')}
+      footer={<><Button variant="outline" onClick={dismiss}>{t('actions.cancel')}</Button>
+        <Button disabled={!validCSV} onClick={download}>{t('statement.download')}</Button></>}>
+      {csv && !allCSV && <>{t('list.transactionCount', { count: csv.rows.length })} · </>}{csv?.accountName ?? t('statement.allAccounts')} · BRL
+    </FinanceFormDialogShell>
+  </>;
 
-  const chooser = (
-    <AccountPicker
-      open={newTransactionRequested}
-      loading={loading}
-      loadFailed={accountsLoadFailed}
-      accounts={accounts}
-      onRetry={() => {
-        setLoading(true);
-        void fetchAccounts();
-      }}
-      onCreateAccount={() => {
-        launchDialog.current = 'account';
-        clearNewTransactionRequest();
-        openNewAccount();
-      }}
-      onSelectAccount={(account) => {
-        launchDialog.current = 'transaction';
-        clearNewTransactionRequest();
-        openAccount(account);
-        openTransaction(account.id);
-      }}
-      onClose={clearNewTransactionRequest}
-      onCloseAutoFocus={(event) => {
-        event.preventDefault();
-        if (!launchDialog.current) onLaunchClose();
-      }}
-    />
-  );
-
-  const withChooser = (content: ReactNode) => <>{chooser}{content}</>;
-
-  const resolveAccountTypeLabel = (type: string) =>
-    (ACCOUNT_TYPE_KEYS as readonly string[]).includes(type) ? t(`accountTypes.${type}`) : type;
-
-  if (loading) {
-    return withChooser(
-      <div role="status" className="space-y-4">
-        <p className="text-sm text-muted-foreground">{t('loading')}</p>
-        <Skeleton aria-hidden="true" className="h-24 rounded-xl motion-reduce:animate-none" />
-        <Skeleton aria-hidden="true" className="h-40 rounded-xl motion-reduce:animate-none" />
-      </div>
-    );
-  }
-
-  if (selectedAccount) {
-    return withChooser(
-      <div className="min-w-0 space-y-5">
-        <header className="space-y-3">
-          <Button ref={detailBack} variant="ghost" className="min-h-11" onClick={() => setSelectedAccountId(null)}>
-            <ArrowLeft aria-hidden="true" /> {t('actions.backToAccounts')}
-          </Button>
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm text-muted-foreground">{resolveAccountTypeLabel(selectedAccount.type)}</p>
-              <h2 className="wrap-anywhere text-2xl font-semibold tracking-tight">{selectedAccount.name}</h2>
-            </div>
-            <Button ref={transactionButton} className="min-h-11" onClick={() => openTransaction(selectedAccount.id)} aria-label={t('actions.newTransaction')}>
-              <Plus aria-hidden="true" /> {t('actions.newTransaction')}
-            </Button>
-          </div>
-        </header>
-        <dl aria-label={t('detail.ariaLabel')} className={accountStrip}>
-          <FinanceMetric variant="strip" label={t('detail.currentBalance')} value={currencyFmt(selectedAccount.balance, locale)} />
-          <FinanceMetric variant="strip" label={t('detail.listIncome')} value={currencyFmt(accountStats.income, locale)} />
-          <FinanceMetric variant="strip" label={t('detail.listExpense')} value={currencyFmt(accountStats.expense, locale)} />
-          <FinanceMetric variant="strip" label={t('detail.listCount')} value={accountStats.count} />
-        </dl>
-
-        <section aria-labelledby="account-transactions" className={accountPanel}>
-          <h3 id="account-transactions" className="border-b border-border px-4 py-3 font-semibold">{t('detail.transactionsTitle')}</h3>
-          {txLoading ? (
-            <p role="status" className="px-4 py-6 text-sm text-muted-foreground">{t('detail.loadingTransactions')}</p>
-          ) : txError ? (
-            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-4 py-6 text-sm">
-              <p className="text-destructive">{t('errors.loadTransactions')}</p>
-              <Button variant="outline" className="min-h-11" onClick={() => void fetchTransactions(selectedAccount.id)}>
-                {t('actions.retry')}
-              </Button>
-            </div>
-          ) : transactions.length === 0 ? (
-            <p className="px-4 py-6 text-sm text-muted-foreground">{t('detail.emptyTransactions')}</p>
-          ) : (
-            <ul aria-labelledby="account-transactions" className="divide-y divide-border">
-              {transactions.map((tx) => (
-                <FinanceRow
-                  key={tx.id}
-                  variant="default"
-                  tone={tx.type === 'INCOME' ? 'positive' : tx.type === 'TRANSFER' ? 'neutral' : 'negative'}
-                  description={tx.description}
-                  metadata={`${tx.type === 'INCOME' ? t('detail.incomeType') : tx.type === 'TRANSFER' ? t('detail.transferType') : t('detail.expenseType')} · ${dateFmt(tx.date, locale)}${tx.category ? ` · ${tx.category.name}` : ''}`}
-                  amount={tx.amount}
-                >
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-11"
-                    aria-label={t('detail.editTransactionAria', { description: tx.description })}
-                    onClick={(event) => { txActionOrigin.current = event.currentTarget; openEditTransaction(tx); }}
-                  >
-                    <Pencil aria-hidden="true" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={t('detail.deleteTransactionAria', { description: tx.description })}
-                    className="size-11 text-destructive hover:text-destructive"
-                    onClick={(event) => {
-                      txActionOrigin.current = event.currentTarget;
-                      ++deleteTxOpening.current;
-                      setDeletingTransaction(tx);
-                    }}
-                  >
-                    <Trash2 aria-hidden="true" />
-                  </Button>
-                </FinanceRow>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        {/* New Transaction Dialog */}
-        <Dialog open={!!activeDraft && !newTransactionRequested} onOpenChange={(open) => { if (!open) closeTransaction(); }}>
-          {txForm && (
-            <DialogContent
-              showCloseButton={false}
-              className="max-h-[calc(100dvh-2rem)] overflow-y-auto motion-reduce:animate-none"
-              onCloseAutoFocus={(event) => {
-                if (launchDialog.current === 'transaction') {
-                  restoreFocusAfterLaunch(event);
-                } else if (transactionButton.current) {
-                  event.preventDefault();
-                  transactionButton.current.focus();
-                }
-              }}
-            >
-              <DialogHeader className="relative pr-10 text-left">
-                <DialogClose asChild>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label={t('actions.closeDialog')}
-                    className="absolute right-0 top-0"
-                  >
-                    <X aria-hidden="true" />
-                  </Button>
-                </DialogClose>
-                <DialogTitle>{t('transactionDialog.createTitle')}</DialogTitle>
-                <DialogDescription>
-                  {t('transactionDialog.createDescription', { account: selectedAccount.name })}
-                </DialogDescription>
-              </DialogHeader>
-              <AccountTransactionFields mode="create" value={txForm} onChange={setTxForm} categories={categories} />
-              <DialogFooter>
-                <Button
-                  variant="outline"
-                  onClick={closeTransaction}
-                >
-                  {t('actions.cancel')}
-                </Button>
-                <Button aria-disabled={pending.has(`transaction:${selectedAccount.id}`)} onClick={saveTransaction}>{t('actions.register')}</Button>
-              </DialogFooter>
-            </DialogContent>
-          )}
-        </Dialog>
-
-        {/* Edit Transaction Dialog */}
-        <Dialog open={!!editingTransaction} onOpenChange={(open) => { if (!open) { ++editTxOpening.current; setEditingTransaction(null); } }}>
-          {editingTransaction && (
-            <DialogContent
-              showCloseButton={false}
-              className="max-h-[calc(100dvh-2rem)] overflow-y-auto motion-reduce:animate-none"
-              onCloseAutoFocus={(event) => {
-                event.preventDefault();
-                const origin = txActionOrigin.current;
-                txActionOrigin.current = null;
-                (origin?.isConnected ? origin : transactionButton.current)?.focus();
-              }}
-            >
-              <DialogHeader className="relative pr-10 text-left">
-                <DialogClose asChild>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label={t('actions.closeDialog')}
-                    className="absolute right-0 top-0"
-                  >
-                    <X aria-hidden="true" />
-                  </Button>
-                </DialogClose>
-                <DialogTitle>{t('transactionDialog.editTitle')}</DialogTitle>
-                <DialogDescription>{t('transactionDialog.editDescription', { account: selectedAccount.name })}</DialogDescription>
-              </DialogHeader>
-              <AccountTransactionFields mode="edit" value={editTxForm} onChange={setEditTxForm} categories={categories} />
-              <DialogFooter>
-                <Button variant="outline" onClick={() => { ++editTxOpening.current; setEditingTransaction(null); }}>{t('actions.cancel')}</Button>
-                <Button aria-disabled={pending.has(`tx-edit:${editingTransaction.id}`)} onClick={() => void saveEditedTransaction()}>{t('actions.save')}</Button>
-              </DialogFooter>
-            </DialogContent>
-          )}
-        </Dialog>
-
-        {/* Delete Transaction Dialog */}
-        <AlertDialog open={!!deletingTransaction} onOpenChange={(open) => { if (!open) { ++deleteTxOpening.current; setDeletingTransaction(null); } }}>
-          <AlertDialogContent
-            className={dialogSurface}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              const origin = txActionOrigin.current;
-              txActionOrigin.current = null;
-              (origin?.isConnected ? origin : transactionButton.current)?.focus();
-            }}
-          >
-            <AlertDialogHeader>
-              <AlertDialogTitle>{t('transactionDialog.deleteTitle')}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {t('transactionDialog.deleteDescription', { account: selectedAccount.name })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t('actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                aria-disabled={deletingTransaction ? pending.has(`tx-delete:${deletingTransaction.id}`) : false}
-                onClick={(event) => {
-                  event.preventDefault();
-                  if (deletingTransaction) void deleteTransaction(deletingTransaction.id);
-                }}
-                className="bg-destructive text-[var(--ds-destructive-fg)] hover:bg-destructive hover:underline"
-              >
-                {t('actions.delete')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      </div>
-    );
-  }
-
-  return withChooser(
-    <div className="min-w-0 space-y-5">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-semibold tracking-tight">{t('title')}</h2>
-          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" className="min-h-11" aria-label={t('actions.transfer')} onClick={(event) => { dialogReturn.current = event.currentTarget; setShowTransferDialog(true); }}>
-            <ArrowLeftRight aria-hidden="true" /> {t('actions.transfer')}
-          </Button>
-          <Button ref={newAccountButton} className="min-h-11" onClick={(event) => { dialogReturn.current = event.currentTarget; openNewAccount(); }}>
-            <Plus aria-hidden="true" /> {t('actions.newAccount')}
-          </Button>
-        </div>
-      </header>
-
-      {accountsLoadFailed && (
-        <div className={`${accountPanel} flex flex-wrap items-center justify-between gap-2 p-4 text-sm`}>
-          <p role="alert">{t('errors.loadAccounts')}</p>
-          <Button variant="outline" className="min-h-11" onClick={() => void fetchAccounts()}>{t('actions.retry')}</Button>
-        </div>
-      )}
-      {(!accountsLoadFailed || accounts.length > 0) && (
-        <>
-          <dl aria-label={t('summary.ariaLabel')} className={accountStrip}>
-            <FinanceMetric variant="strip" label={t('summary.totalBalance')} value={currencyFmt(summary.totalPatrimonio, locale)} />
-            <FinanceMetric variant="strip" label={t('summary.monthIncome')} value={currencyFmt(monthIncome, locale)} />
-            <FinanceMetric variant="strip" label={t('summary.monthExpense')} value={currencyFmt(monthExpense, locale)} />
-            <FinanceMetric variant="strip" label={t('summary.totalAccounts')} value={summary.accountCount} />
-          </dl>
-          <section aria-labelledby="account-list" className={accountPanel}>
-            <h3 id="account-list" className="border-b border-border px-4 py-3 font-semibold">{t('list.title')}</h3>
-            {accounts.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-muted-foreground">{t('list.empty')}</p>
-            ) : (
-              <ul ref={accountList} aria-label={t('list.title')} className="divide-y divide-border">
-                {accounts.map((acc) => {
-                  const Icon = typeIcons[acc.type] || Wallet;
-                  const txCount = acc._count?.transactions || 0;
-                  return (
-                    <li key={acc.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-4 py-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,auto)_auto] sm:gap-x-4">
-                      <Button type="button" variant="ghost" aria-label={t('list.openAccountAria', { name: acc.name })} onClick={() => { detailReturn.current = acc.id; openAccount(acc); }} data-account-detail={acc.id} className="col-span-2 h-auto min-h-11 min-w-0 justify-start whitespace-normal px-0 text-left sm:col-span-1">
-                        <Icon aria-hidden="true" className="size-5 text-muted-foreground" />
-                        <span className="min-w-0 wrap-anywhere">
-                          <span className="block font-semibold">{acc.name}</span>
-                          <span className="block text-xs text-muted-foreground">{resolveAccountTypeLabel(acc.type)}{txCount > 0 && ` · ${t('list.transactionCount', { count: txCount })}`}</span>
-                        </span>
-                        <ChevronRight aria-hidden="true" className="ml-auto size-4 text-muted-foreground" />
-                      </Button>
-                      <p className="wrap-anywhere font-mono text-sm font-semibold tabular-nums sm:text-right">{currencyFmt(acc.balance, locale)}</p>
-                      <div className="flex gap-1">
-                        <Button variant="ghost" size="icon" className="size-11" aria-label={t('list.editAccountAria', { name: acc.name })} onClick={(event) => { dialogReturn.current = event.currentTarget; openEditAccount(acc); }}>
-                          <Pencil aria-hidden="true" />
-                        </Button>
-                        <Button variant="ghost" size="icon" aria-label={t('list.deleteAccountAria', { name: acc.name })} onClick={(event) => { dialogReturn.current = event.currentTarget; setShowDeleteDialog(acc.id); }} className="size-11 text-destructive hover:text-destructive">
-                          <Trash2 aria-hidden="true" />
-                        </Button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-        </>
-      )}
-
-      {/* Account Form Dialog */}
-      <Dialog open={showAccountDialog} onOpenChange={setShowAccountDialog}>
-        <DialogContent showCloseButton={false} className={dialogSurface} onCloseAutoFocus={(event) => {
-          if (launchDialog.current === 'account') restoreFocusAfterLaunch(event);
-          else restoreDialogFocus(event);
-        }}>
-          <DialogHeader className="relative pr-10 text-left">
-            <DialogClose asChild>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label={t('actions.closeDialog')}
-                className="absolute right-0 top-0"
-              >
-                <X aria-hidden="true" />
-              </Button>
-            </DialogClose>
-            <DialogTitle>
-              {editingAccount ? t('accountForm.editTitle') : t('accountForm.createTitle')}
-            </DialogTitle>
-            <DialogDescription>
-              {editingAccount
-                ? t('accountForm.editDescription')
-                : t('accountForm.createDescription')}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div>
-              <Label htmlFor="account-name">{t('accountForm.nameLabel')}</Label>
-              <Input id="account-name"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder={t('accountForm.namePlaceholder')}
-              />
-            </div>
-            <div>
-              <Label htmlFor="account-type">{t('accountForm.typeLabel')}</Label>
-              <Select
-                value={form.type}
-                onValueChange={(v) => setForm({ ...form, type: v })}
-              >
-                <SelectTrigger id="account-type">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ACCOUNT_TYPE_KEYS.map((key) => (
-                    <SelectItem key={key} value={key}>{t(`accountTypes.${key}`)}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label htmlFor="account-balance">{t('accountForm.balanceLabel')}</Label>
-              <Input id="account-balance"
-                type="number"
-                step="0.01"
-                value={form.balance}
-                onChange={(e) => setForm({ ...form, balance: e.target.value })}
-              />
-            </div>
-            <div>
-              <p id="account-color" className="text-sm font-medium">{t('accountForm.colorLabel')}</p>
-              <div role="group" aria-labelledby="account-color" className="mt-2 flex flex-wrap gap-2">
-                {ACCOUNT_COLORS.map(({ value, key }) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-label={t(`colors.${key}`)}
-                    aria-pressed={form.color === value}
-                    className="size-8 rounded-full border border-border aria-pressed:outline-2 aria-pressed:outline-offset-2 aria-pressed:outline-foreground focus-visible:outline-ring"
-                    style={{ backgroundColor: value }}
-                    onClick={() => setForm({ ...form, color: value })}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setShowAccountDialog(false)}
-            >
-              {t('actions.cancel')}
-            </Button>
-            <Button aria-disabled={pending.has(saveKey)} onClick={saveAccount}>
-              {editingAccount ? t('actions.update') : t('actions.create')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <AccountTransferDialog
-        open={showTransferDialog}
-        pending={pending.has('transfer')}
-        form={transferForm}
-        accounts={accounts}
-        onFieldChange={changeTransferField}
-        onOpenChange={setShowTransferDialog}
-        onCloseAutoFocus={restoreDialogFocus}
-        onSubmit={saveTransfer}
-      />
-
-      {/* Delete Dialog */}
-      <AlertDialog
-        open={!!showDeleteDialog}
-        onOpenChange={() => setShowDeleteDialog(null)}
-      >
-        <AlertDialogContent className={dialogSurface} onCloseAutoFocus={restoreDialogFocus}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('deleteAccountDialog.title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('deleteAccountDialog.description')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              aria-disabled={pending.has(`delete:${showDeleteDialog}`)}
-              onClick={(event) => {
-                event.preventDefault();
-                if (showDeleteDialog) void deleteAccount(showDeleteDialog);
-              }}
-              className="bg-destructive text-[var(--ds-destructive-fg)] hover:bg-destructive hover:underline"
-            >
-              {t('actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
-  );
+  const actions = (a: Account) => {
+    // Só a linha editada nesta abertura mantém o alvo focável sob a trava de begin.
+    const keepEditFocusable = showValues && notices.some(n => n.key === `edit:${a.id}` && blocked(n.status)
+      && n.editOrigin && sameContext(n.editOrigin));
+    return <>
+      <Button variant="ghost" size="icon" disabled={!keepEditFocusable && (!ready || !!recovery)} aria-disabled={keepEditFocusable || undefined}
+        className="size-11 aria-disabled:opacity-50" aria-label={t('list.editAccountAria', { name: text(a.name) })}
+        onClick={e => accountForm(a, e.currentTarget)}><Pencil aria-hidden="true" /></Button>
+      <Button variant="ghost" size="icon" disabled={!ready || !!recovery} className="size-11 text-destructive" aria-label={t('list.deleteAccountAria', { name: text(a.name) })}
+        onClick={e => begin({ kind: 'deleteAccount', account: a }, `delete:${a.id}`, e.currentTarget)}><Trash2 aria-hidden="true" /></Button>
+    </>;
+  };
+  const transferButton = <Button variant="secondary" aria-label={t('actions.transfer')} disabled={!ready && !recovery} aria-disabled={!!recovery}
+    onClick={e => begin({ kind: 'transfer', form: emptyTransfer() }, 'transfer', e.currentTarget)}><ArrowLeftRight aria-hidden="true" />{t('actions.transfer')}</Button>;
+  const sum = (items: Transaction[], type: string) => items.reduce((total, tx) => tx.type === type ? total + tx.amount : total, 0);
+  const metric = (label: string, value: number | null, caption?: string, tone?: 'positive' | 'danger') => <FinanceMetric variant="strip"
+    kind="currency" label={label} caption={caption} tone={tone} value={value === null ? '—' : currencyFmt(value, locale)} />;
+  const month = (type: string) => monthly.hasReading ? sum(monthly.rows, type) : null;
+  const inDetail = scope !== null;
+  const detailReady = ready && !loadingTx && !transactions.error && (!scope || !!selected);
+  const showDetail = transactions.hasReading && (!transactions.error || transactions.rows.length > 0);
+  const back = () => chooseScope(null);
+  const row = (tx: Transaction) => {
+    const id = tx.accountId ?? tx.account?.id ?? selected?.id;
+    const label = text(tx.description);
+    const controls = <>
+      <Button variant="ghost" size="icon" className="min-w-11" aria-label={t('statement.receipt', { name: label })} data-quiet-focus={`receipt-${tx.id}`}
+        onClick={() => guard(() => useAppStore.getState().navigateTo({ view: 'dashboard', tool: 'receipts', receiptType: 'transaction', id: tx.id }))}>
+        <ReceiptText aria-hidden="true" /></Button>
+      {tx.type !== 'TRANSFER' && id && <>
+        <Button variant="ghost" size="icon" disabled={!detailReady || !!recovery} className="size-11" aria-label={t('detail.editTransactionAria', { description: label })}
+          onClick={e => openTransaction(id, e.currentTarget, tx)}><Pencil aria-hidden="true" /></Button>
+        <Button variant="ghost" size="icon" disabled={!detailReady || !!recovery} className="size-11 text-destructive" aria-label={t('detail.deleteTransactionAria', { description: label })}
+          onClick={e => begin({ kind: 'deleteTransaction', tx, accountId: id }, `tx-delete:${tx.id}`, e.currentTarget)}><Trash2 aria-hidden="true" /></Button>
+      </>}
+    </>;
+    const summary = `${formatPurchaseDate(statementDay(tx), 'date', locale)} · ${txLabel(t, tx.type)}`;
+    const metadata = <>
+      <span>{summary} · {text(tx.account?.name ?? selected?.name ?? t('statement.noAccount'))} · {text(tx.category?.name ?? t('statement.none'))}</span>
+      {expanded === tx.id && <span className="mt-2 block text-foreground">{showValues && tx.notes && <span className="block">{tx.notes}</span>}
+        {tx.type === 'TRANSFER' && t('statement.protected')}</span>}
+    </>;
+    const publicMetadata = expanded !== tx.id ? summary
+      : `${summary} · ${tx.type === 'TRANSFER' ? t('statement.protected') : shared('privacy.title')}`;
+    const trigger = <Button type="button" variant="link" className="h-auto min-h-11 justify-start px-0 text-left whitespace-normal text-foreground"
+      data-quiet-focus={`transaction-${tx.id}`} aria-expanded={expanded === tx.id}
+      ref={node => { if (node && focusId === tx.id && focused.current !== tx.id && !entry?.focus) { focused.current = tx.id; node.focus(); } }}
+      onClick={() => setExpanded(expanded === tx.id ? null : tx.id)}>
+      <QuietSensitive fallback={maskQuietText(tx.description)}>{label}</QuietSensitive><ChevronRight aria-hidden="true" />
+    </Button>;
+    return <FinanceRow key={tx.id} tone={tx.type === 'INCOME' ? 'positive' : tx.type === 'TRANSFER' ? 'neutral' : 'negative'}
+      description={trigger} amount={tx.amount} metadata={metadata}
+      safeSlots={{ publicTrigger: true, metadata: publicMetadata, children: controls }}
+      className="[&_.font-mono]:whitespace-nowrap">{controls}</FinanceRow>;
+  };
+  let content: ReactNode;
+  if (accounts.loading) content = <div role="status">{t('loading')}<Skeleton className="mt-4 h-24" /></div>;
+  else if (!accounts.hasReading || ((accounts.error || recovering) && !accounts.rows.length) || (scope && !selected)) content = null;
+  else if (inDetail && recovering && !transactions.rows.length) content = null;
+  else if (inDetail) content = <>
+    {showDetail && <QuietStrip label={t('detail.ariaLabel')}>
+      {selected && metric(t('detail.currentBalance'), selected.balance)}
+      {metric(t('detail.listIncome'), sum(rows, 'INCOME'), undefined, 'positive')}
+      {metric(t('detail.listExpense'), sum(rows, 'EXPENSE'), t('statement.noPurchases'), 'danger')}
+      {metric(t('statement.net'), rows.reduce((net, tx) => net + movement(tx), 0), t('statement.scope'))}
+    </QuietStrip>}
+    {filters}
+    {transactions.error && showDetail && !recovery && retry(`${t('errors.loadTransactions')} ${shared('feedback.lastReading')}`, transactions.load)}
+    <QueryPanel titleId="account-transactions" title={t('detail.transactionsTitle')}
+      status={loadingTx ? 'loading' : transactions.error && !showDetail ? 'error' : rows.length ? 'success' : 'empty'}
+      errorMessage={t('errors.loadTransactions')} loadingMessage={t('detail.loadingTransactions')} onRetry={recovery ? undefined : () => void transactions.load()}
+      emptyMessage={t('detail.emptyTransactions')} filtered={transactions.rows.length > 0}
+      controls={detailReady && <Button variant="link" disabled={!rows.length} onClick={e => openCSV(e.currentTarget)}>
+        <Download aria-hidden="true" />{t('statement.csv')}</Button>} contentClassName="p-0 sm:p-0">
+      <ul className="divide-y" aria-labelledby="account-transactions">{showDetail && rows.map(row)}</ul>
+    </QueryPanel>
+  </>;
+  else content = <>
+    <QuietStrip label={t('summary.ariaLabel')}>
+      {metric(t('detail.currentBalance'), accounts.rows.reduce((s, a) => s + a.balance, 0), t('statement.allAccounts'))}
+      {metric(t('statement.activeAccounts'), active.reduce((s, a) => s + a.balance, 0), t('statement.count', { count: numberFmt(active.length, locale), total: numberFmt(accounts.rows.length, locale) }))}
+      {metric(t('summary.monthIncome'), month('INCOME'), t('detail.transactionsTitle'), 'positive')}
+      {metric(t('summary.monthExpense'), month('EXPENSE'), t('statement.noPurchases'), 'danger')}
+    </QuietStrip>
+    {monthly.loading && <p role="status">{t('detail.loadingTransactions')}</p>}
+    {monthly.error && !recovery && retry(t('statement.monthError') + (monthly.hasReading ? ` ${shared('feedback.lastReading')}` : ''), monthly.load)}
+    {filters}
+    <QueryPanel titleId="account-list" title={t('list.title')} status={visible.length ? 'success' : 'empty'}
+      emptyMessage={t('list.empty')} filtered={accounts.rows.length > 0} contentClassName="p-0 sm:p-0"
+      controls={<><Button variant="link" onClick={() => openAccount()}>{t('statement.allTransactions')}</Button>
+        <Button variant="link" onClick={e => openCSV(e.currentTarget)}><Download aria-hidden="true" />{quick('transactionCsv')}</Button></>}>
+      <QuietTable label={t('list.title')} rows={visible} rowKey={a => a.id} className="border-0" columns={[
+        { key: 'name', label: t('statement.account'), render: a => {
+          const Icon = a.type === 'BANK' ? Landmark : a.type === 'DIGITAL_WALLET' ? Smartphone : Wallet;
+          return <div className="flex min-w-0 items-center gap-3"><Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <div className="min-w-0"><strong>{text(a.name)}</strong>{a._count && <p className="text-xs text-muted-foreground">{t('list.transactionCount', { count: a._count.transactions })}</p>}</div></div>;
+        } },
+        { key: 'type', label: t('accountForm.typeLabel'), render: a => accountType(a.type) },
+        { key: 'status', label: t('statement.status'), render: a => a.isActive ? <span className="text-[var(--ds-accent-positive)]">{t('statement.active')}</span> : t('statement.inactive') },
+        { key: 'balance', label: t('detail.currentBalance'), align: 'end', sensitive: true, render: a => <QuietAmount value={a.balance} className="whitespace-nowrap" /> },
+        { key: 'actions', label: t('statement.action'), align: 'end', render: acc => <div className="quiet-actions">
+          <Button variant="link" aria-label={t('list.openAccountAria', { name: text(acc.name) })} data-account-detail={acc.id} data-quiet-focus={`account-${acc.id}`}
+            ref={node => { if (node && lastAccount.current === acc.id) { lastAccount.current = null; node.focus(); } }}
+            onClick={() => openAccount(acc)}>{t('statement.view')}<ChevronRight aria-hidden="true" /></Button>
+          {actions(acc)}</div> },
+      ]} />
+    </QueryPanel>
+  </>;
+  return <div className="min-w-0">
+    {inDetail && <Button variant="ghost" className="mb-2 min-h-11" onClick={back}><ArrowLeft aria-hidden="true" />{t('actions.backToAccounts')}</Button>}
+    <QuietHeading ref={heading} title={inDetail ? t('statement.title') : t('title')}
+      description={inDetail ? selected ? `${text(selected.name)} · ${accountType(selected.type)} · ${t(selected.isActive ? 'statement.active' : 'statement.inactive')}` : t('statement.allAccounts') : t('subtitle')}
+      actions={<>{transferButton}{selected && actions(selected)}
+        {inDetail ? selected?.isActive && <Button disabled={!ready && !recovery} aria-disabled={!!recovery} ref={newTransactionButton} aria-label={t('actions.newTransaction')} onClick={e => openTransaction(selected.id, e.currentTarget)}>
+          <Plus aria-hidden="true" />{t('actions.newTransaction')}</Button> : <Button ref={newAccountButton} aria-disabled={!!recovery} className="min-h-11" onClick={e => accountForm(undefined, e.currentTarget)}>
+          <Plus aria-hidden="true" />{t('actions.newAccount')}</Button>}
+      </>} />
+    {notices.filter(n => !reconcile || n !== recovery).map(notice)}
+    {missing && <p role="alert" className="mb-4 text-sm">{t('statement.unavailable')}</p>}
+    {accounts.error && !recovery && retry(t('errors.loadAccounts') + (accounts.hasReading ? ` ${shared('feedback.lastReading')}` : ''), accounts.load, accountRetry)}
+    {categories.error && retry(t('statement.categoriesError'), categories.load)}
+    {content}
+    {dialogs}
+  </div>;
 }

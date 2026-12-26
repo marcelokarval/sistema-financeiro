@@ -1,35 +1,26 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useId, useRef } from 'react';
-import { Plus, Pencil, Trash2, RotateCcw, Pause, Play } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { addMonths } from 'date-fns';
 import { toast } from 'sonner';
-import { currencyFmt, dateFmt } from '@/lib/helpers';
+import { useStore } from 'zustand';
+import { createQuietAction, QuietFeedback, useQuietPrivacy, type QuietStatus } from '@/components/shared/quiet-feedback';
+import { FinanceConfirmationDialogShell } from '@/components/shared/finance-dialog-shell';
+import { AlertDialogCancel } from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
-import { RECURRING_FREQUENCY_MAP } from './portfolio-i18n';
+import { currencyFmt, dateFmt, numberFmt } from '@/lib/helpers';
+import { purchaseDateForInput } from '@/lib/purchase-date';
+import { parseQuietAmount } from '@/lib/quiet-format';
+import { useAppStore, type QuietTarget } from '@/lib/store';
+import { RecurringPanel, type RecurringTransaction } from './recurring-panel';
 import {
   RecurringTransactionEditor,
+  RecurringRemoval,
   type RecurringTransactionDraft,
 } from './recurring-transaction-editor';
-import { RecurringDeleteConfirmation } from './recurring-delete-confirmation';
 
-const focusClass = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ds-focus)] motion-reduce:transition-none';
-
-interface RecurringTransaction {
-  id: string;
-  description: string;
-  amount: number;
-  type: string;
-  frequency: string;
-  nextDate: string;
-  isActive: boolean;
-  categoryId?: string | null;
-  accountId?: string | null;
-  cardId?: string | null;
-  category?: { id: string; name: string; color: string; icon: string } | null;
-  account?: { id: string; name: string; color: string; icon: string } | null;
-  card?: { id: string; name: string; color: string; lastFourDigits: string } | null;
-}
+export { RecurringPanel };
 
 interface Category {
   id: string;
@@ -53,139 +44,65 @@ interface CardItem {
   lastFourDigits: string;
 }
 
-interface RecurringPanelProps {
-  recurring: RecurringTransaction[];
-  loading: boolean;
-  error?: boolean;
-  processing: boolean;
-  activeCount: number;
-  inactiveCount: number;
-  monthlyIncome: number;
-  monthlyTotal: number;
-  showValues?: boolean;
-  openNew: (event: React.MouseEvent<HTMLButtonElement>) => void;
-  processRecurring: () => void;
-  openEdit: (entry: RecurringTransaction, event: React.MouseEvent<HTMLButtonElement>) => void;
-  requestDelete: (id: string, event: React.MouseEvent<HTMLButtonElement>) => void;
-  toggleActive: (entry: RecurringTransaction) => void;
-  onRetry?: () => void;
+type RecurringDialog = 'new' | 'edit' | 'delete' | 'process';
+type RecurringFocusReturn = { dialog: RecurringDialog; origin: HTMLButtonElement | null };
+
+const isPending = (status: QuietStatus) => status === 'pending' || status === 'checking' || status === 'refreshing';
+const isBlocked = (status: QuietStatus) => isPending(status) || status === 'uncertain' || status === 'readback';
+
+function focusFellBack(panel: HTMLElement, withinTool: boolean) {
+  const { activeElement, body } = panel.ownerDocument;
+  // O FocusScope externo pode assumir foco ao tirar um nó ativo do DOM.
+  const tool = withinTool ? panel.closest('[role="dialog"][data-slot="dialog-content"][data-state="open"]') : null;
+  return !activeElement || activeElement === body || activeElement === tool;
 }
 
-export function RecurringPanel({
-  recurring, loading, error = false, processing, activeCount, inactiveCount, monthlyIncome, monthlyTotal, showValues = true,
-  openNew, processRecurring, openEdit, requestDelete, toggleActive, onRetry,
-}: RecurringPanelProps) {
-  const t = useSafeTranslations('recurring');
-  const tShared = useSafeTranslations('shared');
-  const locale = useSafeLocale();
-  const maskedValue = tShared.has('maskedValue') ? tShared('maskedValue') : 'R$ ••••••';
-  const money = (value: number) => (showValues ? currencyFmt(value, locale) : maskedValue);
-  const headingId = useId();
-  const listId = useId();
-  return (
-    <section aria-labelledby={headingId} className="min-w-0 space-y-4" data-testid="quiet-recurring">
-      <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <div className="min-w-0">
-          <h3 id={headingId} className="text-lg font-semibold tracking-tight">{t('title')}</h3>
-          <p className="mt-1 text-sm text-muted-foreground">{t('subtitle')}</p>
-        </div>
-        {!loading && (
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={openNew} className={focusClass} data-recurring-create="">
-              <Plus aria-hidden="true" /> {t('actions.newRecurring')}
-            </Button>
-            <Button variant="outline" onClick={processRecurring} disabled={processing} className={focusClass}>
-              <RotateCcw aria-hidden="true" /> {processing ? t('actions.processing') : t('actions.process')}
-            </Button>
-          </div>
-        )}
-      </header>
-      {loading ? (
-        <p role="status" className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
-          {t('loading')}
-        </p>
-      ) : error ? (
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-4">
-          <p role="alert" className="text-sm text-muted-foreground">
-            {t('errors.loadList')}
-          </p>
-          <Button variant="outline" size="sm" className="min-h-9" onClick={onRetry}>
-            {t('actions.retry')}
-          </Button>
-        </div>
-      ) : (
-        <>
-          <dl aria-label={t('summary.ariaLabel')} className="grid grid-cols-2 gap-px rounded-xl border border-border bg-border sm:grid-cols-3">
-            <div className="min-w-0 rounded-tl-xl bg-card p-3 sm:rounded-bl-xl sm:p-4">
-              <dt className="text-xs text-muted-foreground">{t('summary.activeIncome')}</dt>
-              <dd className="mt-1 break-words font-mono text-base font-semibold tabular-nums">{money(monthlyIncome)}</dd>
-            </div>
-            <div className="min-w-0 rounded-tr-xl bg-card p-3 sm:rounded-none sm:p-4">
-              <dt className="text-xs text-muted-foreground">{t('summary.activeExpenses')}</dt>
-              <dd className="mt-1 break-words font-mono text-base font-semibold tabular-nums">{money(monthlyTotal)}</dd>
-            </div>
-            <div className="col-span-2 rounded-b-xl bg-card p-3 sm:col-span-1 sm:rounded-none sm:rounded-r-xl sm:p-4">
-              <dt className="text-xs text-muted-foreground">{t('summary.activePaused')}</dt>
-              <dd className="mt-1 font-mono text-base font-semibold tabular-nums">{activeCount} / {inactiveCount}</dd>
-            </div>
-          </dl>
-          <section aria-labelledby={listId} className="min-w-0 rounded-xl border border-border bg-card">
-            <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-4 py-3">
-              <h4 id={listId} className="text-sm font-semibold">{t('list.title')}</h4>
-              <p className="text-xs tabular-nums text-muted-foreground">{t('list.count', { count: recurring.length })}</p>
-            </header>
-            {recurring.length === 0 ? (
-              <div className="px-4 py-6">
-                <p className="text-sm font-medium">{t('list.emptyTitle')}</p>
-                <p className="mt-1 text-sm text-muted-foreground">{t('list.emptySubtitle')}</p>
-              </div>
-            ) : (
-              <ul role="list" className="divide-y divide-border">
-                {recurring.map((entry) => {
-                  const isIncome = entry.type === 'INCOME';
-                  const toggleLabel = entry.isActive ? t('actions.pause') : t('actions.activate');
-                  const freqKey = RECURRING_FREQUENCY_MAP[entry.frequency];
-                  return (
-                    <li key={entry.id} className="grid min-w-0 grid-cols-2 items-start gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(8rem,auto)_minmax(7rem,auto)_auto] lg:items-center">
-                      <div className="col-span-2 min-w-0 lg:col-span-1">
-                        <p className="break-words text-sm font-semibold">{entry.description}</p>
-                        <p className="mt-0.5 break-words text-xs text-muted-foreground">
-                          {[isIncome ? t('types.INCOME') : t('types.EXPENSE'), freqKey ? t(freqKey) : entry.frequency, entry.category?.name, entry.account?.name, entry.card && `${entry.card.name} ****${entry.card.lastFourDigits}`].filter(Boolean).join(' · ')}
-                        </p>
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs text-muted-foreground">{t('list.nextDate')}</p>
-                        <time className="block break-words text-sm tabular-nums" dateTime={entry.nextDate}>{dateFmt(entry.nextDate, locale)}</time>
-                      </div>
-                      <div className="min-w-0 text-right">
-                        <p className="break-words font-mono text-sm font-semibold tabular-nums">{showValues ? `${isIncome ? '+' : '-'}${currencyFmt(entry.amount, locale)}` : maskedValue}</p>
-                        <p className="text-xs text-muted-foreground">{entry.isActive ? t('list.statusActive') : t('list.statusPaused')}</p>
-                      </div>
-                      <div className="col-span-2 flex flex-wrap items-center gap-1 lg:col-span-1 lg:justify-end">
-                        <Button variant="outline" size="sm" aria-label={t('actions.toggleAriaLabel', { action: toggleLabel, description: entry.description })} onClick={() => toggleActive(entry)} className={focusClass}>
-                          {entry.isActive ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />} {toggleLabel}
-                        </Button>
-                        <Button variant="ghost" size="icon" aria-label={t('actions.editAriaLabel', { description: entry.description })} title={t('actions.edit')} onClick={(event) => openEdit(entry, event)} className={focusClass}>
-                          <Pencil aria-hidden="true" />
-                        </Button>
-                        <Button variant="ghost" size="icon" aria-label={t('actions.deleteAriaLabel', { description: entry.description })} title={t('actions.delete')} onClick={(event) => requestDelete(entry.id, event)} className={focusClass}>
-                          <Trash2 aria-hidden="true" />
-                        </Button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-        </>
-      )}
-    </section>
-  );
+/** O shell sobrevive ao histórico. Só a lista montada pode confirmar uma releitura. */
+export function createRecurringOperations() {
+  type Reader = () => Promise<void>;
+  let active: Reader | undefined;
+  // A trava da ação admite uma única conferência. Ela acompanha a lista em
+  // vigor, mesmo quando outro GET substitui o iniciado pela gravação.
+  let waiting: ((ok: boolean) => void) | undefined;
+  function finish(ok: boolean) {
+    if (!waiting) return false;
+    waiting(ok);
+    waiting = undefined;
+    return true;
+  }
+  return {
+    action: createQuietAction(),
+    connect(read: Reader) {
+      active = read;
+      return () => {
+        if (active !== read) return;
+        active = undefined;
+        // Uma remontagem no mesmo ciclo pode assumir a consulta pendente.
+        queueMicrotask(() => { if (!active) finish(false); });
+      };
+    },
+    isActive: (read: Reader) => active === read,
+    finish,
+    read(local?: Reader) {
+      const read = active ?? local;
+      if (read) return new Promise<boolean>(resolve => {
+        waiting = resolve;
+        void read();
+      });
+      // A gravação terminou com a ferramenta fechada. Invalidar o Resumo, sem
+      // considerar a lista atualizada até uma consulta na próxima abertura.
+      useAppStore.getState().refresh();
+      return Promise.resolve(false);
+    },
+  };
 }
 
-export function RecurringTransactionsWidget({ showValues = true }: { showValues?: boolean } = {}) {
+export function RecurringTransactionsWidget({ showValues = true, target, onResolved, refreshCounter, operations }: {
+  showValues?: boolean; target?: QuietTarget; onResolved?: () => void; refreshCounter?: number;
+  operations?: ReturnType<typeof createRecurringOperations>;
+} = {}) {
   const t = useSafeTranslations('recurring');
+  const shared = useSafeTranslations('shared');
   const locale = useSafeLocale();
   const [recurring, setRecurring] = useState<RecurringTransaction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -193,31 +110,72 @@ export function RecurringTransactionsWidget({ showValues = true }: { showValues?
   const [cards, setCards] = useState<CardItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const [processing, setProcessing] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [processOpen, setProcessOpen] = useState(false);
+  const [lookupsError, setLookupsError] = useState(false);
+  const [validation, setValidation] = useState(false);
+  const [session] = useState(() => operations ?? createRecurringOperations());
+  const action = useStore(session.action);
+  const { status, submit, onReadback, reset } = action;
+  const [dismissed, setDismissed] = useState<typeof action | null>(null);
+  const pending = isPending(status);
+  const blocked = isBlocked(status);
+  const { guard, showValues: visible } = useQuietPrivacy();
+  const resolution = useRef(onResolved);
+  const generation = useRef(0);
+  const lookupGeneration = useRef(0);
+  const ownRefresh = useRef<number | null>(null);
+  const [selectedId, setSelectedId] = useState(target?.id);
 
   const panelRef = useRef<HTMLDivElement>(null);
-  const returnFocus = useRef<HTMLButtonElement | null>(null);
+  const readbackRef = useRef<HTMLButtonElement>(null);
+  const failedCreator = useRef<HTMLButtonElement | null>(null);
+  const [focusReturn, setFocusReturn] = useState<RecurringFocusReturn | null>(null);
+  const latestFocusReturn = useRef<{ request: RecurringFocusReturn; deleted: boolean } | null>(null);
+  const [confirmedDeletion, setConfirmedDeletion] = useState(false);
   const formOpening = useRef<object | null>(null);
   const deleteOpening = useRef<object | null>(null);
-  const pendingDeletes = useRef(new Set<string>());
-  const submittingRef = useRef(false);
-  const restoreFocus = (event: Event) => {
+  const processOpening = useRef<object | null>(null);
+  useEffect(() => useAppStore.subscribe((state, previous) => {
+    if (previous.showValues && !state.showValues) {
+      latestFocusReturn.current = null;
+      failedCreator.current = null;
+      setConfirmedDeletion(false);
+    }
+  }), []);
+
+  const restoreFocus = (event: Event, dialog: RecurringDialog) => {
     event.preventDefault();
-    const target = returnFocus.current;
-    (target?.isConnected ? target : panelRef.current?.querySelector<HTMLButtonElement>('[data-recurring-create]'))?.focus();
-    returnFocus.current = null;
+    const current = latestFocusReturn.current;
+    if (focusReturn?.dialog !== dialog || current?.request !== focusReturn) return;
+    latestFocusReturn.current = null;
+    const panel = panelRef.current;
+    if (!panel?.isConnected || !showValues || !useAppStore.getState().showValues || panel.closest('[aria-hidden="true"], [inert]')) return;
+    const closingPortal = event.currentTarget as Element | null;
+    if (!focusFellBack(panel, current.deleted) && !closingPortal?.contains(panel.ownerDocument.activeElement)) return;
+
+    const origin = current.deleted ? null : focusReturn.origin;
+    const create = panel.querySelector<HTMLButtonElement>('[data-recurring-create]:enabled');
+    (readbackRef.current ?? (origin?.isConnected && !origin.disabled ? origin : create ?? panel)).focus();
   };
+
+  const attachReadback = useCallback((button: HTMLButtonElement | null) => {
+    readbackRef.current = button;
+    if (!button) return;
+    const creator = failedCreator.current;
+    failedCreator.current = null;
+    const panel = panelRef.current;
+    if (creator && panel?.isConnected && panel.contains(button) && showValues && useAppStore.getState().showValues
+      && !panel.closest('[aria-hidden="true"], [inert]')
+      && (focusFellBack(panel, true) || panel.ownerDocument.activeElement === creator)) button.focus();
+  }, [showValues]);
 
   // Dialogs
   const [showFormDialog, setShowFormDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState<string | null>(null);
-  const [editing, setEditing] = useState<RecurringTransaction | null>(null);
+  const [editing, setEditing] = useState<{ id: string; initial: RecurringTransactionDraft } | null>(null);
 
   // Form state
-  const defaultNextDate = new Date();
-  defaultNextDate.setMonth(defaultNextDate.getMonth() + 1);
-  const defaultNextDateStr = defaultNextDate.toISOString().split('T')[0];
+  const defaultNextDateStr = purchaseDateForInput(undefined, addMonths(new Date(), 1));
 
   const [form, setForm] = useState<RecurringTransactionDraft>({
     description: '',
@@ -232,42 +190,81 @@ export function RecurringTransactionsWidget({ showValues = true }: { showValues?
 
   // ── Data fetching ────────────────────────────────────────────────
   const fetchRecurring = useCallback(async () => {
+    const request = ++generation.current;
+    const state = session.action.getState();
+    if (state.status === 'saved') state.reset();
+    // Expirar o aviso sem liberar o mesmo formulário já conferido.
+    if (state.status === 'checked') setDismissed(state);
+    setLoading(true);
     setLoadError(false);
+    let loaded = false;
     try {
       const res = await fetch('/api/recurring');
-      if (!res.ok) {
+      if (!res.ok) throw new Error();
+      const rows = await res.json();
+      if (!Array.isArray(rows)) throw new Error();
+      if (generation.current !== request) return;
+      setRecurring(rows);
+      resolution.current?.();
+      resolution.current = undefined;
+      loaded = true;
+    } catch {
+      if (generation.current === request) {
+        // Capturar o criador retido antes de o erro desmontá-lo. Só a ação de
+        // releitura explícita montada nessa visita pode receber esse foco.
+        const panel = panelRef.current;
+        const creator = panel?.querySelector<HTMLButtonElement>('[data-recurring-create][aria-disabled="true"]');
+        failedCreator.current = creator && panel?.ownerDocument.activeElement === creator ? creator : null;
         setLoadError(true);
-        return;
+        setConfirmedDeletion(false);
       }
-      setRecurring(await res.json());
-    } catch (e) {
-      console.error(e);
-      setLoadError(true);
     } finally {
-      setLoading(false);
+      if (generation.current === request) {
+        setLoading(false);
+        if (session.finish(loaded) && loaded) {
+          const store = useAppStore.getState();
+          ownRefresh.current = store.refreshVersion + 1;
+          store.refresh();
+        }
+      }
     }
-  }, []);
+  }, [session]);
+  useEffect(() => session.connect(fetchRecurring), [session, fetchRecurring]);
 
   const fetchLookups = useCallback(async () => {
+    const request = ++lookupGeneration.current;
     try {
-      const [catRes, accRes, cardRes] = await Promise.all([
-        fetch('/api/categories'),
-        fetch('/api/accounts'),
-        fetch('/api/cards'),
-      ]);
-      if (catRes.ok) setCategories(await catRes.json());
-      if (accRes.ok) setAccounts(await accRes.json());
-      if (cardRes.ok) setCards(await cardRes.json());
-    } catch (e) {
-      console.error(e);
+      const [cats, accounts, cards] = await Promise.all(['categories', 'accounts', 'cards'].map(async name => {
+        const response = await fetch(`/api/${name}`);
+        if (!response.ok) throw new Error();
+        const rows = await response.json();
+        if (!Array.isArray(rows)) throw new Error();
+        return rows;
+      }));
+      if (request !== lookupGeneration.current) return;
+      setCategories(cats);
+      setAccounts(accounts);
+      setCards(cards);
+      setLookupsError(false);
+    } catch {
+      if (request === lookupGeneration.current) setLookupsError(true);
     }
   }, []);
 
+  const invalidateQueries = useCallback(() => {
+    generation.current++;
+    lookupGeneration.current++;
+  }, []);
   useEffect(() => {
-    void locale;
-    fetchRecurring();
+    if (ownRefresh.current !== refreshCounter) {
+      const state = session.action.getState();
+      if (state.status === 'readback') void state.onReadback();
+      else void fetchRecurring();
+    }
+    ownRefresh.current = null;
     fetchLookups();
-  }, [fetchRecurring, fetchLookups, locale]);
+    return invalidateQueries;
+  }, [session, fetchRecurring, fetchLookups, locale, refreshCounter, invalidateQueries]);
 
   // ── Computed ─────────────────────────────────────────────────────
   const activeCount = recurring.filter((r) => r.isActive).length;
@@ -298,167 +295,160 @@ export function RecurringTransactionsWidget({ showValues = true }: { showValues?
 
   const openEdit = (r: RecurringTransaction) => {
     formOpening.current = {};
-    setEditing(r);
-    setForm({
+    const initial: RecurringTransactionDraft = {
       description: r.description,
-      amount: String(r.amount),
+      amount: numberFmt(r.amount, locale, { useGrouping: false, maximumFractionDigits: 2 }),
       type: r.type,
       frequency: r.frequency,
-      nextDate: new Date(r.nextDate).toISOString().split('T')[0],
+      nextDate: purchaseDateForInput(r.nextDate),
       categoryId: r.categoryId || '',
       accountId: r.accountId || '',
       cardId: r.cardId || '',
-    });
+    };
+    setEditing({ id: r.id, initial });
+    setForm(initial);
     setShowFormDialog(true);
   };
 
-  const toggleActive = async (r: RecurringTransaction) => {
-    try {
-      const response = await fetch('/api/recurring', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: r.id, isActive: !r.isActive }),
-      });
-      if (!response.ok) throw new Error('Falha ao alterar status');
-      toast.success(r.isActive ? t('toast.paused') : t('toast.activated'));
-      fetchRecurring();
-    } catch {
-      toast.error(t('errors.toggleStatus'));
-    }
-  };
+  function persist(method: 'POST' | 'PUT' | 'DELETE', body: object | null, message: string,
+    opening?: React.RefObject<object | null>, close?: () => void) {
+    const token = opening?.current;
+    return submit({
+      isCurrent: () => useAppStore.getState().showValues && (!operations || operations.isActive(fetchRecurring))
+        && (!opening || (!!token && opening.current === token)),
+      write: async () => {
+        setConfirmedDeletion(false);
+        let response: Response;
+        try {
+          response = await fetch(body ? '/api/recurring' : '/api/recurring/process', {
+            method, ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+          });
+        } catch (error) {
+          toast.error(shared('feedback.uncertain'));
+          throw error;
+        }
+        if (!response.ok || response.status === 202) {
+          const rejected = response.status >= 400 && response.status < 500 && response.status !== 408;
+          toast.error(shared(rejected ? 'feedback.rejected' : 'feedback.uncertain'));
+        }
+        return response;
+      },
+      onConfirmed: response => {
+        if (opening) opening.current = null;
+        close?.();
+        if (body) toast.success(message);
+        else void response.json().then(result => toast.success(Number.isSafeInteger(result.processed)
+          ? t('toast.processedCount', { count: result.processed }) : message)).catch(() => toast.success(message));
+      },
+      read: operations?.read ?? (() => session.read(fetchRecurring)),
+    });
+  }
 
+  // Comparar com o rascunho de abertura, não com a lista relida: o processamento
+  // pode ter avançado a data, e o texto monetário não preserva toda a precisão do Float.
+  const initial = editing?.initial;
+  const changed = (key: keyof RecurringTransactionDraft) => form[key] !== initial?.[key];
+  const unchanged = editing && !Object.keys(form).some(key => changed(key as keyof RecurringTransactionDraft));
   const saveForm = async () => {
-    const opening = formOpening.current;
-    if (submittingRef.current) return;
-    if (!form.description.trim() || !form.amount || parseFloat(form.amount) <= 0) {
+    if (blocked || status === 'checked' || lookupsError || unchanged) return;
+    const amount = changed('amount') ? parseQuietAmount(form.amount, locale) : undefined;
+    if (!form.description.trim() || (amount !== undefined && !amount) || !form.nextDate) {
+      setValidation(true);
       toast.error(t('errors.validation'));
       return;
     }
-
-    submittingRef.current = true;
-    setSubmitting(true);
-    try {
-      const body = {
-        description: form.description,
-        amount: parseFloat(form.amount),
-        type: form.type,
-        frequency: form.frequency,
-        nextDate: form.nextDate,
-        categoryId: form.categoryId || null,
-        accountId: form.accountId || null,
-        cardId: form.cardId || null,
-      };
-
-      if (editing) {
-        const response = await fetch('/api/recurring', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: editing.id, ...body }),
-        });
-        if (!response.ok) throw new Error('Falha ao atualizar recorrência');
-        toast.success(t('toast.updated'));
-      } else {
-        const response = await fetch('/api/recurring', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        if (!response.ok) throw new Error('Falha ao criar recorrência');
-        toast.success(t('toast.created'));
-      }
-      if (formOpening.current === opening) {
-        formOpening.current = null;
-        setShowFormDialog(false);
-      }
-      fetchRecurring();
-    } catch {
-      toast.error(t('errors.save'));
-    } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
-    }
+    setValidation(false);
+    return persist(editing ? 'PUT' : 'POST', {
+      id: editing?.id,
+      description: changed('description') ? form.description.trim() : undefined,
+      amount,
+      type: changed('type') ? form.type : undefined,
+      frequency: changed('frequency') ? form.frequency : undefined,
+      nextDate: changed('nextDate') ? form.nextDate : undefined,
+      categoryId: changed('categoryId') ? form.categoryId || null : undefined,
+      accountId: changed('accountId') ? form.accountId || null : undefined,
+      cardId: changed('cardId') ? form.cardId || null : undefined,
+    }, t(editing ? 'toast.updated' : 'toast.created'), formOpening, () => setShowFormDialog(false));
   };
-
-  const deleteRecurring = async (id: string) => {
-    if (pendingDeletes.current.has(id)) return;
-    pendingDeletes.current.add(id);
-    const opening = deleteOpening.current;
-    try {
-      const response = await fetch('/api/recurring', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-      if (!response.ok) throw new Error('Falha ao excluir recorrência');
-      toast.success(t('toast.deleted'));
-      if (deleteOpening.current === opening) {
-        deleteOpening.current = null;
-        returnFocus.current = null;
-        setShowDeleteDialog(null);
-      }
-      fetchRecurring();
-    } catch {
-      toast.error(t('errors.delete'));
-    } finally {
-      pendingDeletes.current.delete(id);
-    }
-  };
-
-  const processRecurring = async () => {
-    setProcessing(true);
-    try {
-      const res = await fetch('/api/recurring/process', { method: 'POST' });
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || t('toast.processed'));
-        fetchRecurring();
-      } else {
-        toast.error(data.error || t('errors.process'));
-      }
-    } catch {
-      toast.error(t('errors.processTransactions'));
-    } finally {
-      setProcessing(false);
-    }
+  const checking = status === 'uncertain' || status === 'checking' || status === 'readback' || status === 'checked';
+  const expired = dismissed === action || ((loading || loadError) && (status === 'saved' || status === 'checked'));
+  const feedbackStatus = expired ? 'idle' : status;
+  const feedback = <QuietFeedback status={feedbackStatus} onReadback={onReadback} />;
+  const deleting = recurring.find(entry => entry.id === showDeleteDialog);
+  const canOpenNew = () => !isBlocked(session.action.getState().status);
+  const launch = (origin: HTMLButtonElement | null, dialog: RecurringDialog, open: () => void) => {
+    const waitingForReveal = !useAppStore.getState().showValues;
+    guard(() => {
+      if (waitingForReveal && (origin?.isConnected === false || (dialog === 'new' && !canOpenNew()))) return;
+      const request = { origin, dialog };
+      latestFocusReturn.current = { request, deleted: false };
+      failedCreator.current = null;
+      setFocusReturn(request);
+      setConfirmedDeletion(false);
+      reset();
+      setValidation(false);
+      open();
+    });
   };
 
   return (
-    <div ref={panelRef} className="min-w-0">
+    <div ref={panelRef} className="min-w-0 space-y-3" tabIndex={-1}>
+      <QuietFeedback status={feedbackStatus} onReadback={onReadback} readbackRef={attachReadback} />
       <RecurringPanel
+        selectedId={selectedId}
         recurring={recurring}
         loading={loading}
         error={loadError}
-        processing={processing}
+        blocked={blocked}
+        keepCreateFocusable={confirmedDeletion && status === 'refreshing' && showValues && visible}
+        processing={processOpen && pending}
         activeCount={activeCount}
         inactiveCount={inactiveCount}
         monthlyIncome={monthlyIncome}
         monthlyTotal={monthlyTotal}
-        showValues={showValues}
-        processRecurring={processRecurring}
-        openNew={(event) => { returnFocus.current = event.currentTarget; openNew(); }}
-        openEdit={(entry, event) => { returnFocus.current = event.currentTarget; openEdit(entry); }}
-        requestDelete={(id, event) => { returnFocus.current = event.currentTarget; deleteOpening.current = {}; setShowDeleteDialog(id); }}
-        toggleActive={toggleActive}
-        onRetry={() => { setLoading(true); void fetchRecurring(); }}
+        showValues={showValues && visible}
+        canOpenNew={canOpenNew}
+        processRecurring={() => launch(typeof document === 'undefined' ? null : document.activeElement as HTMLButtonElement, 'process',
+          () => { processOpening.current = {}; setProcessOpen(true); })}
+        openNew={event => launch(event.currentTarget, 'new', openNew)}
+        openEdit={(entry, event) => launch(event.currentTarget, 'edit', () => openEdit(entry))}
+        requestDelete={(id, event) => launch(event.currentTarget, 'delete', () => { deleteOpening.current = {}; setShowDeleteDialog(id); })}
+        toggleActive={entry => {
+          const toggle = () => persist('PUT', { id: entry.id, isActive: !entry.isActive }, t(entry.isActive ? 'toast.paused' : 'toast.activated'));
+          if (useAppStore.getState().showValues) return toggle();
+          guard(toggle);
+        }}
+        onRetry={blocked ? onReadback : fetchRecurring}
       />
+      {showValues && visible && <>
       <RecurringTransactionEditor
         mode={editing ? 'edit' : 'create'}
         open={showFormDialog}
-        submitting={submitting}
+        submitting={pending}
+        validation={validation}
+        rejected={status === 'rejected'}
+        blocked={blocked || checking || lookupsError || Boolean(unchanged)}
+        feedback={<>{checking && feedback}{lookupsError && <div role="alert">{t('errors.lookups')}
+          <Button variant="link" onClick={fetchLookups}>{t('actions.retry')}</Button></div>}</>}
         form={form}
         categories={categories}
         accounts={accounts}
         cards={cards}
-        onFieldChange={(field, value) => setForm((prev) => ({ ...prev, [field]: value }))}
+        onFieldChange={(field, value) => setForm(prev => ({ ...prev, [field]: value,
+          ...(field === 'type' && value !== prev.type && { categoryId: '' }) }))}
         onOpenChange={(open) => {
           if (!open) formOpening.current = null;
           setShowFormDialog(open);
         }}
-        onCloseAutoFocus={restoreFocus}
+        onCloseAutoFocus={event => restoreFocus(event, editing ? 'edit' : 'new')}
         onSave={saveForm}
       />
 
-      <RecurringDeleteConfirmation
+      <RecurringRemoval
+        pending={pending}
+        rejected={status === 'rejected'}
+        feedback={checking ? feedback : undefined}
+        record={deleting && `${deleting.description} · ${currencyFmt(deleting.amount, locale)} · ${dateFmt(deleting.nextDate, locale)}`}
         open={showDeleteDialog !== null}
         onOpenChange={(open) => {
           if (!open) {
@@ -466,13 +456,27 @@ export function RecurringTransactionsWidget({ showValues = true }: { showValues?
             setShowDeleteDialog(null);
           }
         }}
-        onCloseAutoFocus={restoreFocus}
+        onCloseAutoFocus={event => restoreFocus(event, 'delete')}
         onConfirm={() => {
           if (showDeleteDialog) {
-            return deleteRecurring(showDeleteDialog);
+            return persist('DELETE', { id: showDeleteDialog }, t('toast.deleted'), deleteOpening, () => {
+              // O portal pode fechar com o callback da abertura, antes de ler novos props.
+              const current = latestFocusReturn.current;
+              if (current?.request === focusReturn) current.deleted = true;
+              setConfirmedDeletion(true);
+              if (selectedId === showDeleteDialog) setSelectedId(undefined);
+              setShowDeleteDialog(null);
+            });
           }
         }}
       />
+      <FinanceConfirmationDialogShell open={processOpen} title={t('process.title')} description={t('process.effect')}
+        pending={pending} rejected={status === 'rejected'} onCloseAutoFocus={event => restoreFocus(event, 'process')}
+        onOpenChange={open => { if (!open) { processOpening.current = null; setProcessOpen(false); } }}
+        footer={<><AlertDialogCancel>{shared('cancel')}</AlertDialogCancel>
+          {checking ? feedback : <Button disabled={blocked} onClick={() => persist('POST', null, t('toast.processed'), processOpening,
+            () => setProcessOpen(false))}>{t('actions.process')}</Button>}</>} />
+      </>}
     </div>
   );
 }

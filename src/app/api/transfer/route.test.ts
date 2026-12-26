@@ -71,6 +71,22 @@ describe("POST /api/transfer - atomicidade, TOCTOU e type TRANSFER", () => {
     expect(txs.every((t) => t.type === "TRANSFER")).toBe(true);
   });
 
+  test.each([
+    ['2026-11-01', new Date(2026, 10, 1)],
+    ['2026-11-01T00:00:00Z', new Date('2026-11-01T00:00:00Z')],
+    ['2026-11-01T13:24:00-03:00', new Date('2026-11-01T16:24:00Z')],
+    [0, new Date(0)],
+  ] as const)('F4 ambas as pontas preservam dia local ou instante explícito: %s', async (date, expected) => {
+    const response = await POST(new NextRequest('http://localhost/api/transfer', {
+      method: 'POST', body: JSON.stringify({ fromAccountId: 'acc-from', toAccountId: 'acc-to', amount: 15, date }),
+    }));
+    expect(response.status).toBe(201);
+    const rows = await localDb.transaction.findMany();
+    expect(rows.map(row => row.date)).toEqual([expected, expected]);
+    const firstDay = await localDb.transaction.count({ where: { date: { gte: new Date(2026, 10, 1), lt: new Date(2026, 10, 2) } } });
+    expect(firstDay).toBe(expected.getDate() === 1 && expected.getMonth() === 10 ? 2 : 0);
+  });
+
   test("rejeita amount inválido e date inválida com 400 sem alterar saldos", async () => {
     for (const payload of [
       { fromAccountId: "acc-from", toAccountId: "acc-to", amount: 0 },
@@ -78,6 +94,7 @@ describe("POST /api/transfer - atomicidade, TOCTOU e type TRANSFER", () => {
       { fromAccountId: "acc-from", toAccountId: "acc-to", amount: "NaN" },
       { fromAccountId: "acc-from", toAccountId: "acc-to", amount: "Infinity" },
       { fromAccountId: "acc-from", toAccountId: "acc-to", amount: 100, date: "data-invalida" },
+      { fromAccountId: "acc-from", toAccountId: "acc-to", amount: 100, date: "2026-02-30" },
     ]) {
       const req = new NextRequest("http://localhost/api/transfer", {
         method: "POST",

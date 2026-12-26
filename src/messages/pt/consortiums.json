@@ -1,6 +1,18 @@
 {
   "title": "Consórcios",
-  "subtitle": "Acompanhe parcelas, pagamentos e assembleias.",
+  "subtitle": "Parcelas, assembleias e progresso por cota.",
+  "quiet": {
+    "value": "Valor cadastrado", "registered": "Pago registrado", "difference": "Diferença cadastral", "basis": "Não equivale à agenda",
+    "paid": "Pago na agenda", "mismatch": "Diferença entre o acumulado registrado e a soma das parcelas pagas:",
+    "search": "Buscar em Consórcios", "name": "Consórcio", "next": "Próxima parcela", "status": "Situação", "assembly": "Assembleia", "action": "Ação",
+    "notSet": "Não informada", "today": "Hoje", "view": "Abrir consórcio", "agenda": "Agenda completa", "more": "Mais ações de {description}",
+    "progress": "Pago registrado sobre o valor cadastrado de {description}", "notFound": "Consórcio não encontrado.",
+    "editHint": "Alterar o cadastro e a assembleia não muda os pagamentos nem a agenda.", "invalidCount": "Informe uma contagem inteira de zero a 2.147.483.647.",
+    "estimatedRange": "Primeiro vencimento e último estimado",
+    "schedule": "A estimativa usa o fuso local e pode diferir do cálculo do servidor. Confira os vencimentos na agenda gerada após o cadastro. A conta é apenas uma referência.",
+    "effect": "A baixa soma o valor desta parcela ao pago registrado e atualiza a contagem, sem debitar a conta ou executar pagamento bancário.",
+    "remove": "A agenda e os dados de assembleia serão removidos. Os saldos das contas não mudam."
+  },
   "loading": "Carregando consórcios…",
   "loadingInstallments": "Carregando parcelas…",
   "status": {

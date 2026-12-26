@@ -1,477 +1,498 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef, type MouseEvent } from 'react';
-import { Plus, Pencil, Trash2, ArrowLeft, ChevronDown, ChevronUp, ChevronRight, Copy, Check, CreditCard } from 'lucide-react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowLeft, ChevronDown, ChevronRight, Copy, CreditCard, Ellipsis, Pencil, Plus, ShoppingCart, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useStore } from 'zustand';
 import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
-import { Skeleton } from '@/components/ui/skeleton';
 import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog';
 import { FinanceConfirmationDialogShell } from '@/components/shared/finance-dialog-shell';
 import { FinanceMetric } from '@/components/shared/finance-metric';
+import { FinanceProgress } from '@/components/shared/finance-progress';
 import { QueryPanel } from '@/components/shared/query-panel';
+import { createQuietAction, QuietFeedback, useQuietPrivacy } from '@/components/shared/quiet-feedback';
+import { QuietFilters } from '@/components/shared/quiet-filters';
+import { QuietAmount, QuietHeading, QuietStrip, QuietTable, type QuietColumn } from '@/components/shared/quiet-layout';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
-import { currencyFmt } from '@/lib/helpers';
+import { currencyFmt, numberFmt, percentFmt } from '@/lib/helpers';
 import { formatPurchaseDate } from '@/lib/purchase-date';
+import { maskQuietText } from '@/lib/quiet-format';
+import { normalizeSearchText } from '@/lib/search-normalize';
 import { useAppStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import { useKeyedMutationLock } from '@/hooks/use-keyed-mutation-lock';
+import { useQuietListReadback } from '@/hooks/use-quiet-list-readback';
 import { CardEditor, emptyCardForm, validateCardDraft, type CardFormDraft } from './card-editor';
-import {
-  CARD_BRAND_KEYS,
-  createFallbackTranslator,
-  PT_OPERATIONS_MESSAGES,
-} from './operations-i18n';
-
-const cardPanel = 'min-w-0 rounded-xl border border-border bg-card';
-const dialogSurface = 'max-h-[calc(100dvh-2rem)] overflow-y-auto motion-reduce:animate-none';
-
-function resolveCardBrand(brand: string, t: (key: string) => string): string {
-  return (CARD_BRAND_KEYS as readonly string[]).includes(brand) ? t(`brands.${brand}`) : brand;
-}
-
-function resolveCardType(type: string, t: (key: string) => string): string {
-  return type === 'CREDIT' || type === 'DEBIT' || type === 'BOTH' ? t(`types.${type}`) : type;
-}
-
-function CardUsage({ value, high }: { value: number; high: boolean }) {
-  const t = createFallbackTranslator(useSafeTranslations('cards'), PT_OPERATIONS_MESSAGES.cards);
-  return (
-    <div className="space-y-1">
-      <p className="flex flex-wrap justify-between gap-x-2 text-xs text-muted-foreground">
-        <span>{high ? t('usage.high') : t('usage.normal')}</span>
-        <span className="font-mono tabular-nums">{value.toFixed(0)}%</span>
-      </p>
-      <Progress
-        aria-label={t('usage.normal')}
-        value={value}
-        className={cn('h-1.5 [&>div]:motion-reduce:transition-none', high && '[&>div]:bg-[var(--ds-accent-warning)]')}
-      />
-    </div>
-  );
-}
+import { CARD_BRAND_KEYS, CARD_TYPE_KEYS, createFallbackTranslator, PT_OPERATIONS_MESSAGES } from './operations-i18n';
+import { QuietEntryContext, useQuietHistoryState } from './sidebar';
+import { privateFilterSearch, type Purchase } from './quiet-purchase-detail';
 
 interface CardData {
-  id: string;
-  name: string;
-  type: string;
-  brand: string;
-  lastFourDigits: string;
-  creditLimit: number;
-  currentBalance: number;
-  closingDay: number;
-  dueDay: number;
-  color: string;
-  flag: string;
+  id: string; name: string; type: string; brand: string; lastFourDigits: string;
+  creditLimit: number; currentBalance: number; closingDay: number; dueDay: number;
+  color: string; flag: string; updatedAt?: string;
+  _count?: { purchases: number; transactions: number; recurringTransactions: number; installmentPlans: number };
 }
 
-interface Purchase {
-  id: string;
-  merchant: string;
-  totalAmount: number;
-  date: string;
-  category?: { id: string; name: string; color: string };
-  items: { id: string; name: string; quantity: number; unitPrice: number; totalPrice: number }[];
-}
+type Opening = { card?: CardData; initial?: CardFormDraft; deleting: boolean; locale: string; key: string };
+type EditOrigin = { button: HTMLButtonElement; key: string; generation: number; returned: boolean };
+const locked = (status: string) => ['pending', 'checking', 'readback', 'uncertain', 'refreshing'].includes(status);
+const emptyFilters = { search: '', type: '', sort: '' };
+const panel = 'quiet-panel min-w-0 rounded-[var(--ds-radius-lg)] border bg-card';
 
-const usagePercent = (card: CardData) => (card.creditLimit > 0 ? (card.currentBalance / card.creditLimit) * 100 : 0);
-const isOverLimit = (card: CardData) => usagePercent(card) > 80;
-
-function CardPurchaseRow({ purchase, expanded, onToggle }: { purchase: Purchase; expanded: boolean; onToggle: () => void }) {
+function CardUsage({ card }: { card: CardData }) {
+  const t = useSafeTranslations('cards');
   const locale = useSafeLocale();
-  const t = createFallbackTranslator(useSafeTranslations('cards'), PT_OPERATIONS_MESSAGES.cards);
-  return (
-    <li>
-      <button
-        type="button"
-        className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3 text-left hover:bg-accent/30 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-        aria-expanded={expanded}
-        aria-controls={`card-purchase-${purchase.id}`}
-        onClick={onToggle}
-      >
-        <span className="min-w-0 flex-1 basis-28">
-          <span className="block wrap-anywhere text-sm font-medium">{purchase.merchant}</span>
-          <span className="block wrap-anywhere text-xs text-muted-foreground">
-            {formatPurchaseDate(purchase.date, 'date', locale)}{purchase.category && ` · ${purchase.category.name}`}
-          </span>
-        </span>
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="wrap-anywhere font-mono text-sm font-semibold tabular-nums">{currencyFmt(purchase.totalAmount, locale)}</span>
-          {expanded ? <ChevronUp aria-hidden="true" className="size-4 shrink-0" /> : <ChevronDown aria-hidden="true" className="size-4 shrink-0" />}
-        </span>
-      </button>
-      <div id={`card-purchase-${purchase.id}`} hidden={!expanded} className="border-t border-border bg-muted/30 px-4 py-3">
-        {expanded && (purchase.items?.length ? (
-          <>
-            <p className="text-xs font-medium text-muted-foreground">{t('detail.purchaseItems', { count: purchase.items.length })}</p>
-            <ul className="mt-2 divide-y divide-border">
-              {purchase.items.map((item) => (
-                <li key={item.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2 text-sm">
-                  <span className="min-w-0 flex-1 basis-28 wrap-anywhere">{item.quantity}× {item.name}</span>
-                  <span className="wrap-anywhere font-mono text-xs tabular-nums">{t('detail.unitShort', { price: currencyFmt(item.unitPrice, locale) })} · <strong>{currencyFmt(item.totalPrice, locale)}</strong></span>
-                </li>
-              ))}
-            </ul>
-            <div className="flex flex-wrap justify-between gap-1 border-t border-border pt-2 text-sm font-semibold">
-              <span>{t('detail.total')}</span><span className="wrap-anywhere font-mono tabular-nums">{currencyFmt(purchase.totalAmount, locale)}</span>
-            </div>
-          </>
-        ) : <p className="text-sm text-muted-foreground">{t('detail.noItems')}</p>)}
-      </div>
-    </li>
-  );
+  if (card.creditLimit <= 0) return null;
+  const percent = card.currentBalance * 100 / card.creditLimit;
+  return <FinanceProgress label={t(percent > 80 ? 'usage.high' : 'usage.normal')} value={percent}
+    tone={percent > 80 ? 'warning' : 'primary'} className="mt-2 text-muted-foreground"
+    displayValue={percentFmt(percent, locale, { signed: false })} />;
 }
 
-function CardRow({ card, copied, onOpen, onCopy, onEdit, onDelete }: {
-  card: CardData;
-  copied: boolean;
-  onOpen: () => void;
-  onCopy: () => void;
-  onEdit: (event: MouseEvent<HTMLButtonElement>) => void;
-  onDelete: (event: MouseEvent<HTMLButtonElement>) => void;
+function CardPurchaseRow({ purchase, expanded, onToggle }: {
+  purchase: Purchase; expanded: boolean; onToggle: () => void;
 }) {
+  const t = useSafeTranslations('cards');
   const locale = useSafeLocale();
-  const t = createFallbackTranslator(useSafeTranslations('cards'), PT_OPERATIONS_MESSAGES.cards);
-  const isDebit = card.type === 'DEBIT';
-  return (
-    <li className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] md:gap-x-4">
-      <Button type="button" variant="ghost" aria-label={t('list.openCardAria', { name: card.name })} onClick={onOpen} data-card-detail={card.id} className="col-span-2 h-auto min-h-11 min-w-0 justify-start whitespace-normal px-0 text-left md:col-span-1">
-        <CreditCard aria-hidden="true" className="size-5 text-muted-foreground" />
-        <span className="min-w-0 wrap-anywhere">
-          <span className="block font-semibold">{card.name}</span>
-          <span className="block text-xs text-muted-foreground">{resolveCardBrand(card.brand, t)}{card.flag && ` · ${card.flag}`} · <span className="font-mono">•••• •••• •••• {card.lastFourDigits}</span></span>
-          <span className="block text-xs text-muted-foreground">{isDebit ? t('list.debitSubtitle') : t('list.cycleDates', { closingDay: card.closingDay, dueDay: card.dueDay })}</span>
-        </span>
-        <ChevronRight aria-hidden="true" className="ml-auto size-4 text-muted-foreground" />
-      </Button>
-      <div className="col-span-2 grid min-w-0 gap-1 md:col-span-1">
-        {isDebit ? (
-          <div className="space-y-0.5 text-xs">
-            <p className="font-medium text-foreground">{t('list.debitMode')}</p>
-            <p className="text-muted-foreground">{t('list.debitNoCredit')}</p>
-          </div>
-        ) : (
-          <>
-            <dl className="grid grid-cols-2 gap-2 text-xs">
-              <FinanceMetric variant="compact" label={t('list.currentBalance')} value={currencyFmt(card.currentBalance, locale)} />
-              <FinanceMetric variant="compact" label={t('list.available')} value={currencyFmt(card.creditLimit - card.currentBalance, locale)} />
-            </dl>
-            <CardUsage value={usagePercent(card)} high={isOverLimit(card)} />
-          </>
-        )}
-      </div>
-      <div className="col-span-2 flex flex-wrap items-center justify-between gap-1 md:col-span-1">
-        <span role="status" className="text-xs text-muted-foreground">{copied ? t('list.copied') : ''}</span>
-        <div className="ml-auto flex gap-1">
-          <Button variant="ghost" size="icon" className="size-11" aria-label={t('list.copyNumberAria', { name: card.name })} onClick={onCopy}>
-            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-          </Button>
-          <Button variant="ghost" size="icon" className="size-11" aria-label={t('list.editCardAria', { name: card.name })} onClick={onEdit}>
-            <Pencil aria-hidden="true" />
-          </Button>
-          <Button variant="ghost" size="icon" aria-label={t('list.deleteCardAria', { name: card.name })} onClick={onDelete} className="size-11 text-destructive hover:text-destructive">
-            <Trash2 aria-hidden="true" />
-          </Button>
-        </div>
-      </div>
-    </li>
-  );
+  const { showValues } = useQuietPrivacy();
+  const text = (s: string) => showValues ? s : maskQuietText(s);
+  return <li>
+    <button type="button" className="flex min-h-11 w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left hover:bg-muted"
+      aria-expanded={expanded} aria-controls={`card-purchase-${purchase.id}`} onClick={onToggle}>
+      <span className="min-w-0 flex-1 basis-28">
+        <span className="block text-sm font-medium">{text(purchase.merchant)}</span>
+        <span className="block text-xs text-muted-foreground">{formatPurchaseDate(purchase.date, 'date', locale)}{purchase.category && ` · ${text(purchase.category.name)}`}</span>
+      </span>
+      <QuietAmount value={purchase.totalAmount} /><ChevronDown aria-hidden="true" className={cn('size-4', expanded && 'rotate-180')} />
+    </button>
+    <div id={`card-purchase-${purchase.id}`} hidden={!expanded} className="space-y-2 border-t bg-muted/30 p-4 text-sm">
+      {expanded && <>
+        <p>{purchase.items.length ? t('detail.purchaseItems', { count: purchase.items.length }) : t('detail.noItems')}</p>
+        {purchase.items.map(item => <div key={item.id} className="flex flex-wrap justify-between gap-2">
+          <span>{numberFmt(item.quantity, locale)} × {text(item.name)} · <QuietAmount value={item.unitPrice} /></span>
+          <QuietAmount value={item.totalPrice} />
+        </div>)}
+        <Button variant="link" className="px-0" data-quiet-focus={`card-purchase-${purchase.id}`}
+          onClick={() => useAppStore.getState().navigateTo({ view: 'purchases', id: purchase.id })}>{t('detail.openPurchase')}</Button>
+      </>}
+    </div>
+  </li>;
+}
+
+async function readRows<T>(url: string): Promise<T[]> {
+  const response = await fetch(url);
+  if (!response.ok) throw Error();
+  const rows = await response.json();
+  if (!Array.isArray(rows)) throw Error();
+  return rows;
 }
 
 export function CardsView() {
   const locale = useSafeLocale();
   const t = createFallbackTranslator(useSafeTranslations('cards'), PT_OPERATIONS_MESSAGES.cards);
-  const storeSelectedCardId = useAppStore((state) => state.selectedCardId);
-  const setStoreSelectedCardId = useAppStore((state) => state.setSelectedCardId);
-  const newCardButton = useRef<HTMLButtonElement>(null);
-  const dialogReturn = useRef<HTMLButtonElement | null>(null);
-  const detailReturn = useRef<string | null>(null);
-  const detailBack = useRef<HTMLButtonElement>(null);
-  const cardList = useRef<HTMLUListElement>(null);
+  const shared = useSafeTranslations('shared');
+  const { showValues, guard } = useQuietPrivacy();
+  const text = (s: string) => showValues ? s : maskQuietText(s);
+  const target = useAppStore(s => s.target);
+  const refresh = useAppStore(s => s.refreshVersion);
+  const legacyId = useAppStore(s => s.selectedCardId);
+  const navigateTo = useAppStore(s => s.navigateTo);
   const [cards, setCards] = useState<CardData[]>([]);
-  const latestPurchaseQuery = useRef(0);
-  const [purchaseResult, setPurchaseResult] = useState<{ cardId: string; purchases: Purchase[] } | null>(null);
-  const [selectedCard, setSelectedCard] = useState<CardData | null>(null);
-  const purchases = purchaseResult?.cardId === selectedCard?.id ? purchaseResult?.purchases ?? [] : [];
+  const [history, setHistory] = useState<{ cardId: string; purchases: Purchase[] } | null>(null);
+  const [selection, setSelection] = useState<CardData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [cardsError, setCardsError] = useState(false);
-  const [purchasesLoading, setPurchasesLoading] = useState(false);
-  const [purchasesError, setPurchasesError] = useState(false);
-  const { pending, tryAcquire, release } = useKeyedMutationLock();
-  const [showCardDialog, setCardDialogOpen] = useState(false);
-  const cardOpening = useRef(0);
-  const setShowCardDialog = (open: boolean) => { ++cardOpening.current; setCardDialogOpen(open); };
-  const [showDeleteDialog, setDeleteTarget] = useState<string | null>(null);
-  const deleteOpening = useRef(0);
-  const setShowDeleteDialog = (id: string | null) => { ++deleteOpening.current; setDeleteTarget(id); };
-  const [editingCard, setEditingCard] = useState<CardData | null>(null);
-  const [expandedPurchase, setExpandedPurchase] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const [verifiedRead, setVerifiedRead] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+  const entry = useContext(QuietEntryContext);
+  const [expanded, setExpanded] = useQuietHistoryState('card-purchase', '');
+  const [savedId, setSavedId] = useQuietHistoryState('card-detail', '');
+  const [resolvedIntent, setResolvedIntent] = useQuietHistoryState<string | null>('card-resolved-intent', null);
+  const [filters, setFilters] = useQuietHistoryState('cards', emptyFilters);
+  const [draft, setDraft] = useState(emptyFilters);
+  const [debits, setDebits] = useState<Map<string, { count: number; total: number }> | null>(null);
+  const [debitError, setDebitError] = useState(false);
+  const [copy, setCopy] = useState<{ id: string; status: 'busy' | 'copied' | 'error' } | null>(null);
   const [form, setForm] = useState<CardFormDraft>(emptyCardForm);
+  const [invalid, setInvalid] = useState<{ field: string; error: string } | null>(null);
+  const [opening, setOpening] = useState<Opening | null>(null);
+  const [controller, setController] = useState(createQuietAction);
+  const action = useStore(controller);
+  const { pending, tryAcquire, release } = useKeyedMutationLock();
+  const active = useRef<Opening | null>(null);
+  const origin = useRef<HTMLButtonElement | null>(null);
+  const [editOrigin, setEditOrigin] = useState<EditOrigin | null>(null);
+  const [editGeneration, setEditGeneration] = useState(0);
+  const editIntent = useRef(0);
+  const newButton = useRef<HTMLButtonElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const returning = useRef('');
+  const shellRestoresFocus = useRef(false);
+  const detailRead = useRef(0), debitRead = useRef(0), copied = useRef(0);
+  const lastIntent = useRef<typeof target>(null);
+  const consumedTarget = useRef<typeof target>(null);
+  const lastRefresh = useRef(refresh);
+  const selected = cards.find(row => row.id === selection?.id);
+  const current = cards.find(row => row.id === opening?.card?.id);
+  const links = current?._count;
+  const changed = Boolean(opening?.card && (!current || current.updatedAt !== opening.card.updatedAt));
+  const busy = action.status === 'pending' || action.status === 'checking';
+  const blocked = locked(action.status);
+  const cannotSubmit = blocked || changed || action.status === 'checked' || Boolean(opening && pending.has(opening.key))
+    || Boolean(opening?.card && (reading || failed));
 
-  const fetchCards = useCallback(async () => {
-    setCardsError(false);
+  const loadHistory = useCallback(async (id: string) => {
+    const read = ++detailRead.current;
+    setHistory(null); setHistoryError(false);
     try {
-      const res = await fetch('/api/cards');
-      if (!res.ok) { setCardsError(true); return; }
-      setCards(await res.json());
-    } catch (e) { setCardsError(true); console.error(e); } finally { setLoading(false); }
+      const rows = await readRows<Purchase>(`/api/purchases?cardId=${encodeURIComponent(id)}`);
+      if (read === detailRead.current) setHistory({ cardId: id, purchases: rows.filter(p => p.cardId === undefined || p.cardId === id) });
+    } catch { if (read === detailRead.current) setHistoryError(true); }
   }, []);
-
-  const fetchPurchases = useCallback(async (cardId: string) => {
-    const query = ++latestPurchaseQuery.current;
-    setPurchasesLoading(true);
-    setPurchasesError(false);
+  const loadDebits = useCallback(async () => {
+    const read = ++debitRead.current;
+    setDebitError(false); setDebits(null);
     try {
-      const res = await fetch(`/api/purchases?cardId=${cardId}`);
-      if (query !== latestPurchaseQuery.current) return;
-      if (!res.ok) { setPurchasesError(true); return; }
-      const nextPurchases: Purchase[] = await res.json();
-      if (query === latestPurchaseQuery.current) {
-        setPurchaseResult({ cardId, purchases: nextPurchases });
-        setPurchasesError(false);
+      const rows = await readRows<Purchase>('/api/purchases');
+      const sums = new Map<string, { count: number; total: number }>();
+      for (const row of rows) if (row.cardId) {
+        const prev = sums.get(row.cardId);
+        sums.set(row.cardId, { count: (prev?.count ?? 0) + 1, total: (prev?.total ?? 0) + row.totalAmount });
       }
-    } catch (e) {
-      if (query === latestPurchaseQuery.current) setPurchasesError(true);
-      console.error(e);
+      if (read === debitRead.current) setDebits(sums);
+    } catch { if (read === debitRead.current) setDebitError(true); }
+  }, []);
+  const { load, readback, generation: listRead, recovering, feedbackStatus } = useQuietListReadback(action, async (isCurrent, read) => {
+    setReading(true);
+    const intent = useAppStore.getState().target;
+    lastIntent.current = intent;
+    try {
+      const rows = await readRows<CardData>('/api/cards');
+      if (!isCurrent()) return false;
+      setCards(rows); setVerifiedRead(read); setFailed(false);
+      if (rows.some(card => card.type === 'DEBIT')) void loadDebits();
+      return true;
+    } catch {
+      if (isCurrent()) setFailed(true);
+      return false;
     } finally {
-      if (query === latestPurchaseQuery.current) setPurchasesLoading(false);
+      if (isCurrent()) { setReading(false); setLoading(false); }
     }
+  });
+  useEffect(() => {
+    void load();
+    const cancel = () => { debitRead.current++; };
+    return cancel;
+  }, [load, refresh]);
+  useEffect(() => () => { detailRead.current++; copied.current++; active.current = null; }, []);
+  const invalidateEdit = useCallback(() => {
+    setEditGeneration(++editIntent.current);
+    setEditOrigin(null);
+    if (!active.current?.card || active.current.deleting) return;
+    active.current = null;
+    setOpening(null);
+    setForm(emptyCardForm);
   }, []);
-
-  useEffect(() => { fetchCards(); }, [fetchCards]);
-
-  const openCard = useCallback((card: CardData) => {
-    setPurchaseResult(null);
-    setExpandedPurchase(null);
-    setSelectedCard(card);
-    void fetchPurchases(card.id);
-  }, [fetchPurchases]);
-
+  useLayoutEffect(() => { invalidateEdit(); }, [entry, locale, invalidateEdit]);
   useEffect(() => {
-    if (!storeSelectedCardId || loading) return;
-    const target = cards.find(({ id }) => id === storeSelectedCardId);
-    if (target) openCard(target);
-    setStoreSelectedCardId(null);
-  }, [cards, loading, openCard, setStoreSelectedCardId, storeSelectedCardId]);
-
-  const closeCard = () => { ++latestPurchaseQuery.current; setSelectedCard(null); };
-  const openNewCard = () => { setEditingCard(null); setForm(emptyCardForm); setShowCardDialog(true); };
-  const openEditCard = (card: CardData) => {
-    setEditingCard(card);
-    setForm({
-      name: card.name, type: card.type, brand: card.brand, lastFourDigits: card.lastFourDigits,
-      creditLimit: String(card.creditLimit), closingDay: String(card.closingDay),
-      dueDay: String(card.dueDay), color: card.color, flag: card.flag,
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      if (state.currentView !== previous.currentView || (state.target && state.target !== previous.target)
+        || (state.selectedCardId && state.selectedCardId !== previous.selectedCardId)
+        || (!state.showValues && previous.showValues)) invalidateEdit();
     });
-    setShowCardDialog(true);
-  };
-  const changeCardField = (field: keyof CardFormDraft, value: string) => setForm((current) => ({ ...current, [field]: value }));
-
-  const saveKey = editingCard ? `edit:${editingCard.id}` : 'create';
-  const saveCard = async () => {
-    if (!form.name.trim()) { toast.error(t('errors.nameRequired')); return; }
-    const validated = validateCardDraft(form, t);
-    if (!validated.ok) { toast.error(validated.error); return; }
-    if (!tryAcquire(saveKey)) return;
-    const opening = cardOpening.current;
-    try {
-      const res = await fetch('/api/cards', {
-        method: editingCard ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(editingCard ? { id: editingCard.id, ...validated.payload } : validated.payload),
-      });
-      if (!res.ok) { const d = await res.json().catch(() => null); toast.error(d?.error || t('errors.saveCard')); return; }
-      toast.success(editingCard ? t('toasts.cardUpdated') : t('toasts.cardAdded'));
-      if (cardOpening.current === opening) setShowCardDialog(false);
-      fetchCards();
-    } catch { toast.error(t('errors.saveCard')); } finally { release(saveKey); }
-  };
-
-  const deleteCard = async (id: string) => {
-    const key = `delete:${id}`;
-    if (!tryAcquire(key)) return;
-    const opening = deleteOpening.current;
-    try {
-      const res = await fetch('/api/cards', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
-      if (!res.ok) { toast.error(t('errors.deleteCard')); return; }
-      toast.success(t('toasts.cardDeleted'));
-      if (deleteOpening.current === opening) {
-        dialogReturn.current = null;
-        setShowDeleteDialog(null);
-      }
-      fetchCards();
-    } catch { toast.error(t('errors.deleteCard')); } finally { release(key); }
-  };
-
-  const copyNumber = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
-  };
-
-  const restoreDialogFocus = (event: Event) => {
-    event.preventDefault();
-    const trigger = dialogReturn.current;
-    dialogReturn.current = null;
-    (trigger?.isConnected ? trigger : newCardButton.current)?.focus();
-  };
-
+    return () => { unsubscribe(); editIntent.current += 1; };
+  }, [invalidateEdit]);
+  useLayoutEffect(() => {
+    const button = editOrigin?.button;
+    if (!opening && (recovering || action.status === 'saved') && editOrigin?.generation === editIntent.current && button?.isConnected
+      && button.ownerDocument.activeElement === button) button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [action.status, editOrigin, opening, recovering, verifiedRead]);
+  // Uma seleção vazia também é uma escolha. Sair pela lateral não deixa uma
+  // origem em main, mas não torna a busca inicial uma nova intenção.
+  const returningToEntry = Boolean(entry && target && resolvedIntent === (target.id ?? '')
+    && entry.target.id === target.id);
+  const hasDetailOrigin = returningToEntry || (Boolean(savedId) && (entry?.focus === `card-history-${savedId}`
+    || (Boolean(expanded) && entry?.focus === `card-purchase-${expanded}`)));
+  const openCard = useCallback((card: CardData | null, restore = false) => {
+    if (!restore) invalidateEdit();
+    shellRestoresFocus.current = restore && hasDetailOrigin;
+    copied.current++; setCopy(null); setSelection(card); setSavedId(card?.id ?? '');
+    if (!restore) setExpanded('');
+    if (card) void loadHistory(card.id);
+    else detailRead.current++;
+  }, [loadHistory, setSavedId, setExpanded, hasDetailOrigin, invalidateEdit]);
   useEffect(() => {
-    if (selectedCard) {
-      detailBack.current?.focus();
-    } else if (detailReturn.current) {
-      const buttons = Array.from(cardList.current?.querySelectorAll<HTMLButtonElement>('[data-card-detail]') ?? []);
-      (buttons.find((button) => button.dataset.cardDetail === detailReturn.current) ?? newCardButton.current)?.focus();
-      detailReturn.current = null;
+    const store = useAppStore.getState();
+    if (store.target !== target || store.selectedCardId !== legacyId) return;
+    if (target?.view === 'cards' && lastIntent.current !== target) {
+      active.current = null; setOpening(null);
+      setLoading(true); void load(); return;
     }
-  }, [selectedCard]);
+    if (loading || failed || (target && target.view !== 'cards')) return;
+    if (!target && !legacyId && !(!selection && savedId)) return;
+    const id = hasDetailOrigin ? savedId : target?.id ?? legacyId ?? savedId;
+    const card = cards.find(row => row.id === id);
+    if (!active.current) {
+      setMissing(Boolean(id && !card));
+      openCard(card ?? null, id === savedId);
+    }
+    if (target) {
+      if (entry?.target.view === 'cards' && entry.target.id === target.id) setResolvedIntent(target.id ?? '');
+      consumedTarget.current = target;
+      store.clearTarget();
+    }
+    if (legacyId && useAppStore.getState().selectedCardId === legacyId) store.setSelectedCardId(null);
+  }, [cards, failed, loading, target, legacyId, savedId, selection, openCard, load, hasDetailOrigin, entry, setResolvedIntent]);
+  const selectedId = selected?.id;
+  useEffect(() => {
+    if (selectedId) {
+      if (!shellRestoresFocus.current) back.current?.focus();
+      shellRestoresFocus.current = false;
+    }
+    else if (returning.current) {
+      (buttons.current.get(returning.current) ?? newButton.current)?.focus();
+      returning.current = '';
+    }
+  }, [selectedId]);
+  useEffect(() => {
+    if (lastRefresh.current !== refresh && selection) void loadHistory(selection.id);
+    lastRefresh.current = refresh;
+  }, [refresh, selection, loadHistory]);
 
-  if (loading) {
-    return (
-      <div role="status" className="space-y-4">
-        <p className="text-sm text-muted-foreground">{t('loading')}</p>
-        <Skeleton aria-hidden="true" className="h-24 rounded-xl motion-reduce:animate-none" />
-        <Skeleton aria-hidden="true" className="h-40 rounded-xl motion-reduce:animate-none" />
-      </div>
-    );
+  const copyNumber = (card: CardData) => guard(async () => {
+    const token = ++copied.current;
+    setCopy({ id: card.id, status: 'busy' });
+    try {
+      await navigator.clipboard.writeText(card.lastFourDigits);
+      if (token === copied.current) setCopy({ id: card.id, status: 'copied' });
+    } catch { if (token === copied.current) setCopy({ id: card.id, status: 'error' }); }
+  });
+  const copyControl = (card: CardData, full = false) => <>
+    <Button variant="ghost" className={cn(full ? 'px-1' : 'size-11')} disabled={copy?.id === card.id && copy.status === 'busy'}
+      aria-label={full ? t('detail.copy') : t('list.copyNumberAria', { name: text(card.name) })} onClick={() => copyNumber(card)}>
+      <Copy aria-hidden="true" />{full && t('detail.copy')}
+    </Button>
+    {copy?.id === card.id && copy.status !== 'busy' && <span role="status" className="text-sm">{t(copy.status === 'error' ? 'errors.copy' : 'list.copied')}</span>}
+  </>;
+  const start = (button: HTMLButtonElement, card?: CardData, deleting = false) => {
+    const edit = Boolean(card && !deleting);
+    const canEdit = () => editGeneration === editIntent.current && (!button || (button.isConnected
+      && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !button.closest('details:not([open])')
+      && !failed && !active.current && !locked(controller.getState().status)));
+    if (edit && (!canEdit() || useAppStore.getState().currentView !== 'cards')) return;
+    if (blocked && (active.current || action.status !== 'pending')) return;
+    guard(() => {
+      if (active.current !== opening || (edit && !canEdit())) return;
+      const money = (value: number) => numberFmt(value, locale, { useGrouping: false, maximumFractionDigits: 20 });
+      const initial = card ? { name: card.name, brand: card.brand, type: card.type, lastFourDigits: card.lastFourDigits,
+        color: card.color, flag: card.flag, closingDay: String(card.closingDay), dueDay: String(card.dueDay),
+        creditLimit: money(card.creditLimit), currentBalance: money(card.currentBalance) } : undefined;
+      const session = { card, initial, deleting, locale, key: card?.id ?? 'create' };
+      const generation = ++editIntent.current;
+      setEditGeneration(generation);
+      setEditOrigin(edit && button ? { button, key: session.key, generation, returned: false } : null);
+      origin.current = button;
+      active.current = session; setOpening(session); setInvalid(null); setController(createQuietAction());
+      setForm(initial ?? emptyCardForm);
+    });
+  };
+  const close = () => {
+    if (!opening || opening !== active.current) return;
+    active.current = null; setOpening(null);
+    if (opening.card && !opening.deleting) setForm(emptyCardForm);
+    if (action.status === 'rejected') action.reset();
+  };
+  const restoreEdit = (event: Event) => {
+    event.preventDefault();
+    if (!editOrigin || editOrigin.returned || editOrigin.generation !== editIntent.current || active.current) return;
+    editOrigin.returned = true;
+    const { button } = editOrigin;
+    const doc = button.ownerDocument;
+    if (!useAppStore.getState().showValues || !button.isConnected || button.disabled || !button.getClientRects().length
+      || button.closest('details:not([open])')
+      || doc.activeElement !== doc.body || doc.querySelector('dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
+    button.focus();
+    if (doc.activeElement === button) button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+  const restore = (event: Event) => {
+    event.preventDefault();
+    if (active.current) return;
+    (origin.current?.isConnected ? origin.current : back.current ?? newButton.current)?.focus();
+    origin.current = null;
+  };
+  const submit = async () => {
+    if (!opening || opening !== active.current || cannotSubmit || !useAppStore.getState().showValues) return;
+    const { card, deleting, key } = opening;
+    if (card && verifiedRead !== listRead.current) return;
+    const method = deleting ? 'DELETE' : card ? 'PUT' : 'POST';
+    const payload: Record<string, unknown> = { id: card?.id };
+    if (!deleting) {
+      const result = validateCardDraft(form, t, opening.locale, opening.initial);
+      if (!result.ok) {
+        setInvalid(result); toast.error(result.error);
+        if (typeof document !== 'undefined') document.getElementById(`card-${result.field}`)?.focus();
+        return;
+      }
+      for (const [field, value] of Object.entries(result.payload)) {
+        if (!card || card[field as keyof CardData] !== value) payload[field] = value;
+      }
+    }
+    if (!tryAcquire(key)) return;
+    const isCurrent = () => {
+      const state = useAppStore.getState();
+      return active.current === opening && state.currentView === 'cards'
+        && (state.target === target || (state.target === null && consumedTarget.current === target));
+    };
+    try {
+      await action.submit({ isCurrent, read: readback,
+        write: async () => {
+          const response = await fetch('/api/cards', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+          if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+            const data = await response.json().catch(() => null);
+            if (isCurrent()) toast.error(typeof data?.error === 'string' ? maskQuietText(data.error) : t(deleting ? 'errors.deleteCard' : 'errors.saveCard'));
+          }
+          return response;
+        },
+        onConfirmed: () => {
+          toast.success(t(deleting ? 'toasts.cardDeleted' : card ? 'toasts.cardUpdated' : 'toasts.cardAdded'));
+          if (deleting) { origin.current = null; openCard(null); }
+          close();
+        },
+      });
+    } finally { release(key); }
+  };
+  const actions = (card: CardData) => <div className="quiet-actions">
+    {copyControl(card, Boolean(selected))}
+    <Button variant="ghost" className="size-11" aria-disabled={blocked || failed}
+      disabled={(blocked || failed) && (!showValues || editOrigin?.key !== card.id)} aria-label={t('list.editCardAria', { name: text(card.name) })}
+      onClick={event => start(event.currentTarget, card)}><Pencil aria-hidden="true" /></Button>
+    <Button variant="ghost" className="size-11 text-destructive" disabled={blocked || failed} aria-label={t('list.deleteCardAria', { name: text(card.name) })}
+      onClick={event => start(event.currentTarget, card, true)}><Trash2 aria-hidden="true" /></Button>
+  </div>;
+  const hasReading = verifiedRead > 0 && (!recovering || cards.length > 0);
+  const feedback = <QuietFeedback status={feedbackStatus} onReadback={action.onReadback} lastReading={hasReading} />;
+  const retry = failed && !blocked && <div className="quiet-actions">
+    <p role="alert">{t('errors.loadCards')} {hasReading && shared('feedback.lastReading')}</p>
+    <Button type="button" variant="outline" disabled={reading} onClick={load}>{t('actions.retry')}</Button>
+  </div>;
+  const inline = <>{retry}{changed && <p role="alert">{t('errors.changed')}</p>}{!busy && action.status !== 'rejected' && feedback}</>;
+  const credit = hasReading && (!failed || cards.length) ? cards.filter(card => card.type === 'CREDIT').reduce((sum, card) => ({
+    limit: sum.limit + card.creditLimit, balance: sum.balance + card.currentBalance,
+  }), { limit: 0, balance: 0 }) : null;
+  const name = (card: CardData) => text(card.name);
+  const brand = (card: CardData) => (CARD_BRAND_KEYS as readonly string[]).includes(card.brand) ? t(`brands.${card.brand}`) : text(card.brand);
+  const masked = (card: CardData) => `•••• •••• •••• ${card.lastFourDigits}`;
+  const term = normalizeSearchText(filters.search.trim());
+  const rows = cards.filter(card => (!filters.type || card.type === filters.type) && normalizeSearchText(
+    [card.name, brand(card), card.flag, card.lastFourDigits, t(`types.${card.type}`)].join(' ')).includes(term));
+  if (filters.sort === 'name') rows.sort((a, b) => a.name.localeCompare(b.name, locale));
+  if (filters.sort === 'amount') {
+    const value = (c: CardData) => c.type === 'CREDIT' ? c.currentBalance : debits?.get(c.id)?.total ?? 0;
+    rows.sort((a, b) => value(b) - value(a));
   }
-
-  if (selectedCard) {
-    const isDebit = selectedCard.type === 'DEBIT';
-    const purchaseStatus = purchasesLoading ? 'loading' : purchasesError ? 'error' : purchases.length === 0 ? 'empty' : 'success';
-    return (
-      <div className="min-w-0 space-y-5">
-        <header className="space-y-3">
-          <Button ref={detailBack} variant="ghost" className="min-h-11" onClick={closeCard}>
-            <ArrowLeft aria-hidden="true" /> {t('actions.backToCards')}
-          </Button>
-          <div>
-            <p className="wrap-anywhere text-sm text-muted-foreground">{resolveCardType(selectedCard.type, t)} · {resolveCardBrand(selectedCard.brand, t)}{selectedCard.flag && ` · ${selectedCard.flag}`}</p>
-            <h2 className="wrap-anywhere text-2xl font-semibold tracking-tight">{selectedCard.name}</h2>
-          </div>
-        </header>
-        {!isDebit && (
-          <dl aria-label={t('detail.positionAria')} className={cn(cardPanel, 'grid grid-cols-1 divide-y divide-border sm:grid-cols-3 sm:divide-x sm:divide-y-0')}>
-            <FinanceMetric variant="cell" label={t('detail.currentBalance')} value={currencyFmt(selectedCard.currentBalance, locale)} />
-            <FinanceMetric variant="cell" label={t('detail.limit')} value={currencyFmt(selectedCard.creditLimit, locale)} />
-            <FinanceMetric variant="cell" label={t('detail.available')} value={currencyFmt(selectedCard.creditLimit - selectedCard.currentBalance, locale)} />
-          </dl>
-        )}
-        <section aria-label={t('detail.infoAria')} className={cn(cardPanel, 'space-y-3 p-4')}>
-          <dl className="flex flex-wrap justify-between gap-x-6 gap-y-2 text-sm">
-            <div><dt className="text-muted-foreground">{t('detail.maskedNumber')}</dt><dd className="font-mono">•••• •••• •••• {selectedCard.lastFourDigits}</dd></div>
-            {isDebit ? (
-              <div><dt className="text-muted-foreground">{t('detail.type')}</dt><dd>{resolveCardType(selectedCard.type, t)}</dd></div>
-            ) : (
-              <>
-                <div><dt className="text-muted-foreground">{t('detail.closing')}</dt><dd>{t('detail.day', { day: String(selectedCard.closingDay).padStart(2, '0') })}</dd></div>
-                <div><dt className="text-muted-foreground">{t('detail.due')}</dt><dd>{t('detail.day', { day: String(selectedCard.dueDay).padStart(2, '0') })}</dd></div>
-              </>
-            )}
-          </dl>
-          {isDebit ? (
-            <p className="text-xs text-muted-foreground">{t('detail.debitNotice')}</p>
-          ) : (
-            <CardUsage value={usagePercent(selectedCard)} high={isOverLimit(selectedCard)} />
-          )}
-        </section>
-        <QueryPanel
-          titleId="card-purchases"
-          title={t('detail.purchasesTitle')}
-          controls={<span className="text-xs text-muted-foreground">{t('detail.purchaseCount', { count: purchases.length })}</span>}
-          status={purchaseStatus}
-          loadingMessage={t('detail.loadingPurchases')}
-          errorMessage={t('errors.loadPurchases')}
-          emptyMessage={t('detail.emptyPurchases')}
-          retryLabel={t('actions.retry')}
-          onRetry={() => void fetchPurchases(selectedCard.id)}
-          className="rounded-xl"
-          contentClassName="space-y-0 p-0 sm:p-0"
-        >
-          <ul aria-labelledby="card-purchases" className="divide-y divide-border">
-            {purchases.map((p) => (
-              <CardPurchaseRow key={p.id} purchase={p} expanded={expandedPurchase === p.id} onToggle={() => setExpandedPurchase(expandedPurchase === p.id ? null : p.id)} />
-            ))}
-          </ul>
-        </QueryPanel>
-      </div>
+  const purchases = history?.cardId === selected?.id ? history?.purchases : undefined;
+  const columns = (isCredit: boolean): QuietColumn<CardData>[] => {
+    const result: QuietColumn<CardData>[] = [{ key: 'name', label: t('list.card'), render: card => <div className="flex items-center gap-3">
+      <CreditCard className="size-9 shrink-0 rounded-lg bg-muted p-2 text-muted-foreground" aria-hidden="true" />
+      <div className="min-w-0 wrap-anywhere"><strong>{name(card)}</strong><p className="text-xs text-muted-foreground">{brand(card)} · •••• {card.lastFourDigits}</p></div>
+    </div> }];
+    if (isCredit) result.push(
+      { key: 'cycle', label: t('list.cycle'), render: c => t('list.cycleDates', { closingDay: c.closingDay, dueDay: c.dueDay }) },
+      { key: 'balance', label: t('list.currentBalance'), align: 'end', render: c => <><QuietAmount value={c.currentBalance} /><CardUsage card={c} /></> },
+      { key: 'limit', label: t('list.available'), align: 'end', render: c => <QuietAmount value={c.creditLimit - c.currentBalance} /> },
     );
-  }
-
-  return (
-    <div className="min-w-0 space-y-5">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-semibold tracking-tight">{t('title')}</h2>
-          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
-        </div>
-        <Button ref={newCardButton} className="min-h-11" onClick={(event) => { dialogReturn.current = event.currentTarget; openNewCard(); }}>
-          <Plus aria-hidden="true" /> {t('actions.newCard')}
-        </Button>
-      </header>
-      {cardsError && (
-        <div role="alert" className={cn(cardPanel, 'flex flex-wrap items-center justify-between gap-2 p-4 text-sm')}>
-          <p className="text-destructive">{t('errors.loadCards')}</p>
-          <Button variant="outline" className="min-h-11" onClick={() => void fetchCards()}>{t('actions.retry')}</Button>
-        </div>
-      )}
-      <dl aria-label={t('summary.ariaLabel')} className={cn(cardPanel, 'grid grid-cols-2 divide-x divide-border')}>
-        <FinanceMetric variant="cell" label={t('summary.totalBalance')} value={currencyFmt(cards.reduce((s, c) => s + c.currentBalance, 0), locale)} />
-        <FinanceMetric variant="cell" label={t('summary.totalLimit')} value={currencyFmt(cards.reduce((s, c) => s + c.creditLimit, 0), locale)} />
-      </dl>
-      <section aria-labelledby="card-list" className={cardPanel}>
-        <h3 id="card-list" className="border-b border-border px-4 py-3 font-semibold">{t('list.title')}</h3>
-        {cards.length === 0 ? (
-          <p className="px-4 py-6 text-sm text-muted-foreground">{t('list.empty')}</p>
-        ) : (
-          <ul ref={cardList} aria-label={t('list.title')} className="divide-y divide-border">
-            {cards.map((card) => (
-              <CardRow
-                key={card.id}
-                card={card}
-                copied={copiedId === card.id}
-                onOpen={() => { detailReturn.current = card.id; openCard(card); }}
-                onCopy={() => copyNumber(card.id, `•••• •••• •••• ${card.lastFourDigits}`)}
-                onEdit={(event) => { dialogReturn.current = event.currentTarget; openEditCard(card); }}
-                onDelete={(event) => { dialogReturn.current = event.currentTarget; setShowDeleteDialog(card.id); }}
-              />
-            ))}
-          </ul>
-        )}
+    else result.push({ key: 'purchases', label: t('list.debitNoCredit'), align: 'end', render: c => debitError
+      ? <Button variant="link" onClick={loadDebits}>{t('actions.retry')}</Button> : !debits ? shared('queryPanel.loading') : <>
+        <QuietAmount value={debits.get(c.id)?.total ?? 0} /><p className="text-xs text-muted-foreground">{t('detail.purchaseCount', { count: debits.get(c.id)?.count ?? 0 })}</p>
+      </> });
+    result.push({ key: 'action', label: t('list.action'), align: 'end', render: c => <div className="quiet-actions">
+      <Button variant="link" className="min-h-11 px-1" data-quiet-focus={`card-${c.id}`} data-card-detail={c.id}
+        ref={el => { if (el) buttons.current.set(c.id, el); else buttons.current.delete(c.id); }}
+        aria-label={t('list.openCardAria', { name: name(c) })} onClick={() => openCard(c)}>{t('list.open')} <ChevronRight aria-hidden="true" /></Button>
+      <details><summary aria-label={t('list.more', { name: name(c) })} className="grid size-11 cursor-pointer list-none place-items-center rounded-md hover:bg-muted"><Ellipsis aria-hidden="true" /></summary>{actions(c)}</details>
+    </div> });
+    return result;
+  };
+  const tabs = [{ value: '', label: t('filters.all') }, ...CARD_TYPE_KEYS.map(value => ({ value, label: t(`types.${value}`) }))];
+  const label = (type: string) => `${t('list.title')} · ${t(`types.${type}`)}`;
+  return <section className="min-w-0 space-y-5">
+    {selected && <Button ref={back} variant="ghost" className="min-h-11" onClick={() => { returning.current = selected.id; openCard(null); }}>
+      <ArrowLeft aria-hidden="true" />{t('actions.backToCards')}</Button>}
+    <QuietHeading title={selected ? name(selected) : t('title')}
+      description={selected ? [t(`types.${selected.type}`), brand(selected), text(selected.flag)].filter(Boolean).join(' · ') : t('subtitle')}
+      actions={selected ? <Button data-quiet-focus={`card-history-${selected.id}`} onClick={() => navigateTo({ view: 'purchases', cardId: selected.id })}>
+        <ShoppingCart aria-hidden="true" />{t('detail.history')}</Button> :
+        <Button ref={newButton} data-quiet-focus="card-new" aria-disabled={blocked} onClick={e => start(e.currentTarget)}><Plus aria-hidden="true" />{t('actions.newCard')}</Button>} />
+    {!opening && feedback}
+    {!opening && retry}
+    {missing && <p role="status">{t('errors.missing')}</p>}
+    {loading ? <p role="status">{t('loading')}</p> : selected ? <>
+      {selected.type === 'CREDIT' && <QuietStrip label={t('detail.positionAria')}>
+        <FinanceMetric kind="currency" label={t('detail.currentBalance')} value={currencyFmt(selected.currentBalance, locale)} />
+        <FinanceMetric kind="currency" label={t('detail.limit')} value={currencyFmt(selected.creditLimit, locale)} />
+        <FinanceMetric kind="currency" label={t('detail.available')} value={currencyFmt(selected.creditLimit - selected.currentBalance, locale)} caption={t('summary.formula')} />
+      </QuietStrip>}
+      <section aria-label={t('detail.infoAria')} className={cn(panel, 'space-y-3 p-4 text-sm')}>
+        <div className="quiet-actions justify-between"><span className="font-mono">{masked(selected)}</span>{actions(selected)}</div>
+        {selected.type === 'DEBIT' ? <p>{t('detail.debitNotice')}</p> : <>
+          <p>{t('list.cycle')} · {t('detail.closing')}: {t('detail.day', { day: String(selected.closingDay).padStart(2, '0') })} · {t('detail.due')}: {t('detail.day', { day: String(selected.dueDay).padStart(2, '0') })}</p>
+          <CardUsage card={selected} />
+        </>}
+        <p className="text-muted-foreground">{t('detail.effect')}</p>
       </section>
-
-      <CardEditor
-        mode={editingCard ? 'edit' : 'create'}
-        open={showCardDialog}
-        pending={pending.has(saveKey)}
-        form={form}
-        onFieldChange={changeCardField}
-        onOpenChange={setShowCardDialog}
-        onCloseAutoFocus={restoreDialogFocus}
-        onSubmit={saveCard}
-      />
-
-      <FinanceConfirmationDialogShell
-        open={!!showDeleteDialog}
-        onOpenChange={() => setShowDeleteDialog(null)}
-        onCloseAutoFocus={restoreDialogFocus}
-        contentClassName={dialogSurface}
-        title={t('deleteDialog.title')}
-        description={t('deleteDialog.description')}
-        footer={
-          <>
-            <AlertDialogCancel>{t('actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              aria-disabled={pending.has(`delete:${showDeleteDialog}`)}
-              onClick={(event) => { event.preventDefault(); if (showDeleteDialog) void deleteCard(showDeleteDialog); }}
-              className="bg-destructive text-[var(--ds-destructive-fg)] hover:bg-destructive hover:underline"
-            >
-              {t('actions.delete')}
-            </AlertDialogAction>
-          </>
-        }
-      />
-    </div>
-  );
+      <QueryPanel titleId="card-purchases" title={t('detail.purchasesTitle')}
+        controls={purchases && <>{t('detail.purchaseCount', { count: purchases.length })}<QuietAmount value={purchases.reduce((s, p) => s + p.totalAmount, 0)} /></>}
+        status={historyError ? 'error' : !purchases ? 'loading' : purchases.length ? 'success' : 'empty'}
+        loadingMessage={t('detail.loadingPurchases')} errorMessage={t('errors.loadPurchases')} emptyMessage={t('detail.emptyPurchases')}
+        retryLabel={t('actions.retry')} onRetry={() => void loadHistory(selected.id)} contentClassName="p-0 sm:p-0">
+        <ul className="divide-y">{purchases?.map(p => <CardPurchaseRow key={p.id} purchase={p} expanded={expanded === p.id}
+          onToggle={() => setExpanded(expanded === p.id ? '' : p.id)} />)}</ul>
+      </QueryPanel>
+    </> : credit ? <>
+      <QuietStrip label={t('summary.ariaLabel')}>
+        <FinanceMetric kind="currency" label={t('summary.totalBalance')} value={currencyFmt(credit.balance, locale)} caption={t('summary.credit')} />
+        <FinanceMetric kind="currency" label={t('summary.totalLimit')} value={currencyFmt(credit.limit, locale)} caption={t('summary.credit')} />
+        <FinanceMetric kind="currency" label={t('detail.available')} value={currencyFmt(credit.limit - credit.balance, locale)} caption={t('summary.formula')} />
+      </QuietStrip>
+      <QuietFilters label={t('filters.search')} {...privateFilterSearch(filters.search, showValues, search => setFilters({ ...filters, search }))}
+        tabs={tabs} tab={filters.type} onTabChange={type => setFilters({ ...filters, type })}
+        chips={filters.sort ? [{ key: 'sort', label: t(`filters.${filters.sort}`), onRemove: () => setFilters({ ...filters, sort: '' }) }] : []}
+        onClear={() => setFilters(emptyFilters)} onPanelOpen={() => setDraft(filters)} onApply={() => setFilters(draft)}
+        panel={<>{(['type', 'sort'] as const).map(field => <label key={field} className="grid gap-2 text-sm">{t(`filters.${field}`)}
+          <select className="min-h-11 border px-2" id={`card-filter-${field}`} value={draft[field]} onChange={e => setDraft({ ...draft, [field]: e.target.value })}>
+            {field === 'type' ? tabs.map(tab => <option key={tab.value} value={tab.value}>{tab.label}</option>) :
+              ['', 'name', 'amount'].map(value => <option key={value} value={value}>{t(`filters.${value || 'default'}`)}</option>)}
+          </select></label>)}</>} />
+      {debitError && rows.some(c => c.type === 'DEBIT') && <p role="alert">{t('errors.loadPurchases')}</p>}
+      {!rows.length ? <p role="status">{cards.length ? shared('queryPanel.filtered') : t('list.empty')}</p> : CARD_TYPE_KEYS.map(type => {
+        const group = rows.filter(c => c.type === type);
+        return group.length > 0 && <section key={type} className={panel}>
+          <header className="p-[var(--ds-space)]"><h2 className="text-lg font-semibold tracking-tight">{t(`types.${type}`)}</h2>
+            <p role="status" className="text-xs text-muted-foreground">{shared('filters.count', { count: numberFmt(group.length, locale), total: numberFmt(cards.length, locale) })}</p></header>
+          <QuietTable label={label(type)} rows={group} rowKey={card => card.id} columns={columns(type === 'CREDIT')} className="rounded-none! border-0!" />
+        </section>;
+      })}
+    </> : null}
+    {showValues && <CardEditor key={editOrigin?.generation} mode={opening?.card ? 'edit' : 'create'} open={Boolean(opening && !opening.deleting)} pending={busy}
+      rejected={action.status === 'rejected'} blocked={cannotSubmit} feedback={inline} invalid={invalid} form={form}
+      onFieldChange={(field, value) => {
+        if (!opening || opening !== active.current || !useAppStore.getState().showValues) return;
+        setInvalid(null); setForm(previous => ({ ...previous, [field]: value }));
+      }}
+      onOpenChange={open => { if (!open) close(); }} onCloseAutoFocus={editOrigin ? restoreEdit : restore} onSubmit={submit} />}
+    {showValues && <FinanceConfirmationDialogShell open={Boolean(opening?.deleting)} pending={busy} rejected={action.status === 'rejected'}
+      onOpenChange={close} onCloseAutoFocus={restore} title={t('deleteDialog.title')}
+      description={<>{opening?.card?.name} · {t('deleteDialog.description')}
+        {links && <span className="mt-2 block">{t('deleteDialog.links', {
+          purchases: numberFmt(links.purchases, locale), transactions: numberFmt(links.transactions, locale),
+          plans: numberFmt(links.installmentPlans, locale), recurring: numberFmt(links.recurringTransactions, locale),
+        })}</span>}</>}
+      footer={<>{inline}<AlertDialogCancel disabled={busy}>{t('actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction disabled={cannotSubmit} aria-disabled={cannotSubmit} onClick={event => { event.preventDefault(); void submit(); }}
+          className="bg-destructive text-[var(--ds-destructive-fg)] hover:bg-destructive hover:underline">{t('actions.delete')}</AlertDialogAction></>} />}
+  </section>;
 }

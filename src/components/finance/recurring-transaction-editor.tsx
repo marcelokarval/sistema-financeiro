@@ -1,6 +1,7 @@
 'use client';
 
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { DialogClose } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -12,8 +13,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
-import { useSafeTranslations } from '@/i18n/provider';
+import { FinanceConfirmationDialogShell, FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
+import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
+import { currencyFmt, dateFmt } from '@/lib/helpers';
+import { parseQuietAmount } from '@/lib/quiet-format';
 import { cn } from '@/lib/utils';
 import { RECURRING_FREQUENCY_KEYS, RECURRING_TYPE_KEYS } from './portfolio-i18n';
 
@@ -49,6 +52,10 @@ export interface RecurringCardOption {
 }
 
 export interface RecurringTransactionEditorProps {
+  validation?: boolean;
+  blocked?: boolean;
+  rejected?: boolean;
+  feedback?: ReactNode;
   mode: 'create' | 'edit';
   open: boolean;
   submitting: boolean;
@@ -75,8 +82,16 @@ export function RecurringTransactionEditor({
   onOpenChange,
   onCloseAutoFocus,
   onSave,
+  validation, blocked, rejected, feedback,
 }: RecurringTransactionEditorProps) {
   const t = useSafeTranslations('recurring');
+  const shared = useSafeTranslations('shared');
+  const locale = useSafeLocale();
+  const amount = parseQuietAmount(form.amount, locale);
+  const optional = (key: 'accountId' | 'categoryId' | 'cardId') => ({
+    value: form[key] || '__none__',
+    onValueChange: (value: string) => onFieldChange(key, value === '__none__' ? '' : value),
+  });
   const formId = useId();
   const isEditing = mode === 'edit';
 
@@ -86,7 +101,9 @@ export function RecurringTransactionEditor({
       onOpenChange={onOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       closeLabel={t('editor.closeLabel')}
-      contentClassName="max-h-[90dvh] overflow-y-auto motion-reduce:animate-none"
+      pending={submitting}
+      rejected={rejected}
+      contentClassName="sm:max-w-2xl motion-reduce:animate-none"
       title={
         isEditing
           ? t('editor.editTitle')
@@ -112,7 +129,7 @@ export function RecurringTransactionEditor({
           <Button
             type="button"
             onClick={onSave}
-            disabled={submitting}
+            disabled={submitting || blocked}
             className={focusClass}
           >
             {submitting ? t('editor.saving') : isEditing ? t('editor.save') : t('editor.create')}
@@ -120,7 +137,9 @@ export function RecurringTransactionEditor({
         </>
       }
     >
-      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+      <div className="grid min-w-0 gap-4 sm:grid-cols-2 [&>div]:min-w-0 [&_label]:mb-2">
+        {validation && <p id={`${formId}-error`} role="alert" className="text-sm text-destructive sm:col-span-2">{t('errors.validation')}</p>}
+        {feedback}
         <div>
           <Label htmlFor={`${formId}-type`}>{t('editor.typeLabel')}</Label>
           <Select
@@ -141,6 +160,8 @@ export function RecurringTransactionEditor({
           <Label htmlFor={`${formId}-description`}>{t('editor.descriptionLabel')}</Label>
           <Input
             id={`${formId}-description`}
+            aria-invalid={validation && !form.description.trim()}
+            aria-describedby={validation ? `${formId}-error` : undefined}
             value={form.description}
             onChange={(e) => onFieldChange('description', e.target.value)}
             placeholder={t('editor.descriptionPlaceholder')}
@@ -150,8 +171,9 @@ export function RecurringTransactionEditor({
           <Label htmlFor={`${formId}-amount`}>{t('editor.amountLabel')}</Label>
           <Input
             id={`${formId}-amount`}
-            type="number"
-            step="0.01"
+            inputMode="decimal"
+            aria-invalid={validation && !amount}
+            aria-describedby={validation ? `${formId}-error` : undefined}
             value={form.amount}
             onChange={(e) => onFieldChange('amount', e.target.value)}
             placeholder={t('editor.amountPlaceholder')}
@@ -178,20 +200,20 @@ export function RecurringTransactionEditor({
           <Input
             id={`${formId}-next-date`}
             type="date"
+            aria-invalid={validation && !form.nextDate}
+            aria-describedby={validation ? `${formId}-error` : undefined}
             value={form.nextDate}
             onChange={(e) => onFieldChange('nextDate', e.target.value)}
           />
         </div>
         <div>
           <Label htmlFor={`${formId}-category`}>{t('editor.categoryLabel')}</Label>
-          <Select
-            value={form.categoryId}
-            onValueChange={(v) => onFieldChange('categoryId', v)}
-          >
+          <Select {...optional('categoryId')}>
             <SelectTrigger id={`${formId}-category`} className={cn('w-full', focusClass)}>
               <SelectValue placeholder={t('editor.selectPlaceholder')} />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="__none__">{shared('noneOption')}</SelectItem>
               {categories
                 .filter((c) => c.type === form.type)
                 .map((c) => (
@@ -204,14 +226,12 @@ export function RecurringTransactionEditor({
         </div>
         <div>
           <Label htmlFor={`${formId}-account`}>{t('editor.accountLabel')}</Label>
-          <Select
-            value={form.accountId}
-            onValueChange={(v) => onFieldChange('accountId', v)}
-          >
+          <Select {...optional('accountId')}>
             <SelectTrigger id={`${formId}-account`} className={cn('w-full', focusClass)}>
               <SelectValue placeholder={t('editor.selectPlaceholder')} />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="__none__">{shared('noneOption')}</SelectItem>
               {accounts.map((a) => (
                 <SelectItem key={a.id} value={a.id}>
                   {a.name}
@@ -222,14 +242,12 @@ export function RecurringTransactionEditor({
         </div>
         <div>
           <Label htmlFor={`${formId}-card`}>{t('editor.cardLabel')}</Label>
-          <Select
-            value={form.cardId}
-            onValueChange={(v) => onFieldChange('cardId', v)}
-          >
+          <Select {...optional('cardId')}>
             <SelectTrigger id={`${formId}-card`} className={cn('w-full', focusClass)}>
               <SelectValue placeholder={t('editor.selectPlaceholder')} />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="__none__">{shared('noneOption')}</SelectItem>
               {cards.map((c) => (
                 <SelectItem key={c.id} value={c.id}>
                   {c.name} ****{c.lastFourDigits}
@@ -238,7 +256,27 @@ export function RecurringTransactionEditor({
             </SelectContent>
           </Select>
         </div>
+        <div className="space-y-2 rounded-lg border bg-card p-3 text-sm sm:col-span-2">
+          <div className="flex flex-wrap justify-between gap-2 font-semibold"><span>{t(`types.${form.type === 'INCOME' ? 'INCOME' : 'EXPENSE'}`)} · {dateFmt(form.nextDate, locale)}</span>
+            <span className="quiet-amount">{amount ? currencyFmt(amount, locale) : '—'}</span></div>
+          <p className="text-muted-foreground">{t('editor.effect')}</p>
+        </div>
       </div>
     </FinanceFormDialogShell>
   );
+}
+
+export function RecurringRemoval({ open, record, pending, rejected, feedback, onOpenChange, onCloseAutoFocus, onConfirm }: {
+  open: boolean; record?: string; pending?: boolean; rejected?: boolean; feedback?: ReactNode;
+  onOpenChange: (open: boolean) => void; onCloseAutoFocus: (event: Event) => void; onConfirm: () => void;
+}) {
+  const t = useSafeTranslations('recurring');
+  return <FinanceConfirmationDialogShell open={open} onOpenChange={onOpenChange} onCloseAutoFocus={onCloseAutoFocus}
+    pending={pending} rejected={rejected} title={t('delete.title')}
+    description={<><strong className="block wrap-anywhere text-foreground">{record}</strong>{t('delete.description')}</>}
+    footer={<>
+      <AlertDialogCancel>{t('delete.cancel')}</AlertDialogCancel>
+      {feedback ?? <AlertDialogAction disabled={pending} onClick={event => { event.preventDefault(); return onConfirm(); }}
+        className="bg-destructive text-[var(--ds-destructive-fg)] hover:bg-destructive hover:underline">{t('delete.confirm')}</AlertDialogAction>}
+    </>} />;
 }

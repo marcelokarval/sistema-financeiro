@@ -8,6 +8,8 @@ import {
   ArrowDownRight,
   Building2,
   CalendarClock,
+  PiggyBank,
+  Repeat2,
   Wallet,
   CreditCard,
   Search,
@@ -26,13 +28,19 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { useQuietPrivacy } from '@/components/shared/quiet-feedback';
 import { DEFAULT_LOCALE, normalizeLocale, type CanonicalLocale } from '@/i18n/config';
 import { getMessagesForLocale } from '@/i18n/messages';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt } from '@/lib/helpers';
 import { formatPurchaseDate } from '@/lib/purchase-date';
+import { consortiumIdentity } from '@/lib/consortium-selection';
+import { maskQuietText, statementDay } from '@/lib/quiet-format';
 import { normalizeSearchText } from '@/lib/search-normalize';
-import type { ViewType } from '@/lib/store';
+import { useAppStore, type ViewType } from '@/lib/store';
+import { cn } from '@/lib/utils';
+import { navigationItems } from './sidebar';
+import { requestGlobalSearch, transactionType, type Source } from './global-search-sources';
 import {
   GlobalSearchResult,
   SearchResults,
@@ -42,7 +50,9 @@ import {
   type SearchResultType,
 } from './global-search-result';
 
+export type { GlobalSearchStatus } from './global-search-sources';
 export {
+  requestGlobalSearch,
   GlobalSearchResult,
   SearchResults,
   type SearchGroup,
@@ -50,7 +60,7 @@ export {
   type SearchResultType,
 };
 
-const searchDestinations: Record<SearchResultType, ViewType> = {
+const searchDestinations: Record<Source, ViewType> = {
   transactions: 'accounts',
   purchases: 'purchases',
   accounts: 'accounts',
@@ -59,18 +69,21 @@ const searchDestinations: Record<SearchResultType, ViewType> = {
   investments: 'investments',
   installments: 'installments',
   consortiums: 'consortiums',
+  savings: 'savings',
+  recurring: 'dashboard',
 };
 
 export function searchDestination(type: string): ViewType | undefined {
   return Object.hasOwn(searchDestinations, type)
-    ? searchDestinations[type as SearchResultType]
+    ? searchDestinations[type as Source]
     : undefined;
 }
 
-const KNOWN_CARD_TYPES = new Set(['CREDIT', 'DEBIT', 'BOTH']);
-const KNOWN_ACCOUNT_TYPES = new Set(['CASH', 'BANK', 'DIGITAL_WALLET']);
-const KNOWN_CATEGORY_TYPES = new Set(['INCOME', 'EXPENSE', 'BOTH']);
+function translated(labels: Record<string, string>, key: unknown) {
+  return typeof key === 'string' && Object.hasOwn(labels, key) ? labels[key] : '';
+}
 const SEARCH_GROUP_KEYS = [
+  'destinations',
   'transactions',
   'purchases',
   'accounts',
@@ -79,11 +92,14 @@ const SEARCH_GROUP_KEYS = [
   'investments',
   'installments',
   'consortiums',
+  'savings',
+  'recurring',
 ] as const;
 
 interface GlobalSearchProps {
   isOpen: boolean;
   onClose: () => void;
+  onRestoreFocus?: () => void;
   onSelect?: (type: SearchResultType, id: string, meta?: { accountId?: string }) => void;
 }
 
@@ -104,8 +120,9 @@ export function handleSearchKeyDown(
     e.preventDefault();
     if (flatResults.length === 0) return;
     const direction = e.key === 'ArrowDown' ? 1 : -1;
-    setActiveIndex((prev) => (boundedIndex(prev) + direction + flatResults.length) % flatResults.length);
-  } else if (e.key === 'Enter' && flatResults.length > 0) {
+    setActiveIndex(prev => prev === -1 ? (direction === 1 ? 0 : flatResults.length - 1)
+      : (boundedIndex(prev) + direction + flatResults.length) % flatResults.length);
+  } else if (e.key === 'Enter' && activeIndex !== -1 && flatResults.length > 0) {
     e.preventDefault();
     const result = flatResults[boundedIndex(activeIndex)];
     onSelect?.(result.type, result.id, result.meta);
@@ -113,51 +130,8 @@ export function handleSearchKeyDown(
   }
 }
 
-export type GlobalSearchStatus = {
-  rawData: Record<string, any[]>;
-  error: boolean;
-};
-
-export async function requestGlobalSearch(
-  signal: AbortSignal,
-  publish: (result: GlobalSearchStatus) => void,
-  fetcher: (url: string, init?: RequestInit) => Promise<Response> = fetch,
-): Promise<void> {
-  const endpoints = [
-    ['transactions', '/api/transactions'],
-    ['purchases', '/api/purchases'],
-    ['accounts', '/api/accounts'],
-    ['cards', '/api/cards'],
-    ['categories', '/api/categories'],
-    ['investments', '/api/investments'],
-    ['installments', '/api/installments'],
-    ['consortiums', '/api/consortiums'],
-  ] as const;
-
-  let failedCount = 0;
-  const entries = await Promise.all(
-    endpoints.map(async ([key, url]) => {
-      try {
-        const res = await fetcher(url, { signal });
-        if (res.ok) return [key, await res.json()] as const;
-        failedCount++;
-        return [key, []] as const;
-      } catch {
-        failedCount++;
-        return [key, []] as const;
-      }
-    }),
-  );
-
-  if (!signal.aborted) {
-    publish({
-      rawData: Object.fromEntries(entries),
-      error: failedCount > 0,
-    });
-  }
-}
-
 export interface BuildSearchResultsOptions {
+  showValues?: boolean;
   locale?: CanonicalLocale | string;
   t?: (key: any, values?: any) => string;
 }
@@ -168,28 +142,33 @@ export function buildSearchResults(
   options?: BuildSearchResultsOptions,
 ): SearchResult[] {
   const locale = normalizeLocale(options?.locale ?? DEFAULT_LOCALE);
+  const messages = getMessagesForLocale(locale);
   const t = options?.t ?? createTranslator({
     locale,
-    messages: getMessagesForLocale(locale),
+    messages,
     namespace: 'shell.globalSearch',
   });
   const q = normalizeSearchText(query.trim());
   const results: SearchResult[] = [];
+  const visible = useAppStore.getState().showValues && options?.showValues !== false;
+  const text = (value: string) => visible ? value : maskQuietText(value);
+  const matches = (value: string) => !q || normalizeSearchText(text(value)).includes(q);
+  const money = (amount: number) => visible ? (Number.isFinite(amount) ? currencyFmt(amount, locale) : '—') : '••••••';
 
   for (const tx of rawData.transactions ?? []) {
-    const txDate = formatPurchaseDate(tx.date, 'date', locale);
-    const searchable = normalizeSearchText(`${tx.description || ''} ${tx.category?.name || ''} ${tx.type || ''} ${txDate}`);
-    if (q && !searchable.includes(q)) continue;
-
+    // A projeção também é usada diretamente, sem passar pela leitura HTTP.
+    if (!transactionType.options.includes(tx.type)) continue;
     const isTransfer = tx.type === 'TRANSFER';
+    const txDate = tx.civilDay || isTransfer ? formatPurchaseDate(statementDay(tx), 'date', locale) : formatPurchaseDate(tx.date, 'date', locale);
+    const typeLabel = isTransfer ? t('labels.transfer') : translated(messages.recurring.types, tx.type);
+    const label = [tx.description || t('fallbacks.noDescription'), tx.account?.name].filter(Boolean).join(' · ');
+    if (!matches(`${label} ${tx.category?.name || ''} ${typeLabel} ${txDate}`)) continue;
     const isIn = tx.type === 'INCOME';
     results.push({
       id: tx.id,
       type: 'transactions',
-      label: tx.description || t('fallbacks.noDescription'),
-      secondary: isTransfer
-        ? `${currencyFmt(tx.amount, locale)} · ${t('labels.transfer')} · ${txDate}`
-        : `${isIn ? '+' : '-'}${currencyFmt(tx.amount, locale)} · ${txDate}`,
+      label: text(label),
+      secondary: [`${isTransfer ? '' : isIn ? '+' : '-'}${money(tx.amount)}`, typeLabel, txDate].filter(Boolean).join(' · '),
       icon: isTransfer ? ArrowLeftRight : isIn ? ArrowUpRight : ArrowDownRight,
       iconTone: isTransfer ? 'text-muted-foreground' : isIn ? 'text-(--ds-accent-positive)' : 'text-(--ds-accent-danger)',
       meta: tx.accountId ? { accountId: tx.accountId } : undefined,
@@ -198,136 +177,150 @@ export function buildSearchResults(
 
   for (const p of rawData.purchases ?? []) {
     const date = formatPurchaseDate(p.date, 'date', locale);
-    const searchable = normalizeSearchText(`${p.merchant || ''} ${p.card?.name || ''} ${p.category?.name || ''} ${date}`);
-    if (q && !searchable.includes(q)) continue;
+    const items = Array.isArray(p.items) ? p.items.map((item: { name: string }) => item?.name).join(' ') : '';
+    if (!matches(`${p.merchant || ''} ${p.card?.name || ''} ${p.category?.name || ''} ${date} ${items}`)) continue;
 
     results.push({
       id: p.id,
       type: 'purchases',
-      label: p.merchant || t('fallbacks.noMerchant'),
-      secondary: `${currencyFmt(p.totalAmount, locale)} · ${date}${p.card ? ` · ${p.card.name}` : ''}`,
+      label: text(p.merchant || t('fallbacks.noMerchant')),
+      secondary: `${money(p.totalAmount)} · ${date}${p.card?.name ? ` · ${text(p.card.name)}` : ''}`,
       icon: ShoppingBag,
     });
   }
 
   for (const a of rawData.accounts ?? []) {
-    const typeLabel = KNOWN_ACCOUNT_TYPES.has(a.type) ? t(`accountTypes.${a.type}`) : a.type;
-    const searchable = normalizeSearchText(`${a.name || ''} ${typeLabel || ''} ${currencyFmt(a.balance, locale)}`);
-    if (q && !searchable.includes(q)) continue;
+    const typeLabel = translated(messages.shell.globalSearch.accountTypes, a.type);
+    if (!matches(`${a.name || ''} ${typeLabel || ''} ${money(a.balance)}`)) continue;
 
     results.push({
       id: a.id,
       type: 'accounts',
-      label: a.name || t('fallbacks.noName'),
-      secondary: `${currencyFmt(a.balance, locale)} · ${typeLabel}`,
+      label: text(a.name || t('fallbacks.noName')),
+      secondary: [money(a.balance), typeLabel].filter(Boolean).join(' · '),
       icon: Wallet,
     });
   }
 
   for (const c of rawData.cards ?? []) {
-    const typeLabel = KNOWN_CARD_TYPES.has(c.type) ? t(`cardTypes.${c.type}`) : c.type;
-    const searchable = normalizeSearchText(`${c.name || ''} ${c.brand || ''} ${c.lastFourDigits || ''} ${typeLabel || ''}`);
-    if (q && !searchable.includes(q)) continue;
+    const typeLabel = translated(messages.shell.globalSearch.cardTypes, c.type);
+    if (!matches(`${c.name || ''} ${c.brand || ''} ${c.lastFourDigits || ''} ${typeLabel || ''}`)) continue;
 
     results.push({
       id: c.id,
       type: 'cards',
-      label: `${c.name || t('fallbacks.cardDefault')} · •••• ${c.lastFourDigits || '0000'}`,
-      secondary: [typeLabel, c.brand, c.type === 'CREDIT' && t('labels.statement', { amount: currencyFmt(c.currentBalance || 0, locale) })].filter(Boolean).join(' · '),
+      label: text([c.name || t('fallbacks.cardDefault'), c.lastFourDigits && `•••• ${c.lastFourDigits}`].filter(Boolean).join(' · ')),
+      secondary: [text(typeLabel || ''), text(c.brand || ''), visible && c.type === 'CREDIT' && t('labels.statement', { amount: money(c.currentBalance) })].filter(Boolean).join(' · '),
       icon: CreditCard,
     });
   }
 
   for (const cat of rawData.categories ?? []) {
-    const typeLabel = KNOWN_CATEGORY_TYPES.has(cat.type) ? t(`categoryTypes.${cat.type}`) : cat.type;
-    const searchable = normalizeSearchText(`${cat.name || ''} ${typeLabel || ''}`);
-    if (q && !searchable.includes(q)) continue;
+    const typeLabel = translated(messages.shell.globalSearch.categoryTypes, cat.type);
+    if (!matches(`${cat.name || ''} ${typeLabel || ''}`)) continue;
 
     results.push({
       id: cat.id,
       type: 'categories',
-      label: cat.name || t('fallbacks.noName'),
-      secondary: typeLabel,
+      label: text(cat.name || t('fallbacks.noName')),
+      secondary: text(typeLabel || ''),
       icon: Tag,
     });
   }
 
   for (const inv of rawData.investments ?? []) {
-    const searchable = normalizeSearchText(`${inv.name || ''} ${inv.ticker || ''} ${inv.type || ''} ${inv.brokerage || ''}`);
-    if (q && !searchable.includes(q)) continue;
-
-    const details = [inv.ticker, inv.type, inv.brokerage].filter(Boolean).join(' · ');
+    const details = [inv.ticker, translated(messages.investments.types, inv.type), inv.brokerage].filter(Boolean).join(' · ');
+    if (!matches(`${inv.name || ''} ${details}`)) continue;
     results.push({
       id: inv.id,
       type: 'investments',
-      label: inv.name || t('fallbacks.noName'),
-      secondary: `${currencyFmt(inv.currentBalance || 0, locale)}${details ? ` · ${details}` : ''}`,
+      label: text(inv.name || t('fallbacks.noName')),
+      secondary: `${money(inv.currentBalance)}${details ? ` · ${text(details)}` : ''}`,
       icon: TrendingUp,
     });
   }
 
   for (const ins of rawData.installments ?? []) {
-    const searchable = normalizeSearchText(`${ins.description || ''} ${ins.type || ''} ${ins.status || ''} ${ins.card?.name || ''} ${ins.category?.name || ''}`);
-    if (q && !searchable.includes(q)) continue;
+    const type = translated(messages.installments.planTypes, ins.type);
+    const status = translated(messages.installments.planStatus, ins.status);
+    if (!matches(`${ins.description || ''} ${type} ${status} ${ins.card?.name || ''} ${ins.category?.name || ''}`)) continue;
 
     const count = ins.installmentCount ?? 0;
     const paid = ins.paidInstallments ?? 0;
     results.push({
       id: ins.id,
       type: 'installments',
-      label: ins.description || t('fallbacks.noDescription'),
-      secondary: `${t('labels.perMonth', { amount: currencyFmt(ins.monthlyValue || 0, locale) })} · ${paid}/${count}${ins.card?.name ? ` · ${ins.card.name}` : ''}`,
+      label: text(ins.description || t('fallbacks.noDescription')),
+      secondary: [t('labels.perMonth', { amount: money(ins.monthlyValue) }), `${paid}/${count}`, type, status, text(ins.card?.name || '')].filter(Boolean).join(' · '),
       icon: CalendarClock,
     });
   }
 
+  const consortium = createTranslator({ locale, messages, namespace: 'consortiums.list' });
   for (const con of rawData.consortiums ?? []) {
-    const searchable = normalizeSearchText(`${con.description || ''} ${con.group || ''} ${con.quota || ''} ${con.administrator || ''} ${con.status || ''}`);
-    if (q && !searchable.includes(q)) continue;
+    const status = translated(messages.consortiums.status, con.status);
+    if (!matches(`${con.description || ''} ${con.group || ''} ${con.quota || ''} ${con.administrator || ''} ${status}`)) continue;
 
-    const groupQuota = con.group && con.quota
-      ? t('labels.groupQuota', { group: con.group, quota: con.quota })
-      : con.group || con.quota;
-    const details = [con.administrator, groupQuota].filter(Boolean).join(' · ');
+    const { group, quota } = consortiumIdentity(con.group, con.quota);
+    const groupQuota = group && quota ? t('labels.groupQuota', { group, quota })
+      : group ? consortium('group', { group }) : quota ? consortium('quota', { quota }) : '';
+    const details = [con.administrator, groupQuota, status].filter(Boolean).join(' · ');
     results.push({
       id: con.id,
       type: 'consortiums',
-      label: con.description || t('fallbacks.noDescription'),
-      secondary: `${currencyFmt(con.totalAmount || 0, locale)}${details ? ` · ${details}` : ''}`,
+      label: text(con.description || t('fallbacks.noDescription')),
+      secondary: `${money(con.totalAmount)}${details ? ` · ${text(details)}` : ''}`,
       icon: Building2,
     });
   }
 
+  for (const goal of rawData.savings ?? []) {
+    const type = translated(messages.savings.types, goal.type);
+    if (!matches(`${goal.name || ''} ${type} ${goal.account?.name || ''}`)) continue;
+    results.push({ type: 'savings', id: goal.id, label: text(goal.name || t('fallbacks.noName')),
+      secondary: [money(goal.currentAmount), type].filter(Boolean).join(' · '), icon: PiggyBank });
+  }
+  for (const item of rawData.recurring ?? []) {
+    const type = translated(messages.recurring.types, item.type);
+    const frequency = translated(messages.recurring.frequencies, item.frequency);
+    if (!matches(`${item.description || ''} ${item.category?.name || ''} ${item.account?.name || ''} ${type} ${frequency}`)) continue;
+    results.push({ type: 'recurring', id: item.id, label: text(item.description || t('fallbacks.noDescription')),
+      secondary: [money(item.amount), type, frequency, formatPurchaseDate(item.nextDate, 'date', locale)].filter(Boolean).join(' · '), icon: Repeat2 });
+  }
   return results;
 }
 
-export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
+export function GlobalSearch({ isOpen, onClose, onSelect, onRestoreFocus }: GlobalSearchProps) {
   const locale = useSafeLocale();
   const t = useSafeTranslations('shell.globalSearch');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [unavailable, setUnavailable] = useState<Source[]>([]);
   const [rawData, setRawData] = useState<Record<string, any[]>>({});
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [selection, setSelection] = useState<Pick<SearchResult, 'type' | 'id'> | 'missing' | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const { showValues } = useQuietPrivacy();
+  const nav = useSafeTranslations('shell.navigation');
+  const refreshVersion = useAppStore(s => s.refreshVersion);
 
   const fetchAll = useCallback(async () => {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    if (listRef.current?.contains(document.activeElement)) inputRef.current?.focus();
     setLoading(true);
-    setError(false);
+    setUnavailable([]);
+    setRawData({});
     try {
       await requestGlobalSearch(controller.signal, (result) => {
-        setError(result.error);
+        setUnavailable(result.unavailable);
         setRawData(result.rawData);
       });
     } catch {
       if (!controller.signal.aborted) {
-        setError(true);
-        console.error('Erro ao buscar dados para busca global');
+        setUnavailable(Object.keys(searchDestinations) as Source[]);
       }
     } finally {
       if (!controller.signal.aborted && abortControllerRef.current === controller) {
@@ -340,24 +333,23 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
   useLayoutEffect(() => {
     if (!isOpen) {
       setLoading(true);
+      setSelection(null);
+      setQuery('');
+      setRawData({});
       return;
     }
-    setQuery('');
-    setActiveIndex(0);
     void fetchAll();
     return () => abortControllerRef.current?.abort();
-  }, [isOpen, fetchAll]);
+  }, [isOpen, fetchAll, refreshVersion]);
 
-  useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 100);
-    }
-  }, [isOpen]);
-
-  const flatResults = useMemo<SearchResult[]>(
-    () => isOpen && !loading ? buildSearchResults(rawData, query, { locale, t }) : [],
-    [isOpen, loading, rawData, query, locale, t],
-  );
+  const flatResults = useMemo<SearchResult[]>(() => {
+    if (!isOpen || loading) return [];
+    const term = normalizeSearchText(query.trim());
+    const destinations = navigationItems.map<SearchResult>(({ view, icon }) => ({
+      type: 'destinations', id: view, label: nav(`items.${view}`), icon, secondary: '',
+    })).filter(item => normalizeSearchText(item.label).includes(term));
+    return term ? destinations.concat(buildSearchResults(rawData, query, { locale, t, showValues })) : destinations;
+  }, [isOpen, loading, rawData, query, locale, t, nav, showValues]);
 
   const groupedResults = useMemo<SearchGroup[]>(() => {
     const groups: SearchGroup[] = [];
@@ -370,20 +362,22 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
     return groups;
   }, [flatResults, t]);
 
-  useEffect(() => {
-    setActiveIndex((index) => Number.isInteger(index) ? Math.max(0, Math.min(index, flatResults.length - 1)) : 0);
-  }, [flatResults.length]);
-
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
-
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => handleSearchKeyDown(e, { results: flatResults, activeIndex, setActiveIndex, onSelect, onClose }),
-    [flatResults, activeIndex, onSelect, onClose],
-  );
-
+  // Apenas a seleção implícita acompanha o primeiro resultado. A explícita é por identidade.
+  const activeIndex = !selection ? 0 : selection === 'missing' ? -1
+    : flatResults.findIndex(item => item.type === selection.type && item.id === selection.id);
   const activeResult = flatResults[activeIndex];
+  const missing = isOpen && !loading && activeIndex === -1;
+  useLayoutEffect(() => {
+    if (missing) setSelection('missing');
+  }, [missing]);
+
+  const activate = (index: number) => {
+    const item = flatResults[index];
+    if (item) setSelection({ type: item.type, id: item.id });
+  };
+  const handleKeyDown = (event: React.KeyboardEvent) => handleSearchKeyDown(event, {
+    results: flatResults, activeIndex, setActiveIndex: update => activate(update(activeIndex)), onSelect, onClose,
+  });
 
   useEffect(() => {
     if (listRef.current) {
@@ -393,13 +387,15 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
         target.scrollIntoView({ block: 'nearest' });
       }
     }
-  }, [activeIndex]);
+  }, [activeIndex, loading]);
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent
         showCloseButton={false}
-        className="gap-0 overflow-hidden rounded-lg border border-border bg-card p-0 text-card-foreground shadow-lg motion-reduce:animate-none sm:max-w-[560px]"
+        onOpenAutoFocus={event => { event.preventDefault(); inputRef.current?.focus(); }}
+        onCloseAutoFocus={event => { if (onRestoreFocus) { event.preventDefault(); onRestoreFocus(); } }}
+        className="gap-0 overflow-hidden rounded-(--ds-radius-overlay) border border-border bg-(--ds-overlay) p-0 text-card-foreground shadow-lg motion-reduce:animate-none sm:max-w-[560px]"
       >
         {isOpen && (
           <div
@@ -414,7 +410,7 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
                     size="icon"
                     variant="ghost"
                     aria-label={t('closeSearch')}
-                    className="absolute right-0 top-0"
+                    className="absolute -right-1 -top-2 size-11"
                   >
                     <X aria-hidden="true" />
                   </Button>
@@ -430,27 +426,27 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
                   ref={inputRef}
                   aria-label={t('inputAriaLabel')}
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => { setQuery(e.target.value); setSelection(null); }}
                   onKeyDown={handleKeyDown}
                   placeholder={t('placeholder')}
-                  className="h-10 rounded-md bg-background pl-9"
+                  className="h-11 rounded-(--ds-radius-control) border-(--ds-control) bg-background pl-9"
                 />
               </div>
             </header>
 
-            <div role="status" aria-atomic="true" className="sr-only">
-              {activeResult ? t('activeResult', { name: activeResult.label, position: activeIndex + 1, count: flatResults.length }) : ''}
+            <div role="status" aria-atomic="true" className={cn(missing ? 'px-4 py-2 text-sm text-muted-foreground' : 'sr-only')}>
+              {missing ? t('selectionMissing') : activeResult ? t('activeResult', { name: activeResult.label, position: activeIndex + 1, count: flatResults.length }) : ''}
             </div>
 
             <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:max-h-[48dvh]">
               <div ref={listRef}>
-                {error && !loading && (
+                {unavailable.length > 0 && !loading && (
                   <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2.5 text-xs sm:px-5">
-                    <span className="text-destructive">{t('loadError')}</span>
+                    <span className="text-destructive">{t('loadError')} {unavailable.map(key => t(`groups.${key}`)).join(', ')}</span>
                     <button
                       type="button"
-                      onClick={() => void fetchAll()}
-                      className="rounded border border-border bg-card px-2 py-1 font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-(--ds-focus)"
+                      onClick={() => { inputRef.current?.focus(); void fetchAll(); }}
+                      className="min-h-11 min-w-11 rounded border border-border bg-card px-2 py-1 font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-(--ds-focus)"
                     >
                       {t('retry')}
                     </button>
@@ -461,7 +457,7 @@ export function GlobalSearch({ isOpen, onClose, onSelect }: GlobalSearchProps) {
                   query={query}
                   loading={loading}
                   activeIndex={activeIndex}
-                  onActivate={setActiveIndex}
+                  onActivate={activate}
                   onSelect={(type, id, meta) => {
                     onSelect?.(type, id, meta);
                     onClose();

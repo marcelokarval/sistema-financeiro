@@ -1,5 +1,8 @@
 import { db } from '@/lib/db';
 import { NextRequest, NextResponse } from 'next/server';
+import { SAVINGS_ACHIEVEMENT_ID } from '@/lib/savings-achievement';
+import { bahiaToday } from '@/lib/recurring-calendar';
+import { readTransactionSnapshot, recurringMonthRange, transactionDayWhere } from '@/lib/transaction-day';
 import {
   apiErrorResponse,
   formatServerCurrencyBRL,
@@ -32,6 +35,8 @@ export async function GET(request?: NextRequest) {
     const month = now.getMonth();
     const monthStart = new Date(year, month, 1);
     const monthEnd = new Date(year, month + 1, 0, 23, 59, 59, 999);
+    const legacy = { gte: monthStart, lte: monthEnd };
+    const range = transactionDayWhere({ civil: recurringMonthRange(bahiaToday(now).slice(0, 7), 0), legacy });
 
     // ── Fetch all needed data in parallel ──────────────────────
     const [
@@ -43,20 +48,18 @@ export async function GET(request?: NextRequest) {
       investments,
       allCategories,
       installmentPlans,
-    ] = await Promise.all([
-      db.account.findMany({ where: { isActive: true } }),
-      db.card.findMany({ where: { isActive: true } }),
-      db.transaction.findMany({
-        where: { date: { gte: monthStart, lte: monthEnd } },
-      }),
-      db.purchase.findMany({
-        where: { date: { gte: monthStart, lte: monthEnd } },
-      }),
-      db.savingsGoal.findMany(),
-      db.investment.findMany({ where: { isActive: true } }),
-      db.category.findMany({ where: { isActive: true } }),
-      db.installmentPlan.findMany({ where: { isActive: true } }),
-    ]);
+      savingsMilestone,
+    ] = await readTransactionSnapshot(db, {}, tx => Promise.all([
+      tx.account.findMany({ where: { isActive: true } }),
+      tx.card.findMany({ where: { isActive: true, type: 'CREDIT' } }),
+      tx.transaction.findMany({ where: range }),
+      tx.purchase.findMany({ where: { date: legacy } }),
+      tx.savingsGoal.findMany(),
+      tx.investment.findMany({ where: { isActive: true } }),
+      tx.category.findMany({ where: { isActive: true } }),
+      tx.installmentPlan.findMany({ where: { isActive: true } }),
+      tx.achievementMilestone.findUnique({ where: { id: SAVINGS_ACHIEVEMENT_ID } }),
+    ]));
 
     // ── Computed metrics ──────────────────────────────────────
     // Current month income from transactions
@@ -90,9 +93,6 @@ export async function GET(request?: NextRequest) {
 
     // All card balances zero?
     const allCardsZeroBalance = cards.every((c) => c.currentBalance === 0);
-
-    // Completed savings goals
-    const completedGoals = savingsGoals.filter((g) => g.isCompleted);
 
     // Net worth: total account balance - total card balance
     const totalAccountBalance = accounts.reduce(
@@ -196,19 +196,16 @@ export async function GET(request?: NextRequest) {
 
       // 6. Meta Conquistada
       {
-        id: 'meta-conquistada',
+        id: SAVINGS_ACHIEVEMENT_ID,
         title: translateApiMessage(locale, 'achievements.items.meta-conquistada.title'),
         description: translateApiMessage(locale, 'achievements.items.meta-conquistada.description'),
         icon: 'Award',
         category: 'poupanca',
-        unlocked: completedGoals.length > 0,
-        progress: savingsGoals.length > 0
-          ? (completedGoals.length / savingsGoals.length) * 100
-          : 0,
-        currentValue: completedGoals.length,
-        targetValue: Math.max(1, savingsGoals.length),
-        unlockedAt:
-          completedGoals.length > 0 ? new Date().toISOString() : null,
+        unlocked: savingsMilestone !== null,
+        progress: savingsMilestone ? 100 : 0,
+        currentValue: savingsMilestone ? 1 : 0,
+        targetValue: 1,
+        unlockedAt: savingsMilestone?.unlockedAt?.toISOString() ?? null,
       },
 
       // 7. Sem Dívidas

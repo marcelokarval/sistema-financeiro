@@ -1,40 +1,50 @@
 :root {
-  --ds-bg: oklch(0.98 0 0);
-  --ds-fg: oklch(0.2 0 0);
-  --ds-surface: oklch(1 0 0);
-  --ds-surface-fg: oklch(0.2 0 0);
-  --ds-surface-muted: oklch(0.93 0 0);
-  --ds-muted-fg: oklch(0.45 0 0);
-  --ds-border: oklch(0.2 0 0 / 14%);
-  --ds-input: #767676;
-  --ds-focus: #006079;
-  --ds-ring: oklch(0.47 0.12 232 / 60%);
-  --ds-primary: oklch(0.47 0.12 232);
-  --ds-primary-fg: oklch(1 0 0);
-  --ds-secondary: oklch(0.95 0 0);
-  --ds-secondary-fg: oklch(0.25 0 0);
-  --ds-accent: oklch(0.93 0 0);
-  --ds-accent-fg: oklch(0.25 0 0);
-  --ds-destructive: #c2415b;
-  --ds-destructive-fg: oklch(1 0 0);
-  --ds-accent-positive: #12805c;
+  color-scheme: light;
+  --ds-bg: #f7f8f9;
+  --ds-fg: #17191b;
+  --ds-surface: #ffffff;
+  --ds-surface-fg: var(--ds-fg);
+  --ds-overlay: #ffffff;
+  --ds-surface-muted: var(--ds-secondary);
+  --ds-muted-fg: #575e65;
+  --ds-border: #16191c22;
+  --ds-input: #81878c;
+  --ds-control: var(--ds-input);
+  --ds-focus: #007998;
+  --ds-ring: var(--ds-focus);
+  --ds-primary: #006d91;
+  --ds-primary-fg: #ffffff;
+  --ds-secondary: #f0f2f3;
+  --ds-secondary-fg: var(--ds-fg);
+  --ds-selected: color-mix(in srgb, var(--ds-primary) 11%, var(--ds-surface));
+  --ds-track: #e9ebed;
+  --ds-accent: var(--ds-secondary);
+  --ds-accent-fg: var(--ds-fg);
+  --ds-destructive: #b4324e;
+  --ds-destructive-fg: #ffffff;
+  --ds-accent-positive: #097553;
   --ds-accent-info: #177f96;
-  --ds-accent-warning: #936016;
-  --ds-accent-danger: #c2415b;
+  --ds-accent-warning: #875604;
+  --ds-accent-danger: #b4324e;
   --ds-accent-ai: #7557f6;
-  --ds-chart-1: #12805c;
+  --ds-chart-1: var(--ds-accent-positive);
   --ds-chart-2: #177f96;
   --ds-chart-3: #b7791f;
-  --ds-chart-4: #c2415b;
+  --ds-chart-4: var(--ds-accent-danger);
   --ds-chart-5: #7557f6;
-  --ds-sidebar: oklch(1 0 0);
-  --ds-sidebar-fg: oklch(0.2 0 0);
+  --ds-sidebar: var(--ds-surface);
+  --ds-sidebar-fg: var(--ds-fg);
   --ds-sidebar-primary: var(--ds-primary);
-  --ds-sidebar-primary-fg: oklch(1 0 0);
-  --ds-sidebar-accent: oklch(0.95 0 0);
-  --ds-sidebar-accent-fg: oklch(0.25 0 0);
-  --ds-sidebar-border: oklch(0.2 0 0 / 14%);
-  --ds-sidebar-ring: oklch(0.47 0.12 232 / 60%);
+  --ds-sidebar-primary-fg: var(--ds-primary-fg);
+  --ds-sidebar-accent: var(--ds-selected);
+  --ds-sidebar-accent-fg: var(--ds-primary);
+  --ds-sidebar-border: var(--ds-border);
+  --ds-sidebar-ring: var(--ds-focus);
+  --ds-space: 1.375rem;
+  --ds-row: 1rem;
+  --ds-target: 2.4375rem;
+  --ds-radius-control: 0.6875rem;
+  --ds-radius-overlay: 1.25rem;
   --ds-radius-sm: 0.75rem;
   --ds-radius-md: 0.875rem;
   --ds-radius-lg: 1.125rem;
@@ -43,8 +53,8 @@
   --ds-shadow-md: 0 18px 50px rgba(0, 0, 0, 0.12);
   --ds-shadow-lg: 0 28px 90px rgba(0, 0, 0, 0.16);
   --ds-inset: inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  --ds-font-sans: var(--font-geist-sans);
-  --ds-font-mono: var(--font-geist-mono);
+  --ds-font-sans: system-ui, sans-serif;
+  --ds-font-mono: ui-monospace, monospace;
   --bg: var(--ds-bg);
   --surface: var(--ds-surface);
   --surface-2: var(--ds-secondary);
@@ -86,42 +96,48 @@
 .dark,
 [data-theme="dark"],
 body.dark-reference {
-  --ds-bg: oklch(0.145 0 0);
-  --ds-fg: oklch(0.985 0 0);
-  --ds-surface: oklch(0.205 0 0);
-  --ds-surface-fg: oklch(0.985 0 0);
-  --ds-surface-muted: oklch(0.25 0 0);
-  --ds-muted-fg: oklch(0.708 0 0);
-  --ds-border: oklch(1 0 0 / 12%);
+  color-scheme: dark;
+  --ds-bg: #0c0d0e;
+  --ds-fg: #f6f7f8;
+  --ds-surface: #171819;
+  --ds-surface-fg: var(--ds-fg);
+  --ds-overlay: #1c1d1f;
+  --ds-surface-muted: var(--ds-secondary);
+  --ds-muted-fg: #adb0b5;
+  --ds-border: #ffffff1c;
+  /* A borda precisa contrastar também com o preenchimento dark:bg-input/30. */
   --ds-input: #8a8a8a;
-  --ds-focus: #58bfd2;
-  --ds-ring: oklch(0.72 0.14 232 / 60%);
-  --ds-primary: oklch(0.72 0.14 232);
-  --ds-primary-fg: oklch(0.145 0 0);
-  --ds-secondary: oklch(0.25 0 0);
-  --ds-secondary-fg: oklch(0.985 0 0);
-  --ds-accent: oklch(0.28 0 0);
-  --ds-accent-fg: oklch(0.985 0 0);
-  --ds-destructive: #f07386;
-  --ds-destructive-fg: #22070c;
-  --ds-accent-positive: #4fbf8f;
+  --ds-control: #74797e;
+  --ds-focus: #67d3ff;
+  --ds-ring: var(--ds-focus);
+  --ds-primary: #55c6f5;
+  --ds-primary-fg: #08161c;
+  --ds-secondary: #242628;
+  --ds-secondary-fg: var(--ds-fg);
+  --ds-selected: color-mix(in srgb, var(--ds-primary) 11%, var(--ds-surface));
+  --ds-track: #303235;
+  --ds-accent: var(--ds-secondary);
+  --ds-accent-fg: var(--ds-fg);
+  --ds-destructive: #ff8397;
+  --ds-destructive-fg: #23060c;
+  --ds-accent-positive: #5fd3a4;
   --ds-accent-info: #58bfd2;
-  --ds-accent-warning: #d5a046;
-  --ds-accent-danger: #f07386;
+  --ds-accent-warning: #f2bb66;
+  --ds-accent-danger: #ff8397;
   --ds-accent-ai: #9b87ff;
-  --ds-chart-1: #4fbf8f;
+  --ds-chart-1: var(--ds-accent-positive);
   --ds-chart-2: #58bfd2;
   --ds-chart-3: #d5a046;
-  --ds-chart-4: #f07386;
+  --ds-chart-4: var(--ds-accent-danger);
   --ds-chart-5: #9b87ff;
-  --ds-sidebar: oklch(0.205 0 0);
-  --ds-sidebar-fg: oklch(0.985 0 0);
+  --ds-sidebar: var(--ds-surface);
+  --ds-sidebar-fg: var(--ds-fg);
   --ds-sidebar-primary: var(--ds-primary);
-  --ds-sidebar-primary-fg: oklch(0.145 0 0);
-  --ds-sidebar-accent: oklch(0.25 0 0);
-  --ds-sidebar-accent-fg: oklch(0.985 0 0);
-  --ds-sidebar-border: oklch(1 0 0 / 12%);
-  --ds-sidebar-ring: oklch(0.72 0.14 232 / 60%);
+  --ds-sidebar-primary-fg: var(--ds-primary-fg);
+  --ds-sidebar-accent: var(--ds-selected);
+  --ds-sidebar-accent-fg: var(--ds-primary);
+  --ds-sidebar-border: var(--ds-border);
+  --ds-sidebar-ring: var(--ds-focus);
   --ds-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
   --ds-shadow-md: 0 20px 60px rgba(0, 0, 0, 0.34);
   --ds-shadow-lg: 0 32px 110px rgba(0, 0, 0, 0.44);
@@ -162,4 +178,29 @@ body.dark-reference {
   --obligation-amber: var(--ds-accent-warning);
   --debt-rose: var(--ds-accent-danger);
   --ai-violet: var(--ds-accent-ai);
+}
+
+/* next/font fornece as variáveis no body. Resolver os aliases neste escopo
+   para que a árvore do aplicativo e os portais herdem as mesmas famílias. */
+body {
+  --ds-font-sans: var(--font-geist-sans, system-ui, sans-serif);
+  --ds-font-mono: var(--font-geist-mono, ui-monospace, monospace);
+  --font: var(--ds-font-sans, system-ui, sans-serif);
+  --mono: var(--ds-font-mono, ui-monospace, monospace);
+}
+
+@media (min-width: 901px) {
+  :root:is(.compact, [data-density="compact"]) { --ds-row: 0.625rem; }
+}
+@media (max-width: 1210px) {
+  :root { --ds-space: 1.125rem; }
+}
+@media (max-width: 900px) {
+  :root { --ds-target: max(44px, 2.75rem); }
+}
+@media (max-width: 540px) {
+  :root { --ds-space: 0.9375rem; --ds-radius-overlay: 1rem; }
+}
+@media (max-width: 365px) {
+  :root { --ds-space: 0.8125rem; }
 }

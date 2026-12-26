@@ -20,11 +20,7 @@ export async function GET(request?: NextRequest) {
   try {
     const accounts = await db.account.findMany({
       orderBy: { createdAt: "desc" },
-      include: {
-        _count: {
-          select: { transactions: true },
-        },
-      },
+      include: { _count: true },
     });
     return NextResponse.json(accounts);
   } catch (error) {

@@ -19,16 +19,26 @@ import { FinanceMetric } from '@/components/shared/finance-metric';
 import { FinanceProgress } from '@/components/shared/finance-progress';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt, dateFmt, percentFmt, shortCurrency } from '@/lib/helpers';
+import { formatPurchaseDate } from '@/lib/purchase-date';
 import { cn } from '@/lib/utils';
 import { DISTRIBUTION_COLORS, getIntlLocale } from './analytics-i18n';
+
+interface TransactionExtreme {
+  description: string;
+  amount: number;
+  date: string;
+  civilDay?: string | null;
+  categoryName: string;
+  type: string;
+}
 
 export interface OverviewData {
   totalTransactions: number;
   totalIncome: number;
   totalExpense: number;
   averagePerTransaction: number;
-  highestTransaction: { description: string; amount: number; date: string; categoryName: string; type: string } | null;
-  lowestTransaction: { description: string; amount: number; date: string; categoryName: string; type: string } | null;
+  highestTransaction: TransactionExtreme | null;
+  lowestTransaction: TransactionExtreme | null;
   mostFrequentCategory: { categoryName: string; categoryColor: string; count: number; total: number } | null;
   weekdayBreakdown: { day: string; income: number; expense: number; count: number }[];
 }
@@ -117,7 +127,9 @@ function TransactionExtremeCard({
             <Badge variant="secondary" className="text-xs px-1.5 py-0 h-4">
               {transaction.categoryName}
             </Badge>
-            <span className="text-xs text-muted-foreground">{dateFmt(transaction.date, locale)}</span>
+            <span className="text-xs text-muted-foreground">
+              {transaction.civilDay ? formatPurchaseDate(transaction.civilDay, 'date', locale) : dateFmt(transaction.date, locale)}
+            </span>
           </div>
         </div>
       ) : (

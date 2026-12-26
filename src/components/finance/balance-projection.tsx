@@ -23,6 +23,7 @@ import {
 } from 'recharts';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt, percentFmt, rateFmt, shortCurrency } from '@/lib/helpers';
+import { maskQuietText } from '@/lib/quiet-format';
 import { cn } from '@/lib/utils';
 import { QueryPanel, type QueryPanelStatus } from '@/components/shared/query-panel';
 import {
@@ -106,7 +107,7 @@ export function BalanceProjectionTooltip({
     }
     return [{
       key,
-      label: rowLabel,
+      label: showValues ? rowLabel : maskQuietText(rowLabel),
       value: currencyFmt(entry.value, locale),
       color: entry.color,
     }];
@@ -117,7 +118,7 @@ export function BalanceProjectionTooltip({
   return (
     <FinanceChartTooltip
       active={active}
-      title={label}
+      title={showValues ? label : undefined}
       rows={rows}
       showValues={showValues}
     />
@@ -189,7 +190,7 @@ export function currentBalanceProjection(
   return settled?.request === request ? settled.result : { status: 'loading' };
 }
 
-export function BalanceProjection({ showValues = true }: { showValues?: boolean } = {}) {
+export function BalanceProjection({ showValues = true, refreshCounter }: { showValues?: boolean; refreshCounter?: number } = {}) {
   const locale = useSafeLocale();
   const [request, setRequest] = useState<BalanceProjectionRequest>({ months: 6 });
   const [settled, setSettled] = useState<BalanceProjectionResult | null>(null);
@@ -203,7 +204,7 @@ export function BalanceProjection({ showValues = true }: { showValues?: boolean 
     const controller = new AbortController();
     void requestBalanceProjection(request, controller.signal, setSettled);
     return () => controller.abort();
-  }, [request, locale]);
+  }, [request, locale, refreshCounter]);
 
   return (
     <BalanceProjectionContent
@@ -285,7 +286,7 @@ export function BalanceProjectionContent({
   const chartData = data.monthLabels.map((label, idx) => {
     const row: Record<string, string | number> = { month: label };
     data.accounts.forEach((acc) => {
-      row[acc.accountName] = acc.projectedBalances[idx] || 0;
+      if (showValues) row[acc.accountId] = acc.projectedBalances[idx] || 0;
     });
     return row;
   });
@@ -310,7 +311,7 @@ export function BalanceProjectionContent({
       retryLabel={t('common.retry')}
       onRetry={onRetry}
     >
-      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-border bg-border lg:grid-cols-4">
+      <dl className="grid grid-cols-1 gap-px overflow-hidden rounded-md border border-border bg-border sm:grid-cols-2 lg:grid-cols-4">
         <div className="min-w-0 space-y-1 bg-card p-3">
           <dt className="text-xs text-muted-foreground">{t('projection.metrics.currentTotal')}</dt>
           <dd className="break-words font-mono text-sm font-semibold tabular-nums">{money(data.totalCurrentBalance)}</dd>
@@ -360,11 +361,12 @@ export function BalanceProjectionContent({
                 <Legend iconType="line" iconSize={12} wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
                 {/* Reference line at current month (index 0) */}
                 <ReferenceLine x={data.monthLabels[0]} stroke="var(--muted-foreground)" strokeDasharray="4 4" strokeWidth={1} />
-                {data.accounts.map((acc) => (
+                {showValues && data.accounts.map((acc) => (
                   <Area
                     key={acc.accountId}
                     type="monotone"
-                    dataKey={acc.accountName}
+                    dataKey={acc.accountId}
+                    name={acc.accountName}
                     stroke={acc.accountColor}
                     strokeWidth={2}
                     strokeDasharray="0"
@@ -412,7 +414,7 @@ export function BalanceProjectionContent({
               <div
                 role="progressbar"
                 aria-label={t('projection.risk.savingsRateLabel')}
-                aria-valuenow={Math.round(Math.max(0, Math.min(100, Math.abs(data.savingsRate))))}
+                aria-valuenow={showValues ? Math.round(Math.max(0, Math.min(100, Math.abs(data.savingsRate)))) : undefined}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuetext={showValues ? percentFmt(data.savingsRate, locale, { signed: false }) : '•••'}
@@ -450,10 +452,10 @@ export function BalanceProjectionContent({
                 <li key={acc.accountId} className="min-w-0 space-y-2 px-2 py-3">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span aria-hidden="true" className="size-2.5 shrink-0 rounded-sm" style={{ backgroundColor: acc.accountColor }} />
-                    <span className="min-w-0 break-words text-sm font-medium">{acc.accountName}</span>
+                    <span className="min-w-0 break-words text-sm font-medium">{showValues ? acc.accountName : maskQuietText(acc.accountName)}</span>
                     <span className="text-xs text-muted-foreground">{t(`projection.trends.${acc.trend}`)}</span>
                   </div>
-                  <dl className="grid grid-cols-2 gap-2 text-xs md:grid-cols-5">
+                  <dl className="grid grid-cols-1 gap-2 text-xs min-[430px]:grid-cols-2 lg:grid-cols-5">
                     <div className="min-w-0"><dt className="text-muted-foreground">{t('projection.accountMetrics.current')}</dt><dd className="break-words font-mono tabular-nums">{money(acc.currentBalance)}</dd></div>
                     <div className="min-w-0"><dt className="text-muted-foreground">{t('projection.accountMetrics.projected')}</dt><dd className="break-words font-mono tabular-nums">{money(finalBalance)}</dd></div>
                     <div className="min-w-0"><dt className="text-muted-foreground">{t('projection.accountMetrics.incomePerMonth')}</dt><dd className="break-words font-mono tabular-nums">{money(acc.avgMonthlyIncome)}</dd></div>

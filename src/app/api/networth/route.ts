@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { bahiaToday } from '@/lib/recurring-calendar';
+import { monthKeysBetween, readTransactionSnapshot, recurringMonthRange, transactionDayWhere, transactionMonthKey, transactionOrigin, unionPeriodKeys } from '@/lib/transaction-day';
 import {
   apiErrorResponse,
   formatServerMonthLabel,
@@ -18,6 +20,12 @@ export async function GET(request?: Request | NextRequest) {
     const now = new Date();
     const currentMonth = now.getMonth();
     const currentYear = now.getFullYear();
+    const localMonth = toMonthKey(now);
+    const recurringMonth = bahiaToday(now).slice(0, 7);
+    const legacy = { gte: new Date(currentYear, currentMonth - (months - 1), 1), lte: new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999) };
+    const civil = recurringMonthRange(recurringMonth, 1 - months);
+    const range = transactionDayWhere({ civil, legacy });
+    const scope = { type: { in: ['INCOME', 'EXPENSE'] } };
 
     // ─── Fetch current balances ─────────────────────────────────────
     const [
@@ -29,28 +37,28 @@ export async function GET(request?: Request | NextRequest) {
       consortiums,
       allTransactions,
       allPurchases,
-    ] = await Promise.all([
+    ] = await readTransactionSnapshot(db, scope, tx => Promise.all([
       // Accounts: sum of balances
-      db.account.findMany({
+      tx.account.findMany({
         where: { isActive: true },
         select: { id: true, balance: true },
       }),
       // Cards: sum of currentBalance (debt)
-      db.card.findMany({
-        where: { isActive: true },
+      tx.card.findMany({
+        where: { isActive: true, type: "CREDIT" },
         select: { id: true, currentBalance: true },
       }),
       // Investments: sum of currentBalance (asset)
-      db.investment.findMany({
+      tx.investment.findMany({
         where: { isActive: true },
         select: { id: true, currentBalance: true, investedAmount: true },
       }),
       // SavingsGoals: sum of currentAmount (asset)
-      db.savingsGoal.findMany({
+      tx.savingsGoal.findMany({
         select: { id: true, currentAmount: true, targetAmount: true },
       }),
       // InstallmentPlans: sum of PENDING and OVERDUE installments
-      db.installmentPlan.findMany({
+      tx.installmentPlan.findMany({
         where: { isActive: true, status: { notIn: ['COMPLETED', 'CANCELLED'] } },
         select: {
           id: true,
@@ -61,34 +69,23 @@ export async function GET(request?: Request | NextRequest) {
         },
       }),
       // Consortiums: remaining = totalAmount - fundedAmount
-      db.consortium.findMany({
+      tx.consortium.findMany({
         where: { isActive: true, status: { notIn: ['COMPLETED', 'CANCELLED'] } },
         select: { id: true, totalAmount: true, fundedAmount: true },
       }),
       // Transactions for historical flow estimation (exclude TRANSFER)
-      db.transaction.findMany({
-        where: {
-          type: { in: ['INCOME', 'EXPENSE'] },
-          date: {
-            gte: new Date(currentYear, currentMonth - (months - 1), 1),
-            lte: new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999),
-          },
-        },
-        select: { type: true, amount: true, date: true },
+      tx.transaction.findMany({
+        where: { AND: [scope, range] },
+        select: { type: true, amount: true, date: true, recurringOrigin: transactionOrigin },
         orderBy: { date: 'asc' },
       }),
       // Purchases for historical flow estimation
-      db.purchase.findMany({
-        where: {
-          date: {
-            gte: new Date(currentYear, currentMonth - (months - 1), 1),
-            lte: new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999),
-          },
-        },
+      tx.purchase.findMany({
+        where: { date: legacy },
         select: { totalAmount: true, date: true },
         orderBy: { date: 'asc' },
       }),
-    ]);
+    ]));
 
     // ─── Current snapshot ───────────────────────────────────────────
     const accountBalances = accounts.reduce((sum, a) => sum + a.balance, 0);
@@ -112,25 +109,25 @@ export async function GET(request?: Request | NextRequest) {
 
     // ─── Monthly transaction flows ──────────────────────────────────
     // For each past month, compute net flow = income - (expense + purchases)
-    const monthlyFlows: number[] = [];
-    for (let i = months - 1; i >= 0; i--) {
-      const monthStart = new Date(currentYear, currentMonth - i, 1);
-      const monthEnd = new Date(currentYear, currentMonth - i + 1, 0, 23, 59, 59, 999);
+    const transactionBuckets = Map.groupBy(allTransactions, transactionMonthKey);
+    const purchaseBuckets = Map.groupBy(allPurchases, row => toMonthKey(row.date));
+    const keys = unionPeriodKeys(monthKeysBetween(toMonthKey(legacy.gte), localMonth), monthKeysBetween(civil.gte.slice(0, 7), recurringMonth));
+    const monthlyFlows = keys.map(key => {
+      const monthTransactions = transactionBuckets.get(key) ?? [];
 
-      const monthTxnIncome = allTransactions
-        .filter((t) => t.date >= monthStart && t.date <= monthEnd && t.type === 'INCOME')
+      const monthTxnIncome = monthTransactions
+        .filter((t) => t.type === 'INCOME')
         .reduce((s, t) => s + t.amount, 0);
 
-      const monthTxnExpense = allTransactions
-        .filter((t) => t.date >= monthStart && t.date <= monthEnd && t.type === 'EXPENSE')
+      const monthTxnExpense = monthTransactions
+        .filter((t) => t.type === 'EXPENSE')
         .reduce((s, t) => s + t.amount, 0);
 
-      const monthPurchaseExpense = allPurchases
-        .filter((p) => p.date >= monthStart && p.date <= monthEnd)
+      const monthPurchaseExpense = (purchaseBuckets.get(key) ?? [])
         .reduce((s, p) => s + p.totalAmount, 0);
 
-      monthlyFlows.push(monthTxnIncome - monthTxnExpense - monthPurchaseExpense);
-    }
+      return monthTxnIncome - monthTxnExpense - monthPurchaseExpense;
+    });
 
     // ─── Build monthly data ─────────────────────────────────────────
     // Current month = current net worth
@@ -144,13 +141,12 @@ export async function GET(request?: Request | NextRequest) {
       changePercent: number;
       changeAmount: number;
     }[] = [];
-    for (let i = 0; i < months; i++) {
-      const monthDate = new Date(currentYear, currentMonth - (months - 1) + i, 1);
-      const label = formatServerMonthLabel(monthDate, locale);
+    for (const [i, monthKey] of keys.entries()) {
+      const label = formatServerMonthLabel(new Date(`${monthKey}-01`), locale, { month: 'short', year: '2-digit', timeZone: 'UTC' });
 
       // Net worth for this month: subtract all flows from (month+1) to current
       let netWorth = currentNetWorth;
-      for (let j = i + 1; j < months; j++) {
+      for (let j = i + 1; j < keys.length; j++) {
         netWorth -= monthlyFlows[j];
       }
 
@@ -164,7 +160,7 @@ export async function GET(request?: Request | NextRequest) {
       const prevNetWorth = i > 0
         ? (() => {
             let prev = currentNetWorth;
-            for (let j = i; j < months; j++) {
+            for (let j = i; j < keys.length; j++) {
               prev -= monthlyFlows[j];
             }
             return prev;
@@ -178,7 +174,7 @@ export async function GET(request?: Request | NextRequest) {
 
       monthlyData.push({
         month: label,
-        monthKey: toMonthKey(monthDate),
+        monthKey,
         netWorth: Math.round(netWorth * 100) / 100,
         assets: Math.round(assets * 100) / 100,
         liabilities: Math.round(liabilities * 100) / 100,

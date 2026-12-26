@@ -1,6 +1,6 @@
 {
-  "title": "Notifications",
-  "subtitle": "Recent activity",
+  "title": "Recent activity",
+  "subtitle": "Last 10 transactions and purchases · read status on this device",
   "unreadCount": "{count, plural, one {# new} other {# new}}",
   "allRead": "All read",
   "close": "Close",
@@ -12,6 +12,7 @@
   "markAllRead": "Mark all as read",
   "listAriaLabel": "Recent activity",
   "kinds": {
+    "transfer": "Transfer",
     "income": "Income",
     "expense": "Expense",
     "purchase": "Purchase"

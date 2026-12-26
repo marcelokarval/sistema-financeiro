@@ -1,5 +1,7 @@
 # AGENTS.md — Sistema Financeiro Pessoal
 
+No ambiente Karval, leia integralmente `$HOME/.agents/AGENTS.md` antes da engenharia. Use o bundle efetivo e valide `planning` antes de entregar novos planos; preserve o schema das mudanças existentes.
+
 > **Guia de conduta para agentes de IA neste repositório (`marcelokarval/sistema-financeiro`).**
 > Leia antes de alterar código, configuração ou documentação.
 

@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
+import { QuietFeedback, type QuietStatus } from '@/components/shared/quiet-feedback';
 import { useSafeTranslations } from '@/i18n/provider';
 
 export interface BudgetGoalDraft {
@@ -34,6 +35,8 @@ export interface BudgetGoalEditorProps {
   mode: 'create' | 'edit';
   open: boolean;
   submitting: boolean;
+  status?: QuietStatus;
+  onReadback?: () => void;
   form: BudgetGoalDraft;
   categories: readonly BudgetGoalCategoryOption[];
   onFieldChange: (field: keyof BudgetGoalDraft, value: string) => void;
@@ -42,11 +45,18 @@ export interface BudgetGoalEditorProps {
   onSubmit: () => Promise<void> | void;
 }
 
+// Referência estável: focar a recuperação ao sair da pendência, não a cada render.
+function focusRecovery(node: HTMLDivElement | null) {
+  node?.querySelector<HTMLButtonElement>('button:enabled')?.focus();
+}
+
 /** Form dialog for creating or editing a budget goal. */
 export function BudgetGoalEditor({
   mode,
   open,
   submitting,
+  status = 'idle',
+  onReadback,
   form,
   categories,
   onFieldChange,
@@ -56,21 +66,24 @@ export function BudgetGoalEditor({
 }: BudgetGoalEditorProps) {
   const t = useSafeTranslations('goals');
   const isEditing = mode === 'edit';
+  const recovery = status === 'uncertain' || status === 'readback';
 
   return (
     <FinanceFormDialogShell
       open={open}
+      pending={submitting}
+      rejected={status === 'rejected'}
       onOpenChange={onOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       closeLabel={t('budgetGoals.editor.closeLabel')}
-      contentClassName="max-h-[85dvh] overflow-y-auto sm:max-w-md"
+      contentClassName="sm:max-w-md"
       title={isEditing ? t('budgetGoals.editor.editTitle') : t('budgetGoals.editor.createTitle')}
       description={
         isEditing
           ? t('budgetGoals.editor.editDescription')
           : t('budgetGoals.editor.createDescription')
       }
-      footer={
+      footer={recovery ? <div ref={focusRecovery}><QuietFeedback status={status} onReadback={onReadback} /></div> :
         <>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
             {t('budgetGoals.editor.cancel')}
@@ -90,7 +103,7 @@ export function BudgetGoalEditor({
         </>
       }
     >
-      <div className="space-y-4 py-2">
+      <div className="space-y-4 py-2" inert={recovery}>
         <div className="space-y-2">
           <Label htmlFor="goal-name">{t('budgetGoals.editor.fields.name')}</Label>
           <Input
@@ -117,9 +130,7 @@ export function BudgetGoalEditor({
             <Label htmlFor="goal-target">{t('budgetGoals.editor.fields.targetAmount')}</Label>
             <Input
               id="goal-target"
-              type="number"
-              min="0.01"
-              step="0.01"
+              inputMode="decimal"
               placeholder={t('budgetGoals.editor.fields.amountPlaceholder')}
               value={form.targetAmount}
               onChange={(e) => onFieldChange('targetAmount', e.target.value)}
@@ -129,9 +140,7 @@ export function BudgetGoalEditor({
             <Label htmlFor="goal-current">{t('budgetGoals.editor.fields.currentAmount')}</Label>
             <Input
               id="goal-current"
-              type="number"
-              min="0"
-              step="0.01"
+              inputMode="decimal"
               placeholder={t('budgetGoals.editor.fields.amountPlaceholder')}
               value={form.currentAmount}
               onChange={(e) => onFieldChange('currentAmount', e.target.value)}

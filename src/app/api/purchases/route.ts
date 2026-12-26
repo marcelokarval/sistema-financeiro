@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import {
+  parseCivilDateEnd,
   parseCivilDateStart,
   parseFiniteNumber,
   parseJsonBodyLocalized,
@@ -206,11 +207,23 @@ export async function GET(request: NextRequest) {
 
     const cardId = searchParams.get("cardId");
     const merchant = searchParams.get("merchant");
+    const from = searchParams.get("from");
+    const to = searchParams.get("to");
 
     const where: Prisma.PurchaseWhereInput = {};
     const intlLocale = INTL_LOCALE_MAP[locale];
 
     if (cardId) where.cardId = cardId;
+    if (from !== null || to !== null) {
+      const start = from === null ? undefined : parseCivilDateStart(from);
+      const end = to === null ? undefined : parseCivilDateEnd(to);
+      if (start === null || end === null || (start && end && start > end)) {
+        const message = start === null ? "errors.invalidStartDate"
+          : end === null ? "errors.invalidEndDate" : "errors.invalidDateRange";
+        return apiErrorResponse("VALIDATION_ERROR", translateApiMessage(locale, message), 400);
+      }
+      where.date = { gte: start, lte: end };
+    }
     const merchantFilter = merchant?.trim().toLocaleLowerCase(intlLocale);
 
     const purchases = await db.purchase.findMany({

@@ -5,8 +5,9 @@ import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useSafeTranslations } from '@/i18n/provider';
 import { cn } from '@/lib/utils';
+import { QuietFeedback } from './quiet-feedback';
 
-export type QueryPanelStatus = 'loading' | 'error' | 'empty' | 'success';
+export type QueryPanelStatus = 'loading' | 'error' | 'empty' | 'success' | 'readback';
 
 export interface QueryPanelProps {
   titleId: string;
@@ -18,6 +19,8 @@ export interface QueryPanelProps {
   errorMessage?: string;
   emptyMessage?: string;
   emptyContent?: ReactNode;
+  filtered?: boolean;
+  onClearFilters?: () => void;
   onRetry?: () => void;
   retryLabel?: string;
   children?: ReactNode;
@@ -36,6 +39,8 @@ export function QueryPanel({
   errorMessage,
   emptyMessage,
   emptyContent,
+  filtered,
+  onClearFilters,
   onRetry,
   retryLabel,
   children,
@@ -52,7 +57,7 @@ export function QueryPanel({
     <section
       aria-labelledby={titleId}
       aria-busy={status === 'loading' || undefined}
-      className={cn('min-w-0 rounded-lg border border-border bg-card text-card-foreground', className)}
+      className={cn('quiet-panel min-w-0 wrap-anywhere rounded-lg border border-border bg-card text-card-foreground', className)}
     >
       <header className="border-b border-border px-3 py-3 sm:px-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -84,11 +89,15 @@ export function QueryPanel({
 
       {status === 'empty' && (
         <div className="px-3 py-3 sm:px-4">
-          {emptyContent ?? <p role="status" className="text-sm text-muted-foreground">{resolvedEmptyMessage}</p>}
+          {filtered ? <>
+            <p role="status" className="text-sm text-muted-foreground">{t('queryPanel.filtered')}</p>
+            {onClearFilters && <Button type="button" variant="link" onClick={onClearFilters}>{t('filters.clear')}</Button>}
+          </> : emptyContent ?? <p role="status" className="text-sm text-muted-foreground">{resolvedEmptyMessage}</p>}
         </div>
       )}
 
-      {status === 'success' && (
+      {status === 'readback' && <QuietFeedback status="readback" onReadback={onRetry} lastReading={children != null} />}
+      {(status === 'success' || status === 'readback') && (
         <div className={cn('space-y-4 px-3 py-3 sm:px-4', contentClassName)}>
           {children}
         </div>

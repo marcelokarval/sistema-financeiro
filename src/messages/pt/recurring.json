@@ -16,15 +16,18 @@
     "deleteAriaLabel": "Excluir {description}"
   },
   "errors": {
+    "notFound": "A recorrência selecionada não está mais disponível.",
+    "lookups": "Não foi possível consultar categorias, contas ou cartões.",
     "loadList": "Não foi possível carregar as transações recorrentes.",
     "toggleStatus": "Erro ao alterar status",
-    "validation": "Preencha descrição e valor corretamente",
+    "validation": "Informe descrição, valor positivo e próxima data.",
     "save": "Erro ao salvar transação recorrente",
     "delete": "Erro ao excluir",
     "process": "Erro ao processar",
     "processTransactions": "Erro ao processar transações"
   },
   "toast": {
+    "processedCount": "{count, plural, =0 {# lançamentos registrados.} one {# lançamento registrado.} other {# lançamentos registrados.}}",
     "paused": "Transação pausada",
     "activated": "Transação ativada",
     "updated": "Transação recorrente atualizada!",
@@ -33,6 +36,7 @@
     "processed": "Processamento concluído"
   },
   "summary": {
+    "scope": "Soma de uma ocorrência por registro ativo, sem converter frequências. Não há débito bancário automático.",
     "ariaLabel": "Resumo das recorrências",
     "activeIncome": "Receitas ativas",
     "activeExpenses": "Despesas ativas",
@@ -62,7 +66,8 @@
     "closeLabel": "Fechar",
     "createTitle": "Nova Transação Recorrente",
     "editTitle": "Editar Transação Recorrente",
-    "createDescription": "Configure uma nova transação que se repete automaticamente",
+    "createDescription": "Defina a frequência e a próxima data.",
+    "effect": "Salvar altera a programação. O lançamento só é registrado ao processar as recorrências.",
     "editDescription": "Atualize os dados da transação recorrente",
     "cancel": "Cancelar",
     "saving": "Salvando…",
@@ -79,6 +84,10 @@
     "accountLabel": "Conta",
     "cardLabel": "Cartão",
     "selectPlaceholder": "Selecione..."
+  },
+  "process": {
+    "title": "Processar recorrências?",
+    "effect": "Para cada recorrência ativa com data até hoje, o sistema registra um lançamento, avança a próxima data e ajusta o saldo da conta vinculada, se houver. Não há operação bancária."
   },
   "delete": {
     "title": "Excluir Transação Recorrente",

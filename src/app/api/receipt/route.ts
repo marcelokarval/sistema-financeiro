@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { assertValidRecurringDays, recurringFinancialDay, transactionOrigin } from "@/lib/transaction-day";
 import {
   apiErrorResponse,
   formatServerCurrencyBRL,
@@ -33,13 +34,12 @@ export async function GET(request?: NextRequest) {
     }
 
     if (type === "transaction") {
-      const transaction = await db.transaction.findUnique({
-        where: { id },
-        include: {
-          category: true,
-          account: true,
-          card: true,
-        },
+      const transaction = await db.$transaction(async tx => {
+        await assertValidRecurringDays(tx, { id });
+        return tx.transaction.findUnique({
+          where: { id },
+          include: { category: true, account: true, card: true, recurringOrigin: transactionOrigin },
+        });
       });
 
       if (!transaction) {
@@ -50,6 +50,7 @@ export async function GET(request?: NextRequest) {
         );
       }
 
+      const financialDay = recurringFinancialDay(transaction.recurringOrigin);
       const receipt = {
         receiptType: "transaction",
         receiptNumber: `TXN-${transaction.id.slice(0, 8).toUpperCase()}`,
@@ -61,7 +62,7 @@ export async function GET(request?: NextRequest) {
           description: transaction.description,
           amount: formatServerCurrencyBRL(transaction.amount, locale),
           amountRaw: transaction.amount,
-          date: formatServerDate(transaction.date, locale, "datetime"),
+          date: financialDay ? formatServerDate(financialDay, locale, "date", "UTC") : formatServerDate(transaction.date, locale, "datetime"),
           category: transaction.category?.name || translateApiMessage(locale, "common.uncategorized"),
           categoryColor: transaction.category?.color || "#6b7280",
           account: transaction.account?.name || translateApiMessage(locale, "common.notAvailable"),

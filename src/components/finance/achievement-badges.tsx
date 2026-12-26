@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState } from 'react';
+import { useQuietRefresh } from '@/hooks/use-quiet-refresh';
 import { Trophy, PiggyBank, Target, TrendingUp, Wallet, CreditCard, Tag, Award, Shield, BarChart3, Zap, Star, Crown, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { FinanceMetric } from '@/components/shared/finance-metric';
@@ -95,45 +96,18 @@ export function AchievementRow({ achievement, showValues = true }: { achievement
   );
 }
 
-export function AchievementBadges({ showValues = true }: { showValues?: boolean } = {}) {
-  const locale = useSafeLocale();
-  const [achievements, setAchievements] = useState<Achievement[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+export function AchievementBadges({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
+  const { data, loading, error, retry } = useQuietRefresh<{ achievements: Achievement[] }>('/api/achievements', refreshCounter);
   const [activeFilter, setActiveFilter] = useState<FilterCategory>('todas');
-
-  const fetchAchievements = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(false);
-      const res = await fetch('/api/achievements');
-      if (!res.ok) {
-        setError(true);
-        return;
-      }
-      const json = await res.json();
-      setAchievements(json.achievements || []);
-    } catch (e) {
-      console.error('Erro ao buscar conquistas:', e);
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void locale;
-    fetchAchievements();
-  }, [fetchAchievements, locale]);
 
   return (
     <AchievementBadgesContent
-      achievements={achievements}
+      achievements={data?.achievements ?? []}
       loading={loading}
       error={error}
       activeFilter={activeFilter}
       onFilterChange={setActiveFilter}
-      onRetry={fetchAchievements}
+      onRetry={retry}
       showValues={showValues}
     />
   );

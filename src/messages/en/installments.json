@@ -1,4 +1,24 @@
 {
+  "quiet": {
+    "checkingDetail": "Checking the latest details before you can save…",
+    "retryDetail": "Could not refresh the details. Your draft is still here. Check again before saving.",
+    "sources": {
+      "cards": { "error": "Could not load cards.", "retry": "Try loading cards again", "empty": "No cards registered." },
+      "accounts": { "error": "Could not load accounts.", "retry": "Try loading accounts again", "empty": "No accounts registered." },
+      "categories": { "error": "Could not load categories.", "retry": "Try loading categories again", "empty": "No categories available." }
+    },
+    "principal": "Recorded principal", "open": "Outstanding", "total": "Schedule total", "paid": "Paid on schedule",
+    "difference": "Schedule total minus principal", "monthly": "Monthly amount", "rate": "Reported rate", "range": "First and last due dates",
+    "schedule": "The schedule uses the monthly amount entered. The rate does not simulate interest. No account will be debited.",
+    "selected": "Selected installment", "next": "Next installment", "nextDue": "Next due date", "agenda": "Full schedule", "today": "Today",
+    "plan": "Plan", "status": "Status", "count": "Paid installments", "action": "Action", "view": "View plan",
+    "edit": "Edit plan", "editHint": "Changing the description or rate does not change due dates or scheduled amounts.", "save": "Save",
+    "updated": "Plan updated.", "updateFailed": "Could not confirm the change.", "remove": "The entire schedule will be deleted. Account balances will not change.",
+    "order": "Sort by", "name": "Name", "largest": "Highest recorded amount", "search": "Search installments", "filtered": "No matching plans. Adjust your filters.",
+    "register": "Record a payment already made", "effect": "This marks the installment as paid and updates the count without debiting an account or sending a bank payment.",
+    "invalidDate": "Enter a valid payment date no later than today.", "missing": "Installment not found. Return to the list to check the record.",
+    "noNext": "No upcoming due date.", "notFound": "Plan not found."
+  },
   "title": "Installments & financing",
   "subtitle": "Track your plans and payments",
   "loading": "Loading plans…",
@@ -102,9 +122,9 @@
     "label": "Installment {number} of {total}",
     "dueDate": "Due: {date}",
     "paidOn": "Paid on {date}",
-    "payAriaLabel": "Pay installment {number} of {total}",
+    "payAriaLabel": "Record payment for installment {number} of {total}",
     "paying": "Paying…",
-    "pay": "Pay"
+    "pay": "Record payment"
   },
   "editor": {
     "closeLabel": "Close form",

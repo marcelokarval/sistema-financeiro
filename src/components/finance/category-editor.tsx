@@ -1,5 +1,6 @@
 'use client';
 
+import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -29,6 +30,13 @@ export interface CategoryEditorProps {
   mode: 'create' | 'edit';
   open: boolean;
   form: CategoryFormDraft;
+  typeLocked?: boolean;
+  links?: ReactNode;
+  feedback?: ReactNode;
+  pending?: boolean;
+  rejected?: boolean;
+  blocked?: boolean;
+  invalidName?: boolean;
   onFieldChange: (field: keyof CategoryFormDraft, value: string) => void;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus: (event: Event) => void;
@@ -41,6 +49,7 @@ export function CategoryEditor({
   mode,
   open,
   form,
+  typeLocked, links, feedback, pending, rejected, blocked, invalidName,
   onFieldChange,
   onOpenChange,
   onCloseAutoFocus,
@@ -56,36 +65,43 @@ export function CategoryEditor({
       onOpenChange={onOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       closeLabel={t('editor.closeLabel')}
-      contentClassName="motion-reduce:animate-none max-h-[90dvh] gap-4 overflow-y-auto border-border bg-card p-4 shadow-none sm:max-w-lg sm:p-6"
+      pending={pending}
+      rejected={rejected}
+      contentClassName="motion-reduce:animate-none sm:max-w-lg"
       title={isEditing ? t('editor.editTitle') : t('editor.createTitle')}
       description={isEditing ? t('editor.editDescription') : t('editor.createDescription')}
       footer={
         <>
-          <Button variant="outline" className={focusStyle} onClick={onCancel}>
+          <Button variant="outline" className={focusStyle} disabled={pending} onClick={onCancel}>
             {t('editor.cancel')}
           </Button>
-          <Button className={focusStyle} onClick={onSubmit}>
+          <Button className={focusStyle} disabled={blocked || pending} onClick={onSubmit}>
             {isEditing ? t('editor.update') : t('editor.create')}
           </Button>
         </>
       }
     >
-      <div className="space-y-5">
+      <div className="min-w-0 space-y-5 max-[430px]:[&_fieldset>.grid]:grid-cols-1">
+        {feedback}
         <div className="space-y-1.5">
           <Label htmlFor="category-name">{t('editor.nameLabel')}</Label>
           <Input
             id="category-name"
+            aria-invalid={invalidName || undefined}
+            aria-describedby={invalidName ? 'category-name-error' : undefined}
+            required
             className={focusStyle}
             value={form.name}
             onChange={(e) => onFieldChange('name', e.target.value)}
             placeholder={t('editor.namePlaceholder')}
           />
+          {invalidName && <p id="category-name-error" role="alert" className="text-sm text-destructive">{t('errors.nameRequired')}</p>}
         </div>
 
         <div className="space-y-1.5">
           <Label htmlFor="category-type">{t('editor.typeLabel')}</Label>
-          <Select value={form.type} onValueChange={(v) => onFieldChange('type', v)}>
-            <SelectTrigger id="category-type" className={cn('w-full', focusStyle)}>
+          <Select value={form.type} disabled={typeLocked} onValueChange={(v) => onFieldChange('type', v)}>
+            <SelectTrigger id="category-type" aria-describedby={links ? 'category-links' : undefined} className={cn('w-full', focusStyle)}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -94,6 +110,8 @@ export function CategoryEditor({
             </SelectContent>
           </Select>
         </div>
+
+        {links && <div id="category-links" className="space-y-2 text-sm">{links}</div>}
 
         <CategoryIconColorPicker
           name={form.name}

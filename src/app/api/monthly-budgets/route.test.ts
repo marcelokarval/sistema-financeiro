@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
 
 describe("GET /api/monthly-budgets - guarda de categoryId nulo", () => {
   let tempDir: string;
@@ -27,6 +28,7 @@ describe("GET /api/monthly-budgets - guarda de categoryId nulo", () => {
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET, POST, PUT } = await import("./route"));
   });

@@ -26,6 +26,15 @@ import { FinanceMetric } from '@/components/shared/finance-metric';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt, percentFmt, shortCurrency } from '@/lib/helpers';
 import { cn } from '@/lib/utils';
+import { formatPurchaseDate } from '@/lib/purchase-date';
+import { getIntlLocale } from './analytics-i18n';
+
+interface DailySpend {
+  monthKey: string;
+  origin: 'local' | 'recurring' | 'combined';
+  daysElapsed: number;
+  avgDailySpend: number;
+}
 
 export interface MonthlyItem {
   month: string;
@@ -34,7 +43,8 @@ export interface MonthlyItem {
   net: number;
   transactionCount: number;
   purchaseCount: number;
-  avgDailySpend: number;
+  avgDailySpend: number | null;
+  dailySpend: DailySpend[];
   savingsRate: number;
 }
 
@@ -50,13 +60,15 @@ export interface ExpenseItem {
   description: string;
   amount: number;
   date: string;
+  civilDay: string | null;
 }
 
 export interface ReportsData {
   monthlyData: MonthlyItem[];
   topExpenseCategory: CategoryInfo | null;
   topCategories: CategoryInfo[];
-  avgDailySpend: number;
+  avgDailySpend: number | null;
+  dailySpend: DailySpend[];
   highestExpense: ExpenseItem | null;
   lowestIncome: ExpenseItem | null;
   savingsRateTrend: { month: string; rate: number }[];
@@ -289,6 +301,12 @@ export function FinancialReportsAnalysisTab({ data, showValues = true }: { data:
   const locale = useSafeLocale();
   const maskedValue = tShared.has('maskedValue') ? tShared('maskedValue') : 'R$ ••••••';
   const totalExpenseAcrossPeriod = data.topCategories.reduce((s, c) => s + c.total, 0);
+  const monthFormat = new Intl.DateTimeFormat(getIntlLocale(locale), { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const expenseCaption = (item: ExpenseItem) => (
+    <span className="block break-words">
+      {item.description}{item.civilDay && <> · {formatPurchaseDate(item.civilDay, 'date', locale)}</>}
+    </span>
+  );
 
   return (
     <TabsContent value="analysis" className="mt-4 space-y-4">
@@ -301,20 +319,26 @@ export function FinancialReportsAnalysisTab({ data, showValues = true }: { data:
           showValues={showValues}
           maskedValue={maskedValue}
         />
-        <FinanceMetric
-          variant="compact"
-          valueClassName="mt-0.5 text-sm"
-          label={t('reports.metrics.avgDailySpend')}
-          value={currencyFmt(data.avgDailySpend, locale)}
-          showValues={showValues}
-          maskedValue={maskedValue}
-        />
+        {data.dailySpend.map(spend => (
+          <FinanceMetric
+            key={`${spend.monthKey}-${spend.origin}`}
+            variant="compact"
+            valueClassName="mt-0.5 text-sm"
+            label={spend.origin === 'combined' ? t('reports.metrics.avgDailySpend') : t('reports.metrics.avgDailySpendOrigin', {
+              month: monthFormat.format(new Date(`${spend.monthKey}-01`)),
+              origin: t(`reports.metrics.origins.${spend.origin}`),
+            })}
+            value={currencyFmt(spend.avgDailySpend, locale)}
+            showValues={showValues}
+            maskedValue={maskedValue}
+          />
+        ))}
         <FinanceMetric
           variant="compact"
           valueClassName="mt-0.5 text-sm"
           label={t('reports.metrics.highestExpense')}
           value={data.highestExpense ? currencyFmt(data.highestExpense.amount, locale) : <span className="font-sans font-normal text-muted-foreground">{t('reports.metrics.noData')}</span>}
-          caption={data.highestExpense ? <span className="block break-words">{data.highestExpense.description}</span> : undefined}
+          caption={data.highestExpense ? expenseCaption(data.highestExpense) : undefined}
           showValues={showValues || !data.highestExpense}
           maskedValue={maskedValue}
         />
@@ -323,7 +347,7 @@ export function FinancialReportsAnalysisTab({ data, showValues = true }: { data:
           valueClassName="mt-0.5 text-sm"
           label={t('reports.metrics.lowestIncome')}
           value={data.lowestIncome ? currencyFmt(data.lowestIncome.amount, locale) : <span className="font-sans font-normal text-muted-foreground">{t('reports.metrics.noData')}</span>}
-          caption={data.lowestIncome ? <span className="block break-words">{data.lowestIncome.description}</span> : undefined}
+          caption={data.lowestIncome ? expenseCaption(data.lowestIncome) : undefined}
           showValues={showValues || !data.lowestIncome}
           maskedValue={maskedValue}
         />

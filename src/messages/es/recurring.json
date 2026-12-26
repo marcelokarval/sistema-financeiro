@@ -16,15 +16,18 @@
     "deleteAriaLabel": "Eliminar {description}"
   },
   "errors": {
+    "notFound": "La recurrencia seleccionada ya no está disponible.",
+    "lookups": "No se pudieron consultar las categorías, cuentas o tarjetas.",
     "loadList": "No fue posible cargar las transacciones recurrentes.",
     "toggleStatus": "Error al cambiar el estado",
-    "validation": "Completa descripción y monto correctamente",
+    "validation": "Indica la descripción, un importe positivo y la próxima fecha.",
     "save": "Error al guardar la transacción recurrente",
     "delete": "Error al eliminar",
     "process": "Error al procesar",
     "processTransactions": "Error al procesar transacciones"
   },
   "toast": {
+    "processedCount": "{count, plural, =0 {# movimientos registrados.} one {# movimiento registrado.} other {# movimientos registrados.}}",
     "paused": "Transacción pausada",
     "activated": "Transacción activada",
     "updated": "¡Transacción recurrente actualizada!",
@@ -33,6 +36,7 @@
     "processed": "Procesamiento completado"
   },
   "summary": {
+    "scope": "Suma de una ocurrencia por registro activo, sin convertir frecuencias. No hay débito bancario automático.",
     "ariaLabel": "Resumen de recurrencias",
     "activeIncome": "Ingresos activos",
     "activeExpenses": "Gastos activos",
@@ -62,7 +66,8 @@
     "closeLabel": "Cerrar",
     "createTitle": "Nueva Transacción Recurrente",
     "editTitle": "Editar Transacción Recurrente",
-    "createDescription": "Configura una nueva transacción que se repite automáticamente",
+    "createDescription": "Define la frecuencia y la próxima fecha.",
+    "effect": "Guardar modifica la programación. El movimiento solo se registra al procesar las recurrencias.",
     "editDescription": "Actualiza los datos de la transacción recurrente",
     "cancel": "Cancelar",
     "saving": "Guardando…",
@@ -79,6 +84,10 @@
     "accountLabel": "Cuenta",
     "cardLabel": "Tarjeta",
     "selectPlaceholder": "Selecciona..."
+  },
+  "process": {
+    "title": "¿Procesar recurrencias?",
+    "effect": "Por cada recurrencia activa con fecha hasta hoy, se registra un movimiento, se avanza la próxima fecha y se ajusta el saldo de la cuenta vinculada, si la hay. No se realizan operaciones bancarias."
   },
   "delete": {
     "title": "Eliminar Transacción Recurrente",

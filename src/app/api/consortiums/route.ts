@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { activeConsortium, hasActiveSchedule, nextCandidates, nextInstallment } from "@/lib/quiet-due";
 import {
   mapPrismaErrorLocalized,
   parseCivilDateStart,
@@ -87,13 +88,17 @@ export async function GET(request: NextRequest) {
         _count: {
           select: { installments: true },
         },
+        installments: nextCandidates,
         category: {
           select: { id: true, name: true, color: true, icon: true },
         },
       },
     });
 
-    return NextResponse.json(consortiums);
+    return NextResponse.json(consortiums.map(({ installments, ...consortium }) => ({
+      ...consortium,
+      nextInstallment: hasActiveSchedule(consortium, activeConsortium) ? nextInstallment(installments) : null,
+    })));
   } catch (error) {
     console.error("Erro ao buscar consórcios:", error);
     return apiErrorResponse(

@@ -1,7 +1,7 @@
 {
   "eyebrow": "Activity",
   "title": "Categories",
-  "subtitle": "Organize your income and expenses.",
+  "subtitle": "Organize income, expenses and their linked records.",
   "loading": "Loading categories…",
   "actions": {
     "newCategory": "New category",
@@ -48,9 +48,44 @@
     "editAria": "Edit category: {name}",
     "deleteAria": "Delete category: {name}"
   },
+  "filters": {
+    "search": "Search categories",
+    "sort": "Sort by",
+    "default": "Default order",
+    "name": "Name",
+    "usage": "Most used",
+    "basis": "Usage = transactions + purchases across all dates.",
+    "noResults": "No categories match these filters."
+  },
+  "links": {
+    "category": "Category",
+    "action": "Action",
+    "open": "Links",
+    "openAria": "Links: {name}",
+    "countAria": "{label}: {count} · {name}",
+    "viewTransactions": "View transactions",
+    "viewPurchases": "View purchases",
+    "edit": "Edit",
+    "close": "Close links",
+    "retry": "Check links",
+    "unknown": "Unavailable",
+    "incomplete": "Some links could not be verified. Deletion and type changes are blocked.",
+    "protected": "This category has links. Update the linked records before deleting it or changing its type.",
+    "free": "No linked records. You can change the type or delete this category.",
+    "missing": "Category not found. Check the updated list.",
+    "changed": "The category has changed. Check the current details before continuing.",
+    "transactions": "Transactions",
+    "purchases": "Purchases",
+    "monthlyBudgets": "Monthly limits",
+    "budgetGoals": "Budget goals",
+    "recurringTransactions": "Recurring transactions",
+    "investments": "Investments",
+    "installmentPlans": "Installment plans",
+    "consortiums": "Consortiums"
+  },
   "deleteDialog": {
     "title": "Delete category?",
-    "description": "This action cannot be undone. Linked transactions and purchases will lose their category."
+    "description": "The category “{name}” has no linked records. It will be permanently deleted. This action cannot be undone."
   },
   "editor": {
     "closeLabel": "Close form",

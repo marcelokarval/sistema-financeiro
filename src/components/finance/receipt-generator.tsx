@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback, useEffect, useRef, useId } from 'react';
+import React, { useState, useCallback, useEffect, useLayoutEffect, useRef, useId } from 'react';
 import { FileText, Printer, Download, Copy, Check, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,9 +15,11 @@ import {
 import { toast } from 'sonner';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt } from '@/lib/helpers';
+import { useAppStore, type QuietTarget } from '@/lib/store';
 import { createFallbackTranslator, PT_OPERATIONS_MESSAGES } from './operations-i18n';
 import {
   buildReceiptFields,
+  buildReceiptPlainText,
   buildReceiptPrintHtml,
   resolveReceiptFieldLabels,
   type BuildReceiptPrintOptions,
@@ -31,55 +33,102 @@ export { buildReceiptPrintHtml, type BuildReceiptPrintOptions, type ReceiptPrint
 const focusClass = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ds-focus)] motion-reduce:transition-none';
 
 // --- Main Component ---
-export function ReceiptGenerator({ showValues = true }: { showValues?: boolean } = {}) {
+export function ReceiptGenerator({ showValues = true, target, onResolved, refreshCounter = 0 }: {
+  showValues?: boolean; target?: QuietTarget; onResolved?: () => void; refreshCounter?: number;
+} = {}) {
   const locale = useSafeLocale();
-  const t = createFallbackTranslator(useSafeTranslations('receipts'), PT_OPERATIONS_MESSAGES.receipts);
-  const [receiptType, setReceiptType] = useState<string>('transaction');
-  const [receiptId, setReceiptId] = useState('');
+  const translator = useSafeTranslations('receipts');
+  const t = React.useMemo(() => createFallbackTranslator(translator, PT_OPERATIONS_MESSAGES.receipts), [translator]);
+  const [receiptType, setReceiptType] = useState<string>(target?.receiptType ?? 'transaction');
+  const [receiptId, setReceiptId] = useState(target?.id ?? '');
   const [receiptData, setReceiptData] = useState<ReceiptData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const receiptRef = useRef<HTMLDivElement>(null);
+  const current = useRef<AbortController | null>(null);
+  const auto = useRef<'open' | 'refresh' | null>(target?.id?.trim() && target.receiptType ? 'open' : null);
+  const opening = useRef({ locale, refreshCounter });
+  const focusOrigin = useRef<Element | null>(null);
+  const resolved = useRef(onResolved);
+  const output = useRef(0);
+  const invalidate = useCallback(() => {
+    current.current?.abort();
+    focusOrigin.current = null;
+    output.current++;
+  }, []);
+  const reset = () => {
+    invalidate();
+    auto.current = null;
+    setReceiptData(null);
+    setIsLoading(false);
+    setCopied(false);
+    setError(null);
+    resolved.current?.();
+  };
 
-  const generateReceipt = useCallback(async () => {
+  const generateReceipt = useCallback(async (reason: 'open' | 'manual' | 'refresh') => {
+    if (!showValues || !useAppStore.getState().showValues) return;
     if (!receiptId.trim()) {
       setError(t('errors.idRequired'));
       return;
     }
 
+    current.current?.abort();
+    const request = new AbortController();
+    current.current = request;
+    focusOrigin.current = reason !== 'refresh' && typeof document !== 'undefined' ? document.activeElement : null;
+    if (reason === 'manual') auto.current = 'refresh';
+    output.current++;
     setIsLoading(true);
     setError(null);
     setReceiptData(null);
     setCopied(false);
 
     try {
-      const res = await fetch(
-        `/api/receipt?type=${receiptType}&id=${receiptId.trim()}`
-      );
-
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => null);
-        throw new Error(
-          errorData?.error || t('errors.generateFailed')
-        );
+      const id = receiptId.trim();
+      const params = new URLSearchParams({ type: receiptType, id });
+      const res = await fetch(`/api/receipt?${params}`, { signal: request.signal });
+      if (request.signal.aborted) return;
+      if (res.status === 404) {
+        setError(t('errors.notFound'));
+        resolved.current?.();
+        return;
       }
-
+      if (!res.ok) throw new Error();
       const data: ReceiptData = await res.json();
+      if (request.signal.aborted) return;
+      if (data.receiptType !== receiptType || data.data?.id !== id) throw new Error();
       setReceiptData(data);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t('errors.unexpected')
-      );
+      resolved.current?.();
+    } catch {
+      if (!request.signal.aborted) setError(t('errors.generateFailed'));
     } finally {
-      setIsLoading(false);
+      if (!request.signal.aborted) {
+        auto.current = 'refresh';
+        setIsLoading(false);
+      }
     }
-  }, [receiptType, receiptId, t]);
+  }, [receiptType, receiptId, showValues, t]);
+
+  useEffect(() => {
+    if (auto.current && showValues) {
+      const sameOpening = opening.current.locale === locale && opening.current.refreshCounter === refreshCounter;
+      void generateReceipt(sameOpening ? auto.current : 'refresh');
+    }
+    return invalidate;
+  }, [generateReceipt, showValues, refreshCounter, locale, invalidate]);
+
+  useEffect(() => {
+    const origin = focusOrigin.current;
+    if (!showValues || !receiptData || !origin) return;
+    focusOrigin.current = null;
+    // A resposta não deve interromper quem já passou a outro controle.
+    if (document.activeElement === origin || document.activeElement === document.body) receiptRef.current?.focus();
+  }, [showValues, receiptData]);
 
   const handlePrint = useCallback(() => {
-    if (!receiptData) return;
+    if (!receiptData || !showValues || !useAppStore.getState().showValues) return;
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
       toast.error(t('errors.printBlocked'));
@@ -108,63 +157,11 @@ export function ReceiptGenerator({ showValues = true }: { showValues?: boolean }
       printWindow.print();
       printWindow.close();
     }, 500);
-  }, [receiptData, locale, t]);
-
-  const buildPlainText = useCallback((): string => {
-    if (!receiptData) return '';
-    const { receiptNumber, issuedDate, rows, receiptType, items, notes, total } = buildReceiptFields(receiptData, {
-      locale,
-      labels: resolveReceiptFieldLabels(t),
-      unavailableAmount: t('document.unavailableAmount'),
-    });
-
-    const divider = '─'.repeat(36);
-    const dividerDashed = '-'.repeat(36);
-
-    let text = '';
-    text += `${divider}\n`;
-    text += `          F I N A N C E A P P\n`;
-    text += `     ${t('document.brandSubtitle')}\n`;
-    text += `${divider}\n\n`;
-    text += `             ${t('document.plainTextHeading')}\n\n`;
-    text += `  ${t('document.numberPrefix')} ${receiptNumber}\n`;
-    text += `  ${t('document.issuedPrefix')} ${issuedDate}\n\n`;
-    text += `${dividerDashed}\n\n`;
-
-    // Larguras das duas colunas do TXT legado, incluindo os dois-pontos.
-    const labelWidth = Math.max(receiptType === 'purchase' ? 17 : 12, ...rows.map((row) => row.label.length + 2));
-    for (const { label, value } of rows) {
-      text += `  ${(label + ':').padEnd(labelWidth)}${value}\n`;
-    }
-
-    if (items) {
-      text += `\n${dividerDashed}\n`;
-      text += `  ${t('document.itemsUpper', { count: items.count ?? items.entries.length })}\n`;
-      text += `${dividerDashed}\n`;
-      items.entries.forEach((item, idx) => {
-        text += `  ${idx + 1}. ${item.name}\n`;
-        text += `     ${item.units} = ${item.total.text}\n`;
-      });
-    }
-
-    if (notes) {
-      text += `\n${dividerDashed}\n`;
-      text += `  ${t('document.notes')}: ${notes}\n`;
-    }
-
-    text += `\n${divider}\n`;
-    text += `  ${t('document.totalUpper')}:  ${total.text}\n`;
-    text += `${divider}\n\n`;
-    text += `    ${t('document.thankYou')}\n\n`;
-    text += `  ${t('document.autoGeneratedTxt')}\n`;
-    text += `  ${receiptNumber}\n`;
-
-    return text;
-  }, [receiptData, locale, t]);
+  }, [receiptData, locale, showValues, t]);
 
   const handleDownload = useCallback(() => {
-    if (!receiptData) return;
-    const text = buildPlainText();
+    if (!receiptData || !showValues || !useAppStore.getState().showValues) return;
+    const text = buildReceiptPlainText(receiptData, locale, t);
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -175,34 +172,39 @@ export function ReceiptGenerator({ showValues = true }: { showValues?: boolean }
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     toast.success(t('toasts.downloaded'));
-  }, [receiptData, buildPlainText, t]);
+  }, [receiptData, locale, showValues, t]);
 
   const handleCopy = useCallback(async () => {
-    if (!receiptData) return;
-    const text = buildPlainText();
+    if (!receiptData || !showValues || !useAppStore.getState().showValues) return;
+    const version = ++output.current;
+    const text = buildReceiptPlainText(receiptData, locale, t);
     try {
       await navigator.clipboard.writeText(text);
+      if (version !== output.current) return;
       setCopied(true);
       toast.success(t('toasts.copied'));
-      setTimeout(() => setCopied(false), 2000);
+      setTimeout(() => { if (version === output.current) setCopied(false); }, 2000);
     } catch {
+      if (version !== output.current) return;
+      setCopied(false);
       toast.error(t('errors.copyFailed'));
     }
-  }, [receiptData, buildPlainText, t]);
+  }, [receiptData, locale, showValues, t]);
 
   return (
     <ReceiptWorkspace
       receiptType={receiptType}
-      setReceiptType={setReceiptType}
+      setReceiptType={type => { reset(); setReceiptType(type); setReceiptId(''); }}
       receiptId={receiptId}
-      setReceiptId={setReceiptId}
+      setReceiptId={id => { reset(); setReceiptId(id); }}
+      refreshCounter={refreshCounter}
       receiptData={receiptData}
       isLoading={isLoading}
       error={error}
       copied={copied}
       showValues={showValues}
       receiptRef={receiptRef}
-      generateReceipt={generateReceipt}
+      generateReceipt={() => generateReceipt('manual')}
       handlePrint={handlePrint}
       handleDownload={handleDownload}
       handleCopy={handleCopy}
@@ -222,6 +224,7 @@ interface FetchedReceiptRecord {
 }
 
 interface ReceiptWorkspaceProps {
+  refreshCounter?: number;
   receiptType: string;
   setReceiptType: (type: string) => void;
   receiptId: string;
@@ -241,22 +244,34 @@ interface ReceiptWorkspaceProps {
 
 export function ReceiptWorkspace({
   receiptType, setReceiptType, receiptId, setReceiptId, receiptData, isLoading, error, copied,
-  showValues = true, records, receiptRef, generateReceipt, handlePrint, handleDownload, handleCopy,
+  showValues = true, records, receiptRef, generateReceipt, handlePrint, handleDownload, handleCopy, refreshCounter,
 }: ReceiptWorkspaceProps) {
   const id = useId();
   const locale = useSafeLocale();
   const t = createFallbackTranslator(useSafeTranslations('receipts'), PT_OPERATIONS_MESSAGES.receipts);
   const tShared = useSafeTranslations('shared');
   const maskedValue = tShared.has('maskedValue') ? tShared('maskedValue') : 'R$ ••••••';
-  const [fetchedRecords, setFetchedRecords] = useState<FetchedReceiptRecord[]>([]);
+  const [list, setList] = useState<{ source: string; key: string; rows: FetchedReceiptRecord[] | null } | null>(null);
+  const [picker, setPicker] = useState<{ source: string; focused?: string; order: Map<string, number> } | null>(null);
+  const pickerContent = useRef<HTMLDivElement>(null);
+  const pickerTrigger = useRef<HTMLButtonElement>(null);
+  const [retry, setRetry] = useState(0);
+  const key = `${receiptType}:${locale}:${retry}:${refreshCounter}`;
+  const listStatus = list?.key !== key ? 'loading' : list.rows ? 'ready' : 'error';
+  // A geração identifica a consulta, não a coleção: conservar os nós por ID
+  // durante a releitura, mas descartar a coleção ao mudar de origem ou ocultar.
+  const sameSource = list !== null && list.source === receiptType && records === undefined && showValues;
+  if (list && !sameSource) setList(null);
+  const fetchedRecords = sameSource && list.rows ? list.rows : [];
   useEffect(() => {
-    if (records !== undefined) return;
+    if (records !== undefined || !showValues) return;
     let active = true;
     const endpoint = receiptType === 'purchase' ? '/api/purchases' : '/api/transactions';
     void fetch(endpoint)
-      .then((res) => (res.ok ? res.json() : []))
+      .then((res) => { if (!res.ok) throw new Error(); return res.json(); })
       .then((rows: Array<Record<string, unknown>>) => {
-        if (!active || !Array.isArray(rows)) return;
+        if (!active) return;
+        if (!Array.isArray(rows)) throw new Error();
         const mapped = rows.slice(0, 20).flatMap((row) => {
           const itemId = typeof row.id === 'string' ? row.id : '';
           if (!itemId) return [];
@@ -266,22 +281,54 @@ export function ReceiptWorkspace({
           const rawAmount = receiptType === 'purchase' ? row.totalAmount : row.amount;
           return [{ id: itemId, labelBase, amount: typeof rawAmount === 'number' ? rawAmount : null }];
         });
-        setFetchedRecords(mapped);
+        setList({ source: receiptType, key, rows: mapped });
       })
       .catch(() => {
-        if (active) setFetchedRecords([]);
+        if (active) setList({ source: receiptType, key, rows: null });
       });
     return () => { active = false; };
-  }, [locale, receiptType, records]);
+  }, [key, receiptType, records, showValues]);
 
   const availableRecords: ReceiptRecordOption[] = records !== undefined
-    ? records.map((rec) => (showValues ? rec : { ...rec, label: rec.label.replace(/\s·\s.*$/, ` · ${maskedValue}`) }))
+    ? records
     : fetchedRecords.map((rec) => ({
         id: rec.id,
         label: rec.amount !== null
-          ? `${rec.labelBase} · ${showValues ? currencyFmt(rec.amount, locale) : maskedValue}`
+          ? `${rec.labelBase} · ${currencyFmt(rec.amount, locale)}`
           : rec.labelBase,
       }));
+  // Se o item em foco sumir, fechar o portal: o Radix devolve o foco ao
+  // acionador ainda montado. Nunca transferir a seleção para outra posição.
+  const pickerOpen = showValues && picker !== null && picker.source === receiptType &&
+    (!picker.focused || availableRecords.some(record => record.id === picker.focused));
+  if (picker && !pickerOpen) setPicker(null);
+  // Ao remover ou remontar a seleção, o Radix volta a focar a seleção ou o
+  // listbox. Capturar o item destacado por ID antes desse efeito e restaurá-lo
+  // após a reconciliação, sem tocar em outro controle nem em um portal fechado.
+  useLayoutEffect(() => {
+    const content = pickerContent.current;
+    if (!pickerOpen || !content) return;
+    const option = content.querySelector<HTMLElement>('[data-receipt-focus]');
+    if (!option) return;
+    const frame = requestAnimationFrame(() => {
+      if (!option.isConnected || pickerContent.current !== content) return;
+      const { activeElement, body } = content.ownerDocument;
+      // O FocusScope externo também pode receber o foco ao sair o nó renomeado.
+      if (activeElement === content || activeElement === body || activeElement === pickerTrigger.current?.closest('[role="dialog"]') ||
+        (activeElement && activeElement !== option && content.contains(activeElement) && activeElement.matches('[role=option][data-state=checked]'))) {
+        // Ao remontar a seleção, o Radix também rola a lista até ela.
+        option.scrollIntoView({ block: 'nearest' });
+        option.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pickerOpen, list, records, locale]);
+  if (!showValues) return <p>{maskedValue}</p>;
+
+  // Não mover o nó em foco se a mesma coleção voltar em outra ordem.
+  const order = picker?.order;
+  const orderedRecords = order ? [...availableRecords].sort((a, b) =>
+    (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size)) : availableRecords;
   const previewFields = receiptData
     ? buildReceiptFields(receiptData, {
         locale,
@@ -297,7 +344,7 @@ export function ReceiptWorkspace({
       </header>
 
       <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <section aria-labelledby={`${id}-source`} className="min-w-0 rounded-lg border border-border bg-card p-4">
+        <section aria-labelledby={`${id}-source`} className="min-w-0 rounded-lg border border-border bg-card p-4 [&_div]:min-w-0">
           <h4 id={`${id}-source`} className="text-sm font-semibold">{t('sourceTitle')}</h4>
           <div className="mt-4 grid gap-4">
             <div className="space-y-2">
@@ -315,22 +362,33 @@ export function ReceiptWorkspace({
             <div className="space-y-2">
               <Label htmlFor={`${id}-receipt-picker`}>{t('recentLabel')}</Label>
               <Select
+                open={pickerOpen}
+                onOpenChange={open => setPicker(open ? {
+                  source: receiptType, order: new Map(availableRecords.map((record, index) => [record.id, index])),
+                } : null)}
                 value={availableRecords.some((r) => r.id === receiptId) ? receiptId : ''}
-                onValueChange={setReceiptId}
+                onValueChange={value => { if (availableRecords.some(record => record.id === value)) setReceiptId(value); }}
               >
-                <SelectTrigger id={`${id}-receipt-picker`} className={`w-full ${focusClass}`}>
+                <SelectTrigger ref={pickerTrigger} id={`${id}-receipt-picker`} aria-busy={!records && listStatus === 'loading'} className={`w-full ${focusClass}`}>
                   <SelectValue placeholder={t('recentPlaceholder')} />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent ref={pickerContent}>
                   {availableRecords.length === 0 ? (
-                    <SelectItem value="__empty__" disabled>{t('noRecords')}</SelectItem>
+                    <SelectItem value="__empty__" disabled>{!records && listStatus !== 'ready'
+                      ? t(listStatus === 'loading' ? 'loadingRecent' : 'errors.recent') : t('noRecords')}</SelectItem>
                   ) : (
-                    availableRecords.map((rec) => (
-                      <SelectItem key={rec.id} value={rec.id}>{rec.label}</SelectItem>
+                    // O Radix 2.2.6 inicializa textValue apenas na montagem.
+                    orderedRecords.map((rec) => (
+                      <SelectItem key={JSON.stringify([rec.id, rec.label])} value={rec.id} textValue={rec.label}
+                        data-receipt-focus={picker?.focused === rec.id ? '' : undefined}
+                        onFocus={() => setPicker(current => current && { ...current, focused: rec.id })}>{rec.label}</SelectItem>
                     ))
                   )}
                 </SelectContent>
               </Select>
+              {!records && listStatus === 'error' && <div role="alert" className="text-sm">{t('errors.recent')}
+                <Button variant="link" onClick={() => setRetry(n => n + 1)}>{t('retry')}</Button></div>}
+              {!records && listStatus === 'loading' && <p role="status" className="text-xs">{t('loadingRecent')}</p>}
             </div>
             <div className="space-y-2">
               <Label htmlFor={`${id}-receipt-id`}>{t('idLabel')}</Label>
@@ -365,9 +423,10 @@ export function ReceiptWorkspace({
               <p role="status" className="py-4 text-sm text-muted-foreground">{t('loading')}</p>
             ) : previewFields ? (
               <>
-                <div ref={receiptRef} className="min-w-0 rounded-lg border border-border bg-background p-3 sm:p-4">
+                <div ref={receiptRef} tabIndex={-1} aria-label={t('previewTitle')} role="region" className="min-w-0 rounded-lg border border-border bg-background p-3 sm:p-4">
                   <ReceiptPreview fields={previewFields} showValues={showValues} />
                 </div>
+                <p className="text-xs text-muted-foreground">{t('outputNotice')}</p>
                 <div role="group" aria-label={t('actionsAria')} className="flex flex-wrap gap-2">
                   <Button variant="outline" size="sm" onClick={handlePrint} className={focusClass}>
                     <Printer aria-hidden="true" /> {t('print')}

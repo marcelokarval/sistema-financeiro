@@ -92,6 +92,32 @@ describe("POST, PUT e DELETE /api/installments - validação JSON, domínio e FK
     expect(res.status).toBe(400);
   });
 
+  test.each([
+    [100.56, 12, undefined, 8.38, 10056],
+    [100.20, 60, undefined, 1.67, 10020],
+    [100.14, 3, undefined, 33.38, 10014],
+    [100.56, 12, null, 8.38, 10056],
+    ["100.56", 12, undefined, 8.38, 10056],
+    [100, 3, undefined, 33.34, 10002],
+    [100.561, 12, undefined, 8.39, 10068],
+    [100.559, 12, undefined, 8.38, 10056],
+    [100.56, 12, 9.47, 9.47, 11364],
+  ] as const)("R13 POST principal %s em %d, mensalidade %s: grava pai e agenda no SQLite", async (totalAmount, installmentCount, monthlyValue, expected, cents) => {
+    const res = await POST(new NextRequest("http://localhost/api/installments", {
+      method: "POST",
+      body: JSON.stringify({ description: "Celular", totalAmount, installmentCount, monthlyValue }),
+    }));
+    expect(res.status).toBe(201);
+    const response = await res.json();
+    const saved = await localDb.installmentPlan.findUniqueOrThrow({
+      where: { id: response.id }, include: { installments: true },
+    });
+    expect(saved.totalAmount).toBe(Number(totalAmount));
+    expect(saved.installments).toHaveLength(installmentCount);
+    expect(new Set([response.monthlyValue, saved.monthlyValue, ...saved.installments.map(row => row.amount)])).toEqual(new Set([expected]));
+    expect(saved.installments.reduce((sum, row) => sum + Math.round(row.amount * 100), 0)).toBe(cents);
+  });
+
   test("POST rejeita valores inválidos e FKs inexistentes com HTTP 400", async () => {
     const base = {
       description: "Celular",

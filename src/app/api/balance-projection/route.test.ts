@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
 
 describe("GET /api/balance-projection - janela fechada de 3 meses completos", () => {
   let tempDir: string;
@@ -24,6 +25,7 @@ describe("GET /api/balance-projection - janela fechada de 3 meses completos", ()
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET } = await import("./route"));
   });

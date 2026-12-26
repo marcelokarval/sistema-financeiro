@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { bahiaToday } from '@/lib/recurring-calendar';
+import { monthKeysBetween, readTransactionSnapshot, recurringFinancialDay, recurringMonthRange, transactionDayWhere, transactionMonthKey, transactionOrigin, unionPeriodKeys } from '@/lib/transaction-day';
 import {
   apiErrorResponse,
   formatServerMonthLabel,
@@ -24,6 +26,9 @@ export async function GET(request?: Request | NextRequest) {
 
     const startDate = new Date(currentYear, currentMonth - (months - 1), 1);
     const endDate = new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999);
+    const recurringMonth = bahiaToday(now).slice(0, 7);
+    const civil = recurringMonthRange(recurringMonth, 1 - months);
+    const range = transactionDayWhere({ civil, legacy: { gte: startDate, lte: endDate } });
 
     // Build where clause for type filter
     const typeWhere: { type?: string } = {};
@@ -32,18 +37,16 @@ export async function GET(request?: Request | NextRequest) {
     }
 
     // Fetch transactions with category in date range
-    const transactions = await db.transaction.findMany({
-      where: {
-        date: { gte: startDate, lte: endDate },
-        ...typeWhere,
-      },
+    const transactions = await readTransactionSnapshot(db, typeWhere, tx => tx.transaction.findMany({
+      where: { AND: [typeWhere, range] },
       include: {
         category: {
           select: { id: true, name: true, color: true },
         },
+        recurringOrigin: transactionOrigin,
       },
       orderBy: { date: 'desc' },
-    });
+    }));
 
     const incomeTxs = transactions.filter((t) => t.type === 'INCOME');
     const expenseTxs = transactions.filter((t) => t.type === 'EXPENSE');
@@ -64,6 +67,7 @@ export async function GET(request?: Request | NextRequest) {
       description: t.description,
       amount: t.amount,
       date: t.date.toISOString(),
+      civilDay: recurringFinancialDay(t.recurringOrigin),
       categoryName: t.category?.name || uncategorizedLabel,
       type: t.type,
     });
@@ -85,9 +89,13 @@ export async function GET(request?: Request | NextRequest) {
     const mostFrequentCategory = sortedCategories[0] || null;
 
     // Weekday breakdown (Dom=0 .. Sáb=6)
+    const weekdays = Map.groupBy(transactions, t => {
+      const day = recurringFinancialDay(t.recurringOrigin);
+      return day ? new Date(day).getUTCDay() : t.date.getDay();
+    });
     const weekdayBreakdown = Array.from({ length: 7 }, (_, idx) => {
       const day = formatServerWeekdayShort(idx, locale);
-      const dayTxs = transactions.filter((t) => t.date.getDay() === idx);
+      const dayTxs = weekdays.get(idx) ?? [];
       const dayIncome = dayTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amount, 0);
       const dayExpense = dayTxs.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + t.amount, 0);
       return {
@@ -109,18 +117,17 @@ export async function GET(request?: Request | NextRequest) {
       count: number;
       avgPerTx: number;
     }[] = [];
-    for (let i = months - 1; i >= 0; i--) {
-      const mStart = new Date(currentYear, currentMonth - i, 1);
-      const mEnd = new Date(currentYear, currentMonth - i + 1, 0, 23, 59, 59, 999);
-      const mLabel = formatServerMonthLabel(mStart, locale);
-
-      const mTxs = transactions.filter((t) => t.date >= mStart && t.date <= mEnd);
+    const buckets = Map.groupBy(transactions, transactionMonthKey);
+    const monthKeys = unionPeriodKeys(monthKeysBetween(toMonthKey(startDate), toMonthKey(endDate)), monthKeysBetween(civil.gte!.slice(0, 7), recurringMonth));
+    for (const key of monthKeys) {
+      const mLabel = formatServerMonthLabel(new Date(`${key}-01`), locale, { month: 'short', year: '2-digit', timeZone: 'UTC' });
+      const mTxs = buckets.get(key) ?? [];
       const mIncome = mTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amount, 0);
       const mExpense = mTxs.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + t.amount, 0);
 
       monthlyComparison.push({
         month: mLabel,
-        monthKey: toMonthKey(mStart),
+        monthKey: key,
         income: mIncome,
         expense: mExpense,
         net: mIncome - mExpense,

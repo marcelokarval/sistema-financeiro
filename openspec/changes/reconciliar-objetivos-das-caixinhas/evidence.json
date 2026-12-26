@@ -1,0 +1,59 @@
+{
+  "candidate": "41bb235543ec8e9f3241f5f285f717524efc219e25a7d4f1a33b06f4f04c54a7",
+  "tasks": [
+    {
+      "id": "1.1",
+      "plan": "1.1",
+      "red": {
+        "command": "Bun 1.4.2 no runner SQLite [savings/route] (route.test.ts) e em três invocações separadas no wrapper [UI] (quiet-goal.test.tsx; quiet-tools.test.tsx; quiet-tools.test.tsx). Argv exato e exits numéricos não preservados nesses recibos.",
+        "outcome": "expected_failure",
+        "details": "red-api.log e red-api-expanded.log registram asserções falhas; red-caixinhas-ui.log, red-central.log e r1/f1-red.log registram 5, 2 e 1 falhas focais. Reabertura falha no estado em 100/200, não em segundo POST; criação já no alvo falha no primeiro GET antes dos dois estados legados; callback abre diálogo com goal nulo, sem prova de POST. Controles previamente verdes não são RED."
+      },
+      "green": {
+        "command": "Execuções históricas: bash .zscripts/test-sqlite.sh (sqlite-first.log); Bun pelo wrapper UI, argv não preservado (green-ui-verified.log e r1/ui-first.log); repetição SQLite no conjunto anterior: timeout --kill-after=5s 120 bun --no-env-file run test:sqlite.",
+        "outcome": "passed",
+        "details": "Histórico: UI 407 aprovados em cinco arquivos e 198 em três na prova seguinte; SQLite 1.1, 82 aprovados, e repetição no conjunto então integrado, 96 no runner e 46 em Caixinhas (saída 0). Seis sobreposições e previsão têm prova SQLite com insumos requalificados, não reexecutados no check atual. Precisão, foco e releitura têm os recortes de componente e QA descritos no relatório; o check completo atual reaprovou os casos da suíte padrão."
+      },
+      "rule_scenarios": [
+        {"rule":"BR-SAV-CURRENT","scenario":"AC-SAV-REOPEN","proof":"policy_test"},
+        {"rule":"BR-SAV-CURRENT","scenario":"AC-SAV-BOUNDARY","proof":"policy_test"},
+        {"rule":"BR-SAV-CURRENT","scenario":"AC-SAV-ASSERT","proof":"policy_test"},
+        {"rule":"BR-SAV-CURRENT","scenario":"AC-SAV-ORDER","proof":"policy_test"},
+        {"rule":"BR-SAV-ACTION","scenario":"AC-SAV-ACTION-CLOSED","proof":"policy_test"},
+        {"rule":"BR-SAV-ACTION","scenario":"AC-SAV-ACTION-OPEN","proof":"policy_test"},
+        {"rule":"BR-SAV-SURFACE","scenario":"AC-SAV-SUMMARY","proof":"policy_test"},
+        {"rule":"BR-SAV-SURFACE","scenario":"AC-SAV-PRECISION","proof":"policy_test"},
+        {"rule":"BR-SAV-SURFACE","scenario":"AC-SAV-READBACK","proof":"policy_test"}
+      ]
+    },
+    {
+      "id": "1.2",
+      "plan": "1.2",
+      "red": {
+        "command": "Sob .tmp/reconciliar-objetivos-das-caixinhas/: bash 1.2/run-isolado.sh red -t AC-SAV-MILESTONE; bash 1.2/run-isolado.sh red -t 'AC-SAV-MILESTONE|AC-SAV-LEGACY conserva'; replay separado: bash 1.2/r1/replay-red.sh.",
+        "outcome": "expected_failure",
+        "details": "RED cronológico e replay saíram 1 nas asserções esperadas; excluir a tentativa inicial de setup do RED. Replay do PUT só saldo comprova 100/100 antes de o GET real mostrar marco bloqueado. Data da consulta no legado e sucesso da mutação sob a condição de falha do marco são os contrastes do predecessor. 99/100 e widget sem data são controles, não RED."
+      },
+      "green": {
+        "command": "Sob .tmp/reconciliar-objetivos-das-caixinhas/: bash 1.2/run-isolado.sh savings -t 'AC-SAV-MILESTONE primeiro alcance por PUT só saldo'; timeout --kill-after=5s 120 bun --no-env-file run test:sqlite; 1.2/run-isolado.sh focal com a lista em 1.2/focais.log, um processo Bun por arquivo.",
+        "outcome": "passed",
+        "details": "Recibos históricos nos insumos preservados: focal r1 saída 0 com 1 aprovado; SQLite saída 0 com 96 no runner, 46 em Caixinhas; 11 focais anteriores saída 0 com 438 aprovados somados, incluindo Conquistas (7) e quiet-tools (84). O check completo atual reaprovou os casos aplicáveis da suíte padrão. O QA focal pós-Cartões saiu 0 e comprovou o badge retido, Caixinha em andamento, 140/200 pelo GET e mesma data em uma única PK SQLite."
+      },
+      "rule_scenarios": [
+        {"rule":"BR-SAV-MILESTONE","scenario":"AC-SAV-MILESTONE","proof":"policy_test"},
+        {"rule":"BR-SAV-MILESTONE","scenario":"AC-SAV-LEGACY","proof":"policy_test"},
+        {"rule":"BR-SAV-MILESTONE","scenario":"AC-SAV-MILESTONE-ATOMIC","proof":"policy_test"}
+      ]
+    }
+  ],
+  "structural": {
+    "command": "openspec validate reconciliar-objetivos-das-caixinhas --strict --json; bridge_guard.py planning; bridge_guard.py preflight; bridge_guard.py candidate",
+    "result": "pass"
+  },
+  "review": {
+    "reviewer": "Revisão integrada independente pós-Cartões, 24/12/2026 02:11:56–02:15:03 UTC",
+    "status": "pass",
+    "candidate": "41bb235543ec8e9f3241f5f285f717524efc219e25a7d4f1a33b06f4f04c54a7"
+  },
+  "unresolved": []
+}

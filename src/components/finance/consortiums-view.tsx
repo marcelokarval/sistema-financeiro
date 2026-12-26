@@ -1,1127 +1,499 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo, useRef, type MouseEvent } from 'react';
-import { Plus, Pencil, Trash2, ArrowLeft, CheckCircle2, Building2, ChevronRight, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { ArrowLeft, Building2, ChevronRight, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
+import { FinanceMetric } from '@/components/shared/finance-metric';
+import { FinanceProgress } from '@/components/shared/finance-progress';
+import { QuietFeedback, QuietSensitive, useDialogListFeedback, useQuietPrivacy } from '@/components/shared/quiet-feedback';
+import { QuietFilters } from '@/components/shared/quiet-filters';
+import { QuietAmount, QuietHeading, QuietStrip, QuietTable } from '@/components/shared/quiet-layout';
+import { StatusBadge } from '@/components/shared/ui-helpers';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { toast } from 'sonner';
-import { FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
-import { ConsortiumEditor, type ConsortiumDraft } from './consortium-editor';
-import { ConsortiumDeleteConfirmation } from './consortium-delete-confirmation';
-import {
-  ConsortiumInstallmentPayment,
-  type ConsortiumInstallmentPaymentDraft,
-} from './consortium-installment-payment';
-
-import { currencyFmt, dateFmt, pct } from '@/lib/helpers';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
-import { findPayableConsortiumInstallment, isCurrentConsortiumSelection, readConsortiumInstallments,
-  resolveConsortiumPaymentRefresh,
+import { consortiumIdentity, findPayableConsortiumInstallment, isCurrentConsortiumSelection, readConsortiumInstallments, resolveConsortiumPaymentRefresh,
   type ConsortiumInstallment, type ConsortiumSelection } from '@/lib/consortium-selection';
-import { EmptyState, StatusBadge } from '@/components/shared/ui-helpers';
+import { currencyFmt, dateFmt, numberFmt, rateFmt } from '@/lib/helpers';
+import { byNext, firstOpen, obligationIntent, scheduleEnd, todayCivil, validDay, type NextDue } from '@/lib/installment-selection';
+import { dueDay, localDay } from '@/lib/quiet-due';
+import { maskQuietText, parseQuietAmount } from '@/lib/quiet-format';
+import { normalizeSearchText } from '@/lib/search-normalize';
 import { useAppStore } from '@/lib/store';
-import {
-  buildStatusBadgeLabels,
-  CONSORTIUM_FILTER_TABS,
-  CONSORTIUM_INSTALLMENT_STATUS_META,
-  CONSORTIUM_STATUS_META,
-  formatCivilDate,
-} from './portfolio-i18n';
+import { ConsortiumEditor, useConsortiumEditFocus, type ConsortiumDraft } from './consortium-editor';
+import { ConsortiumDeleteConfirmation } from './consortium-delete-confirmation';
+import { ConsortiumInstallmentPayment, locked, paymentDraft, samePayment, SelectedPayment, useObligationWrites, usePaymentProof, validPayment, writeObligation } from './consortium-installment-payment';
+import { defaultFilters, SchedulePreview, usePortfolioOptions, usePortfolioPanel, usePrivateQuery } from './installment-plan-editor';
+import { NextPayment, useObligationList, usePaymentFocus } from './installments-view';
+import { buildStatusBadgeLabels, CONSORTIUM_FILTER_TABS, CONSORTIUM_INSTALLMENT_STATUS_META, CONSORTIUM_STATUS_META, formatCivilDate } from './portfolio-i18n';
+import { useQuietHistoryState } from './sidebar';
 
-// ── Types ─────────────────────────────────────────────────────────
 interface Consortium {
-  id: string;
-  description: string;
-  group: string;
-  quota: string;
-  administrator: string;
-  totalAmount: number;
-  fundedAmount: number;
-  monthlyPayment: number;
-  installmentCount: number;
-  paidInstallments: number;
-  startDate: string;
-  endDate: string | null;
-  nextAssemblyDate: string | null;
-  assembliesAttended: number;
-  status: string;
-  categoryId: string | null;
-  category: { id: string; name: string; color: string } | null;
-  accountId: string | null;
-  isActive: boolean;
-  createdAt: string;
-  updatedAt: string;
+  id: string; description: string; group: string; quota: string; administrator: string;
+  totalAmount: number; fundedAmount: number; monthlyPayment: number; installmentCount: number; paidInstallments: number;
+  startDate: string; nextAssemblyDate: string | null; assembliesAttended: number; status: string;
+  category: { id: string; name: string; color: string } | null; accountId: string | null; isActive: boolean;
+  nextInstallment?: NextDue | null;
 }
+type Intent = NonNullable<ReturnType<typeof obligationIntent>>;
+type Opening = ConsortiumSelection & { childId?: string; intent?: Intent };
+type Load = 'loading' | 'ready' | 'error';
+type Trigger = MouseEvent<HTMLButtonElement>;
+type Dialog = { kind: 'create'; key: symbol; locale: string }
+  | { kind: 'edit'; key: string; original: ConsortiumDraft }
+  | { kind: 'delete'; key: string; description: string }
+  | { kind: 'pay'; key: string; row: ConsortiumInstallment; opening: Opening; recoveringList?: boolean };
+const createDraft = () => ({ description: '', group: '', quota: '', administrator: '', totalAmount: '', monthlyPayment: '',
+  installmentCount: '', startDate: todayCivil(), nextAssemblyDate: '', categoryId: '', accountId: '' });
 
-interface PayConfirmation {
-  opening: ConsortiumSelection;
-  installment: ConsortiumInstallment;
-}
-
-type InstallmentLoad = 'loading' | 'ready' | 'error';
-
-interface Category {
-  id: string;
-  name: string;
-  type: string;
-  color: string;
-}
-
-interface Account {
-  id: string;
-  name: string;
-}
-
-type FilterStatus = 'ALL' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED' | 'CONTEMPLATED';
-
-const assemblyDateForInput = (value: string | null) => value?.slice(0, 10) ?? '';
-
-function formatAssemblyDate(value: string, locale?: string) {
-  // A API serializa o dia escolhido no input como ISO em UTC.
-  return formatCivilDate(value, locale);
-}
-
-// ── Component ─────────────────────────────────────────────────────
 export function ConsortiumsView() {
   const t = useSafeTranslations('consortiums');
+  const shared = useSafeTranslations('shared');
   const locale = useSafeLocale();
-  const [consortiums, setConsortiums] = useState<Consortium[]>([]);
-  const [installments, setInstallments] = useState<ConsortiumInstallment[]>([]);
-  const [installmentLoad, setInstallmentLoad] = useState<InstallmentLoad>('loading');
-  const currentOpening = useRef<ConsortiumSelection | null>(null);
+  const { showValues } = useQuietPrivacy();
+  const [filters, change] = useQuietHistoryState('consortiums.filters', defaultFilters);
+  const { capture, ...search } = usePrivateQuery(filters.search, value => change({ ...filters, search: value }));
+  const panel = usePortfolioPanel(filters, change);
+  const [selection, setSelection] = useState<{ opening: Opening; consortium: Consortium } | null>(null);
+  const currentOpening = useRef<Opening | null>(null);
   const currentRows = useRef<ConsortiumInstallment[] | null>(null);
-  const installmentRequest = useRef<AbortController | null>(null);
-  const listRequest = useRef(0);
-  const detailSummaryRequest = useRef(0);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [selection, setSelection] = useState<{ opening: ConsortiumSelection; consortium: Consortium } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [filter, setFilter] = useState<FilterStatus>('ALL');
-
-  // Dialog states
-  const [createOpening, setCreateOpening] = useState<symbol | null>(null);
-  const [editOpening, setEditOpening] = useState<symbol | null>(null);
-  const currentCreateOpening = useRef<symbol | null>(null);
-  const currentEditOpening = useRef<symbol | null>(null);
-  const pendingCreates = useRef(new Set<symbol>());
-  const pendingEdits = useRef(new Set<string>());
-  const [creating, setCreating] = useState<symbol | null>(null);
-  const [editingIds, setEditingIds] = useState(new Set<string>());
-  const [showDeleteDialog, setShowDeleteDialog] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const deleteInFlight = useRef(false);
-  const [payConfirmation, setPayConfirmation] = useState<PayConfirmation | null>(null);
-  const currentConfirmation = useRef<PayConfirmation | null>(null);
-  const [submitting, setSubmitting] = useState<PayConfirmation | null>(null);
-  const pendingConsortiumPayments = useRef(new Set<string>());
-  const paidInSession = useRef(new Set<string>());
-
-  // Create form
-  const [createForm, setCreateForm] = useState({
-    description: '',
-    group: '',
-    quota: '',
-    administrator: '',
-    totalAmount: '',
-    monthlyPayment: '',
-    installmentCount: '',
-    startDate: new Date().toISOString().split('T')[0],
-    nextAssemblyDate: '',
-    categoryId: '',
-    accountId: '',
-  });
-
-  // Edit form
-  const [editForm, setEditForm] = useState({
-    id: '',
-    nextAssemblyDate: '',
-    assembliesAttended: '',
-  });
-
-  // Pay installment form
-  const [payForm, setPayForm] = useState<ConsortiumInstallmentPaymentDraft>({
-    paidDate: new Date().toISOString().split('T')[0],
-    notes: '',
-    assemblyDate: '',
-    assemblyResult: '',
-  });
-
-  // ── Data Fetching ───────────────────────────────────────────────
-  const fetchInstallmentsRef = useRef<(opening: ConsortiumSelection) => Promise<void>>(async () => {});
-
-  const fetchConsortiums = useCallback(async (opening?: ConsortiumSelection) => {
-    const request = ++listRequest.current;
-    if (opening) detailSummaryRequest.current = request;
-    if (!opening) setLoadError(false);
-    try {
-      const res = await fetch('/api/consortiums');
-      if (!res.ok) {
-        if (!opening && request === listRequest.current) setLoadError(true);
-        return;
-      }
-      const rows: Consortium[] = await res.json();
-      if (request === listRequest.current) setConsortiums(rows);
-      if (request === listRequest.current) setLoadError(false);
-      if (opening && request === detailSummaryRequest.current
-        && isCurrentConsortiumSelection(currentOpening.current, opening)) {
-        const updated = rows.find((row) => row.id === opening.consortiumId);
-        if (updated) setSelection({ opening, consortium: updated });
-      } else if (!opening && request === listRequest.current) {
-        const selectedId = useAppStore.getState().selectedConsortiumId;
-        if (selectedId) {
-          const target = rows.find((row) => row.id === selectedId);
-          useAppStore.getState().setSelectedConsortiumId(null);
-          if (target) {
-            const nextOpening = { consortiumId: target.id };
-            currentOpening.current = nextOpening;
-            setSelection({ opening: nextOpening, consortium: target });
-            void fetchInstallmentsRef.current(nextOpening);
-          }
-        }
-      }
-    } catch (e) {
-      console.error(e);
-      if (!opening && request === listRequest.current) setLoadError(true);
-    } finally {
-      if (request === listRequest.current) setLoading(false);
-    }
-  }, []);
-
-  const closePayDialog = useCallback(() => {
-    currentConfirmation.current = null;
-    setPayConfirmation(null);
-  }, []);
-
-  const fetchInstallments = useCallback(async (opening: ConsortiumSelection) => {
-    if (!isCurrentConsortiumSelection(currentOpening.current, opening)) return;
-    installmentRequest.current?.abort();
-    const request = new AbortController();
-    installmentRequest.current = request;
-    currentRows.current = null;
-    closePayDialog();
-    setInstallments([]);
-    setInstallmentLoad('loading');
-
-    let rows: ConsortiumInstallment[] | null = null;
-    try {
-      const res = await fetch(`/api/consortiums/installments?consortiumId=${encodeURIComponent(opening.consortiumId)}`,
-        { signal: request.signal });
-      if (res.ok) rows = readConsortiumInstallments(opening, await res.json());
-    } catch {
-      // Falha de rede ou JSON inválido: nenhuma parcela fica disponível.
-    }
-    if (request.signal.aborted || !isCurrentConsortiumSelection(currentOpening.current, opening)) return;
-    currentRows.current = rows;
-    setInstallments(rows ?? []);
-    setInstallmentLoad(rows ? 'ready' : 'error');
-  }, [closePayDialog]);
-  fetchInstallmentsRef.current = fetchInstallments;
-
-  const fetchCategories = useCallback(async () => {
-    try {
-      const res = await fetch('/api/categories');
-      if (res.ok) setCategories(await res.json());
-    } catch (e) {
-      console.error(e);
-    }
-  }, []);
-
-  const fetchAccounts = useCallback(async () => {
-    try {
-      const res = await fetch('/api/accounts');
-      if (res.ok) setAccounts(await res.json());
-    } catch (e) {
-      console.error(e);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchConsortiums();
-    fetchCategories();
-    fetchAccounts();
-    const unsubscribe = useAppStore.subscribe((state) => {
-      if (!state.selectedConsortiumId) return;
-      const targetId = state.selectedConsortiumId;
-      useAppStore.getState().setSelectedConsortiumId(null);
-      setConsortiums((current) => {
-        const match = current.find((c) => c.id === targetId);
-        if (match) {
-          const nextOpening = { consortiumId: match.id };
-          currentOpening.current = nextOpening;
-          setSelection({ opening: nextOpening, consortium: match });
-          void fetchInstallments(nextOpening);
-        }
-        return current;
-      });
-    });
-    return () => {
-      unsubscribe();
-      currentCreateOpening.current = null;
-      currentEditOpening.current = null;
-      currentOpening.current = null;
-      currentConfirmation.current = null;
-      currentRows.current = null;
-      installmentRequest.current?.abort();
-      listRequest.current++;
-    };
-  }, [fetchConsortiums, fetchCategories, fetchAccounts, fetchInstallments]);
-
-  // ── Computed Summary ────────────────────────────────────────────
-  const summary = useMemo(() => {
-    const totalEmConsortios = consortiums.reduce((sum, c) => sum + c.totalAmount, 0);
-    const totalPago = consortiums.reduce((sum, c) => sum + c.fundedAmount, 0);
-    const valorRestante = totalEmConsortios - totalPago;
-    const taxaProgresso = totalEmConsortios > 0 ? pct(totalPago, totalEmConsortios) : 0;
-    return { totalEmConsortios, totalPago, valorRestante, taxaProgresso };
-  }, [consortiums]);
-
-  // ── Filtered Consortiums ────────────────────────────────────────
-  const filteredConsortiums = useMemo(() => {
-    if (filter === 'ALL') return consortiums;
-    return consortiums.filter((c) => c.status === filter);
-  }, [consortiums, filter]);
-
-  // ── Actions ─────────────────────────────────────────────────────
-  const openConsortium = (c: Consortium) => {
-    closeCreateDialog();
-    closeEditDialog();
-    const opening = { consortiumId: c.id };
-    currentOpening.current = opening;
-    setSelection({ opening, consortium: c });
-    void fetchInstallments(opening);
-  };
-
-  const closeConsortium = () => {
-    closeEditDialog();
-    currentOpening.current = null;
-    currentRows.current = null;
-    installmentRequest.current?.abort();
-    closePayDialog();
-    setSelection(null);
-    setInstallments([]);
-    setInstallmentLoad('loading');
-  };
-
-  const closeCreateDialog = () => {
-    currentCreateOpening.current = null;
-    setCreateOpening(null);
-  };
-
-  const closeEditDialog = () => {
-    currentEditOpening.current = null;
-    setEditOpening(null);
-  };
-
-  const openCreateDialog = () => {
-    const opening = Symbol();
-    currentCreateOpening.current = opening;
-    setCreateForm({
-      description: '',
-      group: '',
-      quota: '',
-      administrator: '',
-      totalAmount: '',
-      monthlyPayment: '',
-      installmentCount: '',
-      startDate: new Date().toISOString().split('T')[0],
-      nextAssemblyDate: '',
-      categoryId: '',
-      accountId: '',
-    });
-    setCreateOpening(opening);
-  };
-
-  const openEditDialog = (c: Consortium) => {
-    const opening = Symbol();
-    currentEditOpening.current = opening;
-    setEditForm({
-      id: c.id,
-      nextAssemblyDate: assemblyDateForInput(c.nextAssemblyDate),
-      assembliesAttended: String(c.assembliesAttended),
-    });
-    setEditOpening(opening);
-  };
-
-  const openPayDialog = (opening: ConsortiumSelection, inst: ConsortiumInstallment, event: MouseEvent<HTMLButtonElement>) => {
-    const installment = findPayableConsortiumInstallment(currentOpening.current, opening, currentRows.current, inst.id);
-    if (!installment) return;
-    if (installment !== inst || pendingConsortiumPayments.current.has(opening.consortiumId) || paidInSession.current.has(installment.id)) return;
-    captureDialogFocus(event);
-    setPayForm({
-      paidDate: new Date().toISOString().split('T')[0],
-      notes: '',
-      assemblyDate: '',
-      assemblyResult: '',
-    });
-    const confirmation = { opening, installment };
-    currentConfirmation.current = confirmation;
-    setPayConfirmation(confirmation);
-  };
-
-  const createConsortium = async () => {
-    const opening = createOpening;
-    if (!opening || currentCreateOpening.current !== opening || pendingCreates.current.has(opening)) return;
-
-    const description = createForm.description.trim();
-    if (!description) {
-      toast.error(t('errors.descriptionRequired'));
-      return;
-    }
-    const totalAmount = Number(createForm.totalAmount);
-    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
-      toast.error(t('errors.totalPositive'));
-      return;
-    }
-    const monthlyPayment = Number(createForm.monthlyPayment);
-    if (!Number.isFinite(monthlyPayment) || monthlyPayment <= 0) {
-      toast.error(t('errors.monthlyPositive'));
-      return;
-    }
-    const installmentCount = Number(createForm.installmentCount);
-    if (!Number.isInteger(installmentCount) || installmentCount < 1) {
-      toast.error(t('errors.installmentCountInvalid'));
-      return;
-    }
-
-    pendingCreates.current.add(opening);
-    setCreating(opening);
-    try {
-      const body = {
-        description,
-        group: createForm.group,
-        quota: createForm.quota,
-        administrator: createForm.administrator,
-        totalAmount,
-        monthlyPayment,
-        installmentCount,
-        startDate: createForm.startDate || new Date().toISOString(),
-        nextAssemblyDate: createForm.nextAssemblyDate || null,
-        categoryId: createForm.categoryId || null,
-        accountId: createForm.accountId && createForm.accountId !== 'none' ? createForm.accountId : null,
-      };
-      const res = await fetch('/api/consortiums', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        if (currentCreateOpening.current === opening) toast.error(data?.error || t('errors.create'));
-        return;
-      }
-      if (currentCreateOpening.current === opening) {
-        toast.success(t('toast.created'));
-        closeCreateDialog();
-      }
-      void fetchConsortiums();
-    } catch {
-      if (currentCreateOpening.current === opening) toast.error(t('errors.create'));
-    } finally {
-      pendingCreates.current.delete(opening);
-      setCreating((current) => current === opening ? null : current);
-    }
-  };
-
-  const changeEditField = (field: keyof ConsortiumDraft, value: string) => {
-    setEditForm({ ...editForm, [field]: value });
-  };
-
-  const updateConsortium = async () => {
-    const opening = editOpening;
-    const id = editForm.id;
-    if (!opening || currentEditOpening.current !== opening || pendingEdits.current.has(id)) return;
-    pendingEdits.current.add(id);
-    setEditingIds(new Set(pendingEdits.current));
-    try {
-      const body = {
-        id,
-        nextAssemblyDate: editForm.nextAssemblyDate || null,
-        assembliesAttended: parseInt(editForm.assembliesAttended) || 0,
-      };
-      const res = await fetch('/api/consortiums', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        if (currentEditOpening.current === opening) toast.error(data.error || t('errors.update'));
-        return;
-      }
-      if (currentEditOpening.current === opening) {
-        toast.success(t('toast.updated'));
-        closeEditDialog();
-      }
-      const detailOpening = currentOpening.current;
-      void fetchConsortiums(detailOpening?.consortiumId === id ? detailOpening : undefined);
-    } catch {
-      if (currentEditOpening.current === opening) toast.error(t('errors.update'));
-    } finally {
-      pendingEdits.current.delete(id);
-      setEditingIds(new Set(pendingEdits.current));
-    }
-  };
-
-  const onDeleteDialogOpenChange = (open: boolean) => {
-    if (!open && !deleteInFlight.current) setShowDeleteDialog(null);
-  };
-
-  const confirmDelete = async (event: MouseEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    const id = showDeleteDialog;
-    if (!id || deleteInFlight.current) return;
-    deleteInFlight.current = true;
-    setDeleting(true);
-    const opening = selection?.opening;
-    const originAtConfirm = dialogOrigin.current;
-    try {
-      const res = await fetch('/api/consortiums', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-      if (!res.ok) {
-        toast.error(t('errors.delete'));
-        return;
-      }
-      toast.success(t('toast.deleted'));
-      if (dialogOrigin.current === originAtConfirm) dialogOrigin.current = null;
-      setShowDeleteDialog((current) => current === id ? null : current);
-      if (opening?.consortiumId === id && isCurrentConsortiumSelection(currentOpening.current, opening)) closeConsortium();
-      void fetchConsortiums();
-    } catch {
-      toast.error(t('errors.delete'));
-    } finally {
-      deleteInFlight.current = false;
-      setDeleting(false);
-    }
-  };
-
-  const changePayField = (field: keyof ConsortiumInstallmentPaymentDraft, value: string) => {
-    setPayForm((draft) => ({ ...draft, [field]: value }));
-  };
-
-  const markAsPaid = async () => {
-    const confirmation = payConfirmation;
-    if (!confirmation || currentConfirmation.current !== confirmation) return;
-    const { opening, installment: confirmed } = confirmation;
-    const installment = findPayableConsortiumInstallment(currentOpening.current, opening, currentRows.current, confirmed.id);
-    if (!installment) return;
-    if (installment !== confirmed || pendingConsortiumPayments.current.has(opening.consortiumId) || paidInSession.current.has(installment.id)) return;
-    pendingConsortiumPayments.current.add(opening.consortiumId);
-    setSubmitting(confirmation);
-
-    let succeeded = false;
-    try {
-      const body: Record<string, unknown> = {
-        installmentId: installment.id,
-        paidDate: payForm.paidDate || new Date().toISOString(),
-      };
-      if (payForm.notes) body.notes = payForm.notes;
-      if (payForm.assemblyDate) body.assemblyDate = payForm.assemblyDate;
-      if (payForm.assemblyResult) body.assemblyResult = payForm.assemblyResult;
-
-      const res = await fetch('/api/consortiums/installments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        if (currentConfirmation.current === confirmation) toast.error(data.error || t('errors.markPaid'));
-        return;
-      }
-      succeeded = true;
-      paidInSession.current.add(installment.id);
-      if (currentConfirmation.current === confirmation) toast.success(t('toast.installmentPaid'));
-    } catch {
-      if (currentConfirmation.current === confirmation) toast.error(t('errors.markPaidError'));
-    } finally {
-      // Releia sem reaproveitar a confirmação, inclusive após erro de resultado incerto.
-      const refresh = resolveConsortiumPaymentRefresh(currentOpening.current, opening, succeeded);
-      if (refresh.detail) void fetchInstallments(refresh.detail);
-      if (refresh.list) void fetchConsortiums(refresh.detail);
-      pendingConsortiumPayments.current.delete(opening.consortiumId);
-      setSubmitting((current) => current === confirmation ? null : current);
-    }
-  };
-
+  const request = useRef<AbortController | null>(null);
+  const [installments, setInstallments] = useState<ConsortiumInstallment[]>([]);
+  const [load, setLoad] = useState<Load>('loading');
+  const accounts = usePortfolioOptions('/api/accounts');
+  const categories = usePortfolioOptions('/api/categories');
+  const [create, setCreate] = useState(createDraft);
+  const [edit, setEdit] = useState<ConsortiumDraft>({ nextAssemblyDate: '', assembliesAttended: '' });
+  const [pay, setPay] = useState(paymentDraft);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const active = useRef<Dialog | null>(null);
   const dialogOrigin = useRef<HTMLButtonElement | null>(null);
   const detailOrigin = useRef<string | null>(null);
-  const captureDialogFocus = (event: MouseEvent<HTMLButtonElement>) => {
-    dialogOrigin.current = event.currentTarget;
-  };
-  const restoreDialogFocus = (event: Event) => {
-    const target = dialogOrigin.current?.isConnected
-      ? dialogOrigin.current
-      : document.getElementById("consortium-detail-title") ?? document.getElementById("consortium-create");
-    if (target) {
-      event.preventDefault();
-      target.focus();
+  const { focus, pending: pendingRef } = usePaymentFocus();
+  const { pending: isSending, ...writes } = useObligationWrites();
+  const editFocus = useConsortiumEditFocus(writes, dialog, active, selection?.opening ?? null, currentOpening);
+  const paid = useRef(new Set<string>());
+  const action = dialog ? writes.actions.get(dialog.key) : undefined;
+  const hide = useCallback(() => { active.current = null; setDialog(null); }, []);
+  const closeConsortium = useCallback(() => {
+    currentOpening.current = null; currentRows.current = null;
+    request.current?.abort(); pendingRef.current = false;
+    hide(); setSelection(null); setInstallments([]);
+  }, [hide, pendingRef]);
+  const reconcilePayment = useCallback((previous: Dialog | null, collection?: Promise<boolean>) => {
+    if (previous?.kind !== 'pay' || active.current !== previous || isSending(previous.key) || request.current) return;
+    // Falha de leitura não comprova que o filho deixou de existir ou já foi pago.
+    if (currentRows.current === null) return;
+    const updated = findPayableConsortiumInstallment(currentOpening.current, previous.opening, currentRows.current, previous.row.id);
+    if (!updated || !samePayment(previous.row, updated)) {
+      const rows = currentRows.current;
+      if (!previous.recoveringList) void Promise.resolve(collection ?? true).then(ok => {
+        if (ok && active.current === previous && currentRows.current === rows) hide();
+      });
+      return;
     }
-  };
-  const detailHeading = useCallback((node: HTMLHeadingElement | null) => {
-    if (node) node.focus();
-  }, []);
-  const listHeading = useCallback((node: HTMLHeadingElement | null) => {
-    if (node && detailOrigin.current) {
-      (document.getElementById(`consortium-open-${detailOrigin.current}`) || node).focus();
+    if (updated === previous.row) return;
+    active.current = { ...previous, row: updated };
+    setDialog(active.current);
+  }, [hide, isSending]);
+  const fetchInstallments = useCallback(async (opening: Opening, revalidate?: Dialog | null, collection?: Promise<boolean>) => {
+    if (!isCurrentConsortiumSelection(currentOpening.current, opening)) return false;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    currentRows.current = null; setInstallments([]); setLoad('loading');
+    let rows: ConsortiumInstallment[] | null = null;
+    try {
+      const res = await fetch(`/api/consortiums/installments?consortiumId=${encodeURIComponent(opening.consortiumId)}`, { signal: controller.signal });
+      if (res.ok) rows = readConsortiumInstallments(opening, await res.json());
+    } catch { /* Só publicar se a abertura ainda for a mesma. */ }
+    if (request.current !== controller || controller.signal.aborted || !isCurrentConsortiumSelection(currentOpening.current, opening)) return false;
+    request.current = null;
+    currentRows.current = rows; setInstallments(rows ?? []); setLoad(rows ? 'ready' : 'error');
+    // Publicar e reconciliar na mesma geração. Um GET abortado não decide sobre o rascunho.
+    if (revalidate) reconcilePayment(revalidate, collection);
+    if (rows) opening.intent?.consume();
+    return !!rows;
+  }, [reconcilePayment]);
+  const openConsortium = useCallback((c: Consortium, intent?: Intent) => {
+    const opening = { consortiumId: c.id, childId: intent?.childId, intent };
+    hide(); dialogOrigin.current = null; detailOrigin.current = c.id;
+    currentOpening.current = opening; pendingRef.current = intent?.childId != null;
+    setSelection({ opening, consortium: c }); void fetchInstallments(opening);
+  }, [fetchInstallments, hide, pendingRef]);
+  const refresh = useCallback((collection?: Promise<boolean>) => {
+    const opening = currentOpening.current;
+    if (!opening) return;
+    return fetchInstallments(opening, active.current, collection);
+  }, [fetchInstallments]);
+  const reconcile = useCallback((rows: Consortium[], only?: string) => {
+    const opening = currentOpening.current;
+    if (!opening || (only && opening.consortiumId !== only)) return;
+    const consortium = rows.find(c => c.id === opening.consortiumId);
+    if (consortium) setSelection({ opening, consortium });
+    else if (active.current?.kind !== 'pay' && active.current?.kind !== 'delete') closeConsortium();
+  }, [closeConsortium]);
+  const list = useObligationList<Consortium>('consortiums', openConsortium, closeConsortium, refresh, reconcile, writes.retryReads);
+  const proof = usePaymentProof(selection?.opening.consortiumId, installments, load === 'loading', list, refresh,
+    selection ? writes.actions.get(selection.opening.consortiumId) : undefined);
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (selection?.opening) { document.getElementById('consortium-detail-title')?.focus(); return; }
+    if (detailOrigin.current) {
+      (document.getElementById(`consortium-open-${detailOrigin.current}`) ?? document.getElementById('consortium-list-title'))?.focus();
       detailOrigin.current = null;
     }
-  }, []);
-
-  if (loading) {
-    return (
-      <section className="space-y-4" aria-busy="true">
-        <p role="status" className="text-sm text-muted-foreground">{t('loading')}</p>
-        <Skeleton className="motion-reduce:animate-none h-24 rounded-xl" />
-        <Skeleton className="motion-reduce:animate-none h-36 rounded-xl" />
-      </section>
-    );
-  }
-
-  if (selection) {
-    const { consortium: c, opening } = selection;
-    return (
-      <section className="min-w-0 space-y-6" aria-labelledby="consortium-detail-title">
-        <header className="space-y-3">
-          <Button variant="ghost" className="min-h-11 text-muted-foreground" onClick={closeConsortium}>
-            <ArrowLeft aria-hidden="true" /> {t('actions.backToConsortiums')}
-          </Button>
-          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-            <div className="min-w-0 space-y-2">
-              <h2 ref={detailHeading} tabIndex={-1} id="consortium-detail-title" className="break-words text-2xl font-semibold tracking-tight">{c.description}</h2>
-              <ConsortiumIdentity consortium={c} />
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="outline" className="min-h-11" onClick={(event) => { captureDialogFocus(event); openEditDialog(c); }}>
-                <Pencil aria-hidden="true" /> {t('actions.edit')}
-              </Button>
-              <Button variant="outline" className="min-h-11 text-destructive hover:text-destructive" onClick={(event) => { captureDialogFocus(event); setShowDeleteDialog(c.id); }}>
-                <Trash2 aria-hidden="true" /> {t('actions.delete')}
-              </Button>
-            </div>
-          </div>
-        </header>
-
-        <ConsortiumDetail key={c.id} consortium={c} installments={installments} installmentLoad={installmentLoad}
-          onPay={(inst, event) => openPayDialog(opening, inst, event)}
-        />
-
-          <ConsortiumEditor origin="detail" open={!!editOpening} draft={editForm} saving={editingIds.has(editForm.id)}
-            onFieldChange={changeEditField} onCancel={closeEditDialog} onSave={updateConsortium} onCloseAutoFocus={restoreDialogFocus} />
-
-          <ConsortiumInstallmentPayment
-            open={!!payConfirmation}
-            installment={payConfirmation?.installment ?? null}
-            form={payForm}
-            submitting={!payConfirmation || submitting === payConfirmation}
-            onFieldChange={changePayField}
-            onCancel={closePayDialog}
-            onConfirm={markAsPaid}
-            onCloseAutoFocus={restoreDialogFocus}
-          />
-
-          <ConsortiumDeleteConfirmation context={{ origin: 'detail', description: c.description }} open={!!showDeleteDialog} deleting={deleting}
-            onOpenChange={onDeleteDialogOpenChange} onConfirm={confirmDelete} onCloseAutoFocus={restoreDialogFocus} />
-      </section>
-    );
-  }
-
-  // ── List View ───────────────────────────────────────────────────
-  return (
-    <section className="min-w-0 space-y-6" aria-labelledby="consortium-list-title">
-      <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-        <div>
-          <h2 id="consortium-list-title" ref={listHeading} tabIndex={-1} className="text-2xl font-semibold tracking-tight">{t('title')}</h2>
-          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
-        </div>
-        <Button id="consortium-create" className="min-h-11 self-start sm:self-auto" onClick={(event) => { captureDialogFocus(event); openCreateDialog(); }}>
-          <Plus aria-hidden="true" /> {t('actions.newConsortium')}
-        </Button>
-      </header>
-      <dl aria-label={t('summary.ariaLabel')} className="grid grid-cols-2 gap-x-4 gap-y-3 border-y border-border px-2 py-4 sm:grid-cols-4">
-        <ConsortiumDatum label={t('summary.totalInConsortiums')} value={currencyFmt(summary.totalEmConsortios, locale)} />
-        <ConsortiumDatum label={t('summary.totalPaid')} value={currencyFmt(summary.totalPago, locale)} />
-        <ConsortiumDatum label={t('summary.remainingAmount')} value={currencyFmt(summary.valorRestante, locale)} />
-        <ConsortiumDatum label={t('summary.overallProgress')} value={`${summary.taxaProgresso}%`} />
-      </dl>
-      <section aria-labelledby="consortium-records-title" className="space-y-3">
-        <h3 id="consortium-records-title" className="text-base font-semibold">{t('list.title')}</h3>
-        <Tabs value={filter} onValueChange={(v) => setFilter(v as FilterStatus)}>
-          <TabsList aria-label={t('filters.ariaLabel')} className="h-auto max-w-full flex-wrap justify-start gap-1 p-1">
-            {CONSORTIUM_FILTER_TABS.map((status) => (
-              <TabsTrigger key={status} className="min-h-10" value={status}>{t(`filters.${status}`)}</TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-        <p role="status" className="text-xs text-muted-foreground">{t('list.showingCount', { shown: filteredConsortiums.length, total: consortiums.length })}</p>
-        {loadError && consortiums.length === 0 ? (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-4">
-            <p role="alert" className="text-sm text-muted-foreground">{t('errors.loadList')}</p>
-            <Button variant="outline" size="sm" className="min-h-9" onClick={() => { setLoading(true); void fetchConsortiums(); }}>
-              <RefreshCw aria-hidden="true" className="size-3.5" />
-              {t('actions.retry')}
-            </Button>
-          </div>
-        ) : filteredConsortiums.length === 0 ? (
-          <EmptyState icon={Building2}
-            title={filter === "ALL" ? t('list.emptyAllTitle') : t('list.emptyFilteredTitle')}
-            subtitle={filter === "ALL" ? t('list.emptyAllSubtitle') : t('list.emptyFilteredSubtitle')}
-          />
-        ) : (
-          <ul aria-label={t('list.ariaLabel')} className="divide-y divide-border rounded-xl border border-border bg-card">
-            {filteredConsortiums.map((c) => (
-              <ConsortiumRow key={c.id} consortium={c}
-                onOpen={() => { detailOrigin.current = c.id; openConsortium(c); }}
-                onEdit={(event) => { captureDialogFocus(event); openEditDialog(c); }}
-                onDelete={(event) => { captureDialogFocus(event); setShowDeleteDialog(c.id); }}
-              />
-            ))}
-          </ul>
-        )}
-      </section>
-
-        {/* Create Consortium Dialog */}
-        <FinanceFormDialogShell
-          open={!!createOpening}
-          onOpenChange={(open) => { if (!open) closeCreateDialog(); }}
-          onCloseAutoFocus={restoreDialogFocus}
-          closeLabel={t('createDialog.closeLabel')}
-          contentClassName="max-h-[85dvh] overflow-y-auto"
-          title={t('createDialog.title')}
-          description={t('createDialog.description')}
-          footer={
-            <>
-              <Button variant="outline" onClick={closeCreateDialog}>
-                {t('createDialog.cancel')}
-              </Button>
-              <Button
-                onClick={createConsortium} disabled={createOpening !== null && creating === createOpening}
-              >
-                {t('createDialog.submit')}
-              </Button>
-            </>
-          }
-        >
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="sm:col-span-2">
-                  <Label htmlFor="consortium-description">{t('createDialog.descriptionLabel')}</Label>
-                  <Input id="consortium-description"
-                    value={createForm.description}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, description: e.target.value })
-                    }
-                    placeholder={t('createDialog.descriptionPlaceholder')}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="consortium-group">{t('createDialog.groupLabel')}</Label>
-                  <Input id="consortium-group"
-                    value={createForm.group}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, group: e.target.value })
-                    }
-                    placeholder={t('createDialog.groupPlaceholder')}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="consortium-quota">{t('createDialog.quotaLabel')}</Label>
-                  <Input id="consortium-quota"
-                    value={createForm.quota}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, quota: e.target.value })
-                    }
-                    placeholder={t('createDialog.quotaPlaceholder')}
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <Label htmlFor="consortium-administrator">{t('createDialog.administratorLabel')}</Label>
-                  <Input id="consortium-administrator"
-                    value={createForm.administrator}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, administrator: e.target.value })
-                    }
-                    placeholder={t('createDialog.administratorPlaceholder')}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="consortium-total-amount">{t('createDialog.totalAmountLabel')}</Label>
-                  <Input id="consortium-total-amount"
-                    type="number"
-                    step="0.01"
-                    value={createForm.totalAmount}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, totalAmount: e.target.value })
-                    }
-                    placeholder={t('createDialog.decimalPlaceholder')}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="consortium-monthly-payment">{t('createDialog.monthlyPaymentLabel')}</Label>
-                  <Input id="consortium-monthly-payment"
-                    type="number"
-                    step="0.01"
-                    value={createForm.monthlyPayment}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, monthlyPayment: e.target.value })
-                    }
-                    placeholder={t('createDialog.decimalPlaceholder')}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="consortium-installment-count">{t('createDialog.installmentCountLabel')}</Label>
-                  <Input id="consortium-installment-count"
-                    type="number"
-                    value={createForm.installmentCount}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, installmentCount: e.target.value })
-                    }
-                    placeholder={t('createDialog.installmentCountPlaceholder')}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="consortium-start-date">{t('createDialog.startDateLabel')}</Label>
-                  <Input id="consortium-start-date"
-                    type="date"
-                    value={createForm.startDate}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, startDate: e.target.value })
-                    }
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="consortium-next-assembly">{t('createDialog.nextAssemblyLabel')}</Label>
-                  <Input id="consortium-next-assembly"
-                    type="date"
-                    value={createForm.nextAssemblyDate}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, nextAssemblyDate: e.target.value })
-                    }
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="consortium-category">{t('createDialog.categoryLabel')}</Label>
-                  <Select
-                    value={createForm.categoryId}
-                    onValueChange={(v) =>
-                      setCreateForm({ ...createForm, categoryId: v })
-                    }
-                  >
-                    <SelectTrigger id="consortium-category" className="w-full">
-                      <SelectValue placeholder={t('createDialog.categoryPlaceholder')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {categories.map((cat) => (
-                        <SelectItem key={cat.id} value={cat.id}>
-                          {cat.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div>
-                  <Label htmlFor="consortium-account">{t('createDialog.accountLabel')}</Label>
-                  <Select
-                    value={createForm.accountId || 'none'}
-                    onValueChange={(v) =>
-                      setCreateForm({ ...createForm, accountId: v === 'none' ? '' : v })
-                    }
-                  >
-                    <SelectTrigger id="consortium-account" className="w-full">
-                      <SelectValue placeholder={t('createDialog.accountNone')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">{t('createDialog.accountNone')}</SelectItem>
-                      {accounts.map((acc) => (
-                        <SelectItem key={acc.id} value={acc.id}>
-                          {acc.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </div>
-        </FinanceFormDialogShell>
-
-        <ConsortiumEditor origin="list" open={!!editOpening} draft={editForm} saving={editingIds.has(editForm.id)}
-          onFieldChange={changeEditField} onCancel={closeEditDialog} onSave={updateConsortium} onCloseAutoFocus={restoreDialogFocus} />
-
-        <ConsortiumDeleteConfirmation context={{ origin: 'list' }} open={!!showDeleteDialog} deleting={deleting}
-          onOpenChange={onDeleteDialogOpenChange} onConfirm={confirmDelete} onCloseAutoFocus={restoreDialogFocus} />
-    </section>
-  );
-}
-
-function ConsortiumDatum({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="mt-1 break-words font-mono text-sm font-semibold tabular-nums">{value}</dd>
-    </div>
-  );
+  }, [selection?.opening]);
+  const restore = (event: Event) => {
+    event.preventDefault();
+    const origin = dialogOrigin.current;
+    if (origin?.isConnected && !origin.matches?.(':disabled')) origin.focus();
+    else (document.getElementById('consortium-detail-title') ?? document.getElementById('consortium-create'))?.focus();
+  };
+  const show = (event: Trigger, next: Dialog) => {
+    const trigger = event.currentTarget;
+    const available = () => currentOpening.current === (selection?.opening ?? null)
+      && (next.kind === 'create' || !list.error) && (next.kind !== 'edit' || list.isValid())
+      && (next.kind !== 'pay' || (!writes.busy(next.key) && !!currentRows.current?.includes(next.row)));
+    editFocus.open(next, trigger, available, () => {
+      list.dismiss(); dialogOrigin.current = trigger; active.current = next; setDialog(next);
+      if (next.kind === 'create') setCreate(createDraft());
+      if (next.kind === 'edit') setEdit(next.original);
+      if (next.kind === 'pay') setPay(paymentDraft());
+    });
+  };
+  const openEdit = (event: Trigger, c: Consortium) => show(event, { kind: 'edit', key: c.id, original: {
+    description: c.description, group: c.group, quota: c.quota, administrator: c.administrator,
+    nextAssemblyDate: c.nextAssemblyDate?.slice(0, 10) ?? '', assembliesAttended: String(c.assembliesAttended),
+  } });
+  const openDelete = (event: Trigger, c: Consortium) => show(event, { kind: 'delete', key: c.id, description: c.description });
+  const openPayDialog = (inst: ConsortiumInstallment, event: Trigger) => {
+    const opening = selection?.opening;
+    if (!opening || !inst || proof.blocked || (opening.childId != null && inst.id !== opening.childId)) return;
+    const installment = findPayableConsortiumInstallment(currentOpening.current, opening, currentRows.current, inst.id);
+    if (!installment || installment !== inst || paid.current.has(inst.id)) return;
+    show(event, { kind: 'pay', key: opening.consortiumId, row: installment, opening });
+  };
+  const current = () => !!dialog && active.current === dialog && (dialog.kind !== 'edit' || editFocus.isCurrent());
+  const originalParent = list.rows.find(row => row.id === dialog?.key);
+  const listIssue = useDialogListFeedback(list.error, !originalParent || (dialog?.kind === 'pay' && load === 'ready'
+    && !installments.includes(dialog.row)), list.reading, async () => {
+    if (!dialog || !current() || writes.busy(dialog.key)) return;
+    if (dialog.kind === 'pay') {
+      active.current = { ...dialog, recoveringList: true }; setDialog(active.current);
+      await Promise.all([list.read(), refresh()]);
+    } else await list.read();
+  });
+  const cancel = () => {
+    if (!dialog || !current() || isSending(dialog.key)) return;
+    if ((dialog.kind === 'pay' || dialog.kind === 'delete') && selection && !originalParent) closeConsortium();
+    else hide();
+  };
+  const readAfter = async (id: string, opening?: Opening) => {
+    const target = opening && resolveConsortiumPaymentRefresh(currentOpening.current, opening, true).detail;
+    const reload = list.refreshing.current;
+    const ok = await (reload ? list.follow(reload.list, target ? reload.detail : true)
+      : list.follow(list.read(id), target ? fetchInstallments(target) : true));
+    if (ok && current()) hide();
+    return ok;
+  };
+  const createConsortium = async () => {
+    if (dialog?.kind !== 'create' || !current() || !useAppStore.getState().showValues) return;
+    const description = create.description.trim();
+    const totalAmount = parseQuietAmount(create.totalAmount, dialog.locale);
+    const monthlyPayment = parseQuietAmount(create.monthlyPayment, dialog.locale);
+    const installmentCount = Number(create.installmentCount);
+    if (!description) { toast.error(t('errors.descriptionRequired')); return; }
+    if (!totalAmount) { toast.error(t('errors.totalPositive')); return; }
+    if (!monthlyPayment) { toast.error(t('errors.monthlyPositive')); return; }
+    if (!scheduleEnd(create.startDate, installmentCount, true)) { toast.error(t('errors.installmentCountInvalid')); return; }
+    const data = { ...create, description, totalAmount, monthlyPayment, installmentCount, nextAssemblyDate: create.nextAssemblyDate || null,
+      categoryId: create.categoryId || null, accountId: create.accountId || null };
+    await writes.send(dialog.key, { isCurrent: current, write: () => writeObligation('/api/consortiums', 'POST', data),
+      onConfirmed() { hide(); toast.success(t('toast.created')); }, read: () => readAfter('create') }, t('errors.create'));
+  };
+  const updateConsortium = async () => {
+    if (dialog?.kind !== 'edit' || !current() || !useAppStore.getState().showValues) return;
+    const { original, key } = dialog;
+    const data: Record<string, string | number | null> = { id: key };
+    for (const field of ['description','group','quota','administrator'] as const) {
+      if (edit[field] !== original[field]) data[field] = edit[field]?.trim() ?? '';
+    }
+    if (data.description === '') { toast.error(t('errors.descriptionRequired')); return; }
+    if (edit.nextAssemblyDate !== original.nextAssemblyDate) {
+      if (edit.nextAssemblyDate && !validDay(edit.nextAssemblyDate)) { toast.error(t('errors.update')); return; }
+      data.nextAssemblyDate = edit.nextAssemblyDate || null;
+    }
+    if (edit.assembliesAttended !== original.assembliesAttended) {
+      if (!/^\d+$/.test(edit.assembliesAttended) || Number(edit.assembliesAttended) > 2147483647) { toast.error(t('quiet.invalidCount')); return; }
+      data.assembliesAttended = Number(edit.assembliesAttended);
+    }
+    if (Object.keys(data).length === 1) { hide(); return; }
+    editFocus.submitted(key);
+    await writes.send(key, { isCurrent: current, write: () => writeObligation('/api/consortiums', 'PUT', data),
+      onConfirmed() { hide(); toast.success(t('toast.updated')); }, read: () => readAfter(key) }, t('errors.update'));
+  };
+  const confirmDelete = async (event: Trigger) => {
+    event.preventDefault();
+    if (dialog?.kind !== 'delete' || listIssue || !list.isValid() || !current() || !useAppStore.getState().showValues) return;
+    const id = dialog.key;
+    await writes.send(id, { isCurrent: current, write: () => writeObligation('/api/consortiums', 'DELETE', { id }),
+      onConfirmed() { dialogOrigin.current = null; detailOrigin.current = null; closeConsortium(); toast.success(t('toast.deleted')); },
+      read: () => readAfter(id) }, t('errors.delete'));
+  };
+  const markAsPaid = async () => {
+    if (dialog?.kind !== 'pay' || listIssue || !list.isValid() || !current() || !useAppStore.getState().showValues || !validPayment(pay)) return;
+    const { opening, row, key } = dialog;
+    const installment = findPayableConsortiumInstallment(currentOpening.current, opening, currentRows.current, row.id);
+    if (installment !== row || paid.current.has(row.id) || (opening.childId != null && row.id !== opening.childId)) return;
+    const body = { installmentId: installment.id, paidDate: pay.paidDate, ...(pay.notes && { notes: pay.notes }),
+      ...(pay.assemblyDate && { assemblyDate: pay.assemblyDate }), ...(pay.assemblyResult && { assemblyResult: pay.assemblyResult }) };
+    const status = await writes.send(key, { isCurrent: current, async write() {
+        const response = await writeObligation('/api/consortiums/installments', 'POST', body);
+        if (response.ok && response.status !== 202) {
+          paid.current.add(row.id);
+          proof.confirm(key, row.id);
+        }
+        return response;
+      },
+      onConfirmed() { hide(); toast.success(t('toast.installmentPaid')); },
+      async read() {
+        if (!paid.current.has(row.id)) return readAfter(key, opening);
+        const target = currentOpening.current;
+        if (target?.consortiumId === key && !list.refreshing.current) void fetchInstallments(target);
+        return list.follow(list.read(key), true);
+      } }, t('errors.markPaidError'));
+    if (status === 'rejected') reconcilePayment(dialog);
+  };
+  const total = list.rows.reduce((n, c) => n + c.totalAmount, 0);
+  const funded = list.rows.reduce((n, c) => n + c.fundedAmount, 0);
+  const query = normalizeSearchText(filters.search.trim());
+  const rows = list.rows.filter(c => (!filters.tab || c.status === filters.tab)
+    && normalizeSearchText([c.description, c.group, c.quota, c.administrator, c.category?.name].join(' ')).includes(query));
+  rows.sort((a,b) => filters.sort === 'name' ? a.description.localeCompare(b.description, locale)
+    : filters.sort === 'amount' ? b.totalAmount - a.totalAmount : byNext(a,b));
+  const c = selection?.consortium;
+  const feedback = editFocus.feedback(writes.feedback(showValues ? dialog?.key : undefined, list.rows.length > 0));
+  const listError = list.error && !writes.recovering && <div role="alert">{t('errors.loadList')} {list.hasReading && shared('feedback.lastReading')}
+    <Button variant="link" onClick={() => void list.read()}>{t('actions.retry')}</Button></div>;
+  const createBlocked = Array.from(writes.actions).some(([key, state]) => typeof key === 'symbol' && state.status !== 'pending' && locked(state));
+  const saving = action?.status === 'pending';
+  const fields = (['description','group','quota','administrator','totalAmount','monthlyPayment','installmentCount','startDate','nextAssemblyDate'] as const);
+  const fieldIds = ['description','group','quota','administrator','total-amount','monthly-payment','installment-count','start-date','next-assembly'];
+  return <>
+    {c && selection ? <section className="quiet-panel min-w-0 space-y-4" aria-labelledby="consortium-detail-title">
+      <Button variant="ghost" data-quiet-focus="consortium-back" onClick={list.back}><ArrowLeft /> {t('actions.backToConsortiums')}</Button>
+      <QuietHeading id="consortium-detail-title" title={showValues ? c.description : maskQuietText(c.description)} description={<ConsortiumIdentity consortium={c} />} />
+      {feedback}
+      {proof.feedback}
+      {!proof.blocked && listError}
+      <ConsortiumDetail key={`${c.id}-${selection.opening.childId ?? ''}`} consortium={c} installments={installments} installmentLoad={load}
+        focus={focus} childId={selection.opening.childId} onPay={openPayDialog} busy={list.error || proof.blocked || locked(writes.actions.get(c.id))}
+        onRetry={dialog ? undefined : () => refresh()} />
+      <div className="quiet-actions justify-between border-t pt-3">
+        <Button variant="outline" aria-disabled={list.error || locked(writes.actions.get(c.id))} className="aria-disabled:opacity-50"
+          data-quiet-focus="consortium-edit" onClick={event => openEdit(event,c)}><Pencil /> {t('actions.edit')}</Button>
+        <Button variant="ghost" disabled={list.error} className="text-destructive" data-quiet-focus="consortium-delete" onClick={event => openDelete(event,c)}><Trash2 /> {t('actions.delete')}</Button>
+      </div>
+    </section> : <section onChangeCapture={capture} aria-labelledby="consortium-list-title">
+      <QuietHeading id="consortium-list-title" title={t('title')} description={t('subtitle')} actions={
+        <Button id="consortium-create" disabled={createBlocked} data-quiet-focus="consortium-create" onClick={event => show(event, { kind: 'create', key: Symbol(), locale })}>
+          <Plus /> {t('actions.newConsortium')}</Button>} />
+      {feedback}
+      {list.missing && <p role="alert">{t('quiet.notFound')}</p>}
+      {list.loading && <div role="status">{t('loading')}<Skeleton className="h-24" /></div>}
+      {listError}
+      {list.hasReading && (list.rows.length > 0 || (!list.error && !writes.recovering)) && <>
+        <QuietStrip label={t('summary.ariaLabel')}>
+          <FinanceMetric variant="compact" kind="currency" label={t('quiet.value')} value={currencyFmt(total,locale)} />
+          <FinanceMetric variant="compact" kind="currency" label={t('quiet.registered')} value={currencyFmt(funded,locale)} caption={total > 0 ? `${rateFmt(funded / total * 100, locale, 1)}%` : undefined} />
+          <FinanceMetric variant="compact" kind="currency" label={t('quiet.difference')} value={currencyFmt(total - funded,locale)} caption={t('quiet.basis')} />
+        </QuietStrip>
+        <QuietFilters {...panel} {...search} label={t('quiet.search')} tab={filters.tab} onTabChange={tab => change({ ...filters, tab })}
+          onPanelOpen={() => { editFocus.invalidate(); panel.onPanelOpen?.(); }}
+          tabs={CONSORTIUM_FILTER_TABS.map(tab => ({ value: tab === 'ALL' ? '' : tab, label: t(`filters.${tab}`) }))}
+          count={rows.length} total={list.rows.length} onClear={() => change(defaultFilters)} />
+        {rows.length ? <ConsortiumTable rows={rows} actions={record => <ConsortiumRow consortium={record} disabled={list.error || locked(writes.actions.get(record.id))} onOpen={() => list.select(record)}
+          onEdit={event => openEdit(event, record)} onDelete={event => openDelete(event, record)} />} /> :
+          <p role="status">{list.rows.length ? t('list.emptyFilteredTitle') : `${t('list.emptyAllTitle')}. ${t('list.emptyAllSubtitle')}`}</p>}
+      </>}
+    </section>}
+    {showValues && dialog?.kind === 'create' && <FinanceFormDialogShell open pending={saving} rejected={action?.status === 'rejected'}
+      onOpenChange={v => { if (!v) cancel(); }} onCloseAutoFocus={restore} closeLabel={t('createDialog.closeLabel')}
+      title={t('createDialog.title')} description={t('createDialog.description')} footer={<>
+        <Button variant="outline" onClick={cancel}>{t('createDialog.cancel')}</Button>
+        <Button onClick={createConsortium} disabled={locked(action)}>{t('createDialog.submit')}</Button></>}>
+      {action && !saving && <QuietFeedback {...action} />}
+      <div className="grid gap-4 sm:grid-cols-2">
+        {fields.map((field, index) => {
+          const id = `consortium-${fieldIds[index]}`;
+          const money = field === 'totalAmount' || field === 'monthlyPayment';
+          return <div key={field} className={field === 'description' ? 'sm:col-span-2' : undefined}>
+            <Label htmlFor={id}>{t(`createDialog.${field === 'nextAssemblyDate' ? 'nextAssembly' : field}Label`)}</Label>
+            <Input id={id} value={create[field]} type={field.endsWith('Date') ? 'date' : field === 'installmentCount' ? 'number' : 'text'}
+              inputMode={money ? 'decimal' : undefined} placeholder={money ? t('createDialog.decimalPlaceholder') : undefined}
+              onChange={event => { const value = event.target.value; setCreate(prev => ({ ...prev, [field]: value })); }} />
+          </div>;
+        })}
+        {(['accountId','categoryId'] as const).map(field => {
+          const id = field === 'accountId' ? 'consortium-account' : 'consortium-category';
+          const options = field === 'accountId' ? accounts : categories;
+          return <div key={field} className="grid content-start gap-1 text-sm">
+            <Label htmlFor={id}>{t(field === 'accountId' ? 'createDialog.accountLabel' : 'createDialog.categoryLabel')}</Label>
+            <select id={id} className="rounded-md border bg-background px-2" value={create[field]} disabled={!options.rows.length}
+              onChange={event => setCreate({ ...create, [field]: event.target.value })}>
+              <option value="">{shared('noneOption')}</option>
+              {options.rows.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+            {options.notice}
+          </div>;
+        })}
+      </div>
+      <SchedulePreview consortium {...create} monthly={create.monthlyPayment} inputLocale={dialog.locale} />
+    </FinanceFormDialogShell>}
+    {showValues && dialog?.kind === 'edit' && <ConsortiumEditor open origin={c ? 'detail' : 'list'} draft={edit} saving={saving} action={editFocus.editorAction(action)}
+      onFieldChange={editFocus.fieldChange(setEdit)} onCancel={cancel} onSave={updateConsortium} onCloseAutoFocus={editFocus.restore} />}
+    {showValues && dialog?.kind === 'delete' && <ConsortiumDeleteConfirmation open context={{ origin: c ? 'detail' : 'list', description: dialog.description }}
+      listFeedback={!locked(action) && listIssue}
+      deleting={saving} action={action} onOpenChange={v => { if (!v) cancel(); }} onConfirm={confirmDelete} onCloseAutoFocus={restore} />}
+    {showValues && dialog?.kind === 'pay' && <ConsortiumInstallmentPayment open refreshing={load !== 'ready' || !installments.includes(dialog.row)}
+      listFeedback={!locked(action) && listIssue}
+      retryDetail={load === 'error' ? () => {
+        if (current() && !writes.busy(dialog.key) && !request.current && currentRows.current === null) refresh();
+      } : undefined}
+      parent={c?.description} installment={dialog.row} form={pay}
+      submitting={saving} action={action} onFieldChange={(field, value) => setPay(prev => ({ ...prev, [field]: value }))}
+      onCancel={cancel} onConfirm={markAsPaid} onCloseAutoFocus={restore} />}
+  </>;
 }
 
 function ConsortiumIdentity({ consortium: c }: { consortium: Consortium }) {
   const t = useSafeTranslations('consortiums');
-  const statusLabels = useMemo(() => buildStatusBadgeLabels(CONSORTIUM_STATUS_META, t), [t]);
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <StatusBadge status={c.status} labels={statusLabels} />
-      {c.group && <span className="break-words">{t('list.group', { group: c.group })}</span>}
-      {c.quota && <span className="break-words">{t('list.quota', { quota: c.quota })}</span>}
-    </div>
-  );
+  const { showValues } = useQuietPrivacy();
+  const { group, quota } = consortiumIdentity(c.group, c.quota);
+  const text = [group && t('list.group', { group }), quota && t('list.quota', { quota })].filter(Boolean).join(' · ');
+  return <p className="wrap-anywhere text-xs text-muted-foreground">{showValues ? text : maskQuietText(text)}</p>;
 }
 
 function ConsortiumProgress({ consortium: c }: { consortium: Consortium }) {
   const t = useSafeTranslations('consortiums');
   const locale = useSafeLocale();
-  const progress = pct(c.fundedAmount, c.totalAmount);
-  const barValue = Math.min(100, Math.max(0, progress));
-  return (
-    <div className="min-w-0 space-y-1.5">
-      <div className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground">
-        <span>{t('progress.label')}</span>
-        <span className="font-mono text-foreground tabular-nums">{progress}%</span>
-      </div>
-      <div role="progressbar" aria-label={t('progress.ariaLabel', { description: c.description })} aria-valuenow={barValue}
-        aria-valuetext={t('progress.valueText', { percent: progress, funded: currencyFmt(c.fundedAmount, locale), total: currencyFmt(c.totalAmount, locale) })} className="h-1.5 rounded-full bg-muted">
-        <div className="h-full rounded-full bg-primary" style={{ width: `${barValue}%` }} />
-      </div>
-    </div>
-  );
+  const value = c.totalAmount > 0 ? 100 * c.fundedAmount / c.totalAmount : 0;
+  const percent = rateFmt(value, locale, 1);
+  const label = t('progress.valueText', { percent, funded: currencyFmt(c.fundedAmount, locale), total: currencyFmt(c.totalAmount, locale) });
+  return <QuietSensitive><div className="space-y-1">
+    <QuietAmount value={c.fundedAmount} />
+    <FinanceProgress value={value} label={t('quiet.progress', { description: c.description })} showHeader={false} valueText={label} />
+    <p className="text-xs text-muted-foreground">{percent}% · <QuietAmount value={c.totalAmount} /></p>
+  </div></QuietSensitive>;
 }
 
-export function ConsortiumRow({ consortium: c, onOpen, onEdit, onDelete }: {
-  consortium: Consortium;
-  onOpen: () => void;
-  onEdit: (event: MouseEvent<HTMLButtonElement>) => void;
-  onDelete: (event: MouseEvent<HTMLButtonElement>) => void;
+export function ConsortiumTable({ rows, actions }: { rows: Consortium[]; actions: (row: Consortium) => React.ReactNode }) {
+  const t = useSafeTranslations('consortiums');
+  const locale = useSafeLocale();
+  const { showValues } = useQuietPrivacy();
+  const labels = buildStatusBadgeLabels(CONSORTIUM_STATUS_META, t);
+  return <QuietTable rows={rows} rowKey={c => c.id} label={t('list.ariaLabel')} columns={[
+    { key: 'name', label: t('quiet.name'), render: c => <div className="flex items-center gap-2"><Building2 className="size-4 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 wrap-anywhere"><strong>{showValues ? c.description : maskQuietText(c.description)}</strong><ConsortiumIdentity consortium={c} /></div></div> },
+    { key: 'status', label: t('quiet.status'), render: c => <StatusBadge status={c.status} labels={labels} /> },
+    { key: 'paid', label: t('quiet.registered'), sensitive: true, render: c => <ConsortiumProgress consortium={c} /> },
+    { key: 'due', label: t('quiet.next'), render: c => <NextPayment next={c.nextInstallment} /> },
+    { key: 'assembly', label: t('quiet.assembly'), render: c => c.nextAssemblyDate ? formatCivilDate(c.nextAssemblyDate, locale) : t('quiet.notSet') },
+    { key: 'action', label: t('quiet.action'), align: 'end', render: actions },
+  ]} />;
+}
+
+export function ConsortiumRow({ consortium: c, disabled, onOpen, onEdit, onDelete }: {
+  disabled?: boolean;
+  consortium: Consortium; onOpen: () => void; onEdit: (event: Trigger) => void; onDelete: (event: Trigger) => void;
+}) {
+  const t = useSafeTranslations('consortiums');
+  const { showValues } = useQuietPrivacy();
+  const description = showValues ? c.description : maskQuietText(c.description);
+  return <div className="quiet-actions">
+    <Button id={`consortium-open-${c.id}`} data-quiet-focus={`consortium-open-${c.id}`} variant="link" className="px-0"
+      aria-label={t('actions.openAriaLabel', { description })} onClick={onOpen}>{t('quiet.view')}<ChevronRight /></Button>
+    <details><summary className="inline-flex min-h-11 cursor-pointer items-center px-2" aria-label={t('quiet.more', { description })}><MoreHorizontal /></summary>
+      <div className="quiet-actions">
+        <Button variant="ghost" aria-disabled={disabled} className="aria-disabled:opacity-50" data-quiet-focus={`consortium-edit-${c.id}`}
+          aria-label={t('actions.editAriaLabel', { description })} onClick={event => { if (!disabled) onEdit(event); }}><Pencil />{t('actions.edit')}</Button>
+        <Button variant="ghost" disabled={disabled} className="text-destructive" data-quiet-focus={`consortium-delete-${c.id}`} aria-label={t('actions.deleteAriaLabel', { description })} onClick={onDelete}><Trash2 />{t('actions.delete')}</Button>
+      </div>
+    </details>
+  </div>;
+}
+
+export function ConsortiumDetail({ consortium: c, installments, installmentLoad = 'ready', onPay, childId, focus, busy, onRetry }: {
+  consortium: Consortium; installments: ConsortiumInstallment[]; installmentLoad?: Load; childId?: string; busy?: boolean;
+  focus?: (node: HTMLElement | null) => void; onRetry?: () => void; onPay: (row: ConsortiumInstallment, event: Trigger) => void;
 }) {
   const t = useSafeTranslations('consortiums');
   const locale = useSafeLocale();
-  return (
-    <li className="grid min-w-0 gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)_auto] lg:items-center">
-      <div className="min-w-0 space-y-1.5">
-        <Button id={`consortium-open-${c.id}`} variant="ghost" className="h-auto min-h-11 max-w-full justify-start whitespace-normal px-2 text-left"
-          aria-label={t('actions.openAriaLabel', { description: c.description })} onClick={onOpen}>
-          <span className="min-w-0 break-words font-semibold">{c.description}</span><ChevronRight aria-hidden="true" />
-        </Button>
-        <ConsortiumIdentity consortium={c} />
-        {c.administrator && <p className="break-words text-xs text-muted-foreground">{c.administrator}</p>}
-      </div>
-      <div className="min-w-0 space-y-2">
-        <ConsortiumProgress consortium={c} />
-        <p className="break-words text-xs text-muted-foreground">
-          {t.rich('list.paidInstallmentsMonthly', {
-            paid: c.paidInstallments,
-            total: c.installmentCount,
-            monthly: currencyFmt(c.monthlyPayment, locale),
-            mono: (chunks) => <span className="font-mono tabular-nums">{chunks}</span>,
-          })}
-        </p>
-        {c.nextAssemblyDate && <p className="text-xs text-muted-foreground">{t('list.nextAssembly', { date: formatAssemblyDate(c.nextAssemblyDate, locale) })}</p>}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" className="min-h-11" aria-label={t('actions.editAriaLabel', { description: c.description })} onClick={onEdit}><Pencil aria-hidden="true" /> {t('actions.edit')}</Button>
-        <Button variant="outline" className="min-h-11 text-destructive hover:text-destructive" aria-label={t('actions.deleteAriaLabel', { description: c.description })} onClick={onDelete}><Trash2 aria-hidden="true" /> {t('actions.delete')}</Button>
-      </div>
-    </li>
-  );
-}
-type InstallmentEntryFilter = 'ALL' | 'PENDING' | 'PAID';
-
-export function ConsortiumDetail({ consortium: c, installments, installmentLoad = 'ready', onPay }: {
-  consortium: Consortium;
-  installments: ConsortiumInstallment[];
-  installmentLoad?: InstallmentLoad;
-  onPay: (installment: ConsortiumInstallment, event: MouseEvent<HTMLButtonElement>) => void;
-}) {
-  const t = useSafeTranslations('consortiums');
-  const locale = useSafeLocale();
-  const [entryFilter, setEntryFilter] = useState<InstallmentEntryFilter>('ALL');
-  const pendingJumpIdRef = useRef<string | null>(null);
-  const entryRefs = useRef(new Map<string, HTMLLIElement>());
-  const payButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const installmentStatusLabels = useMemo(
-    () => buildStatusBadgeLabels(CONSORTIUM_INSTALLMENT_STATUS_META, t),
-    [t],
-  );
-  const rows = useMemo(
-    () => (installmentLoad === 'ready' && installments.every((row) => row.consortiumId === c.id) ? installments : []),
-    [installmentLoad, installments, c.id],
-  );
-  const filteredRows = useMemo(() => {
-    if (entryFilter === 'PENDING') {
-      return rows.filter((inst) => inst.status === 'PENDING' || inst.status === 'OVERDUE');
-    }
-    if (entryFilter === 'PAID') {
-      return rows.filter((inst) => inst.status === 'PAID');
-    }
-    return rows;
-  }, [rows, entryFilter]);
-  const firstOpenInstallment = useMemo(
-    () => rows.find((inst) => inst.status === 'PENDING' || inst.status === 'OVERDUE'),
-    [rows],
-  );
-
-  const focusPendingEntry = useCallback((targetId: string) => {
-    const rowEl = entryRefs.current.get(targetId);
-    const actionEl = payButtonRefs.current.get(targetId);
-    if (!rowEl && !actionEl) return false;
-    const prefersReducedMotion = typeof window !== 'undefined'
-      && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-    rowEl?.scrollIntoView?.({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'center' });
-    if (actionEl && !actionEl.disabled) {
-      actionEl.focus();
-    } else {
-      rowEl?.focus();
-    }
-    return true;
-  }, []);
-
+  const [filter, setFilter] = useState('ALL');
+  const jump = useRef(false);
+  const ready = installmentLoad === 'ready' && installments.every(row => row.consortiumId === c.id);
+  const rows = ready ? installments : [];
+  const next = firstOpen(rows, c.nextInstallment);
+  const selected = childId != null ? rows.find(row => row.id === childId) : c.nextInstallment === null ? undefined : next;
+  const paid = rows.filter(r => r.status === 'PAID');
+  const amount = paid.reduce((sum, row) => sum + row.amount, 0);
+  const filtered = filter === 'PAID' ? paid : filter === 'PENDING' ? rows.filter(r => r.status !== 'PAID') : rows;
+  const labels = buildStatusBadgeLabels(CONSORTIUM_INSTALLMENT_STATUS_META,t);
   useEffect(() => {
-    const targetId = pendingJumpIdRef.current;
-    if (!targetId) return;
-    if (focusPendingEntry(targetId)) {
-      pendingJumpIdRef.current = null;
-    }
-  }, [entryFilter, filteredRows, focusPendingEntry]);
-
-  const jumpToNextPending = () => {
-    if (!firstOpenInstallment) return;
-    if (entryFilter === 'PAID') {
-      pendingJumpIdRef.current = firstOpenInstallment.id;
-      setEntryFilter('ALL');
-      return;
-    }
-    pendingJumpIdRef.current = null;
-    focusPendingEntry(firstOpenInstallment.id);
-  };
-
-  return (
-    <>
-      <div className="space-y-3">
-        <dl aria-label={t('detail.summaryAriaLabel')} className="grid grid-cols-2 gap-x-4 gap-y-3 border-y border-border px-2 py-4 sm:grid-cols-4">
-          <ConsortiumDatum label={t('detail.totalAmount')} value={currencyFmt(c.totalAmount, locale)} />
-          <ConsortiumDatum label={t('detail.fundedAmount')} value={currencyFmt(c.fundedAmount, locale)} />
-          <ConsortiumDatum label={t('detail.monthlyPayment')} value={currencyFmt(c.monthlyPayment, locale)} />
-          <ConsortiumDatum label={t('detail.paidInstallments')} value={`${c.paidInstallments}/${c.installmentCount}`} />
-        </dl>
-        <ConsortiumProgress consortium={c} />
-      </div>
-
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(14rem,0.45fr)]">
-        <section aria-labelledby="consortium-installments" className="min-w-0 rounded-xl border border-border bg-card">
-          <header className="px-4 py-3">
-            <h3 id="consortium-installments" className="text-base font-semibold">{t('detail.installmentsTitle')}</h3>
-            <p className="text-sm text-muted-foreground">
-              {t('detail.paidOf', { paid: rows.filter((i) => i.status === 'PAID').length, total: c.installmentCount })}
-            </p>
-          </header>
-          {installmentLoad === 'loading' ? (
-            <p role="status" className="border-t border-border px-4 py-6 text-sm text-muted-foreground">{t('loadingInstallments')}</p>
-          ) : installmentLoad === 'error' ? (
-            <p role="status" className="border-t border-border px-4 py-6 text-sm text-muted-foreground">{t('errors.loadInstallments')}</p>
-          ) : rows.length === 0 ? (
-            <p className="border-t border-border px-4 py-6 text-sm text-muted-foreground">{t('detail.emptyInstallments')}</p>
-          ) : (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3">
-                <div role="group" aria-label={t('detail.installmentFilters.ariaLabel')} className="flex flex-wrap gap-2">
-                  {(['ALL', 'PENDING', 'PAID'] as const).map((status) => (
-                    <Button
-                      key={status}
-                      type="button"
-                      variant={entryFilter === status ? 'secondary' : 'outline'}
-                      className="min-h-11"
-                      aria-pressed={entryFilter === status}
-                      onClick={() => setEntryFilter(status)}
-                    >
-                      {t(`detail.installmentFilters.${status}`)}
-                    </Button>
-                  ))}
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="min-h-11"
-                  disabled={!firstOpenInstallment}
-                  onClick={jumpToNextPending}
-                >
-                  {t('actions.jumpToNextPending')}
-                </Button>
-              </div>
-              {filteredRows.length === 0 ? (
-                <p className="border-t border-border px-4 py-6 text-sm text-muted-foreground">{t('detail.emptyFilteredInstallments')}</p>
-              ) : (
-                <ul aria-label={t('detail.installmentsAriaLabel')} className="divide-y divide-border border-t border-border">
-                  {filteredRows.map((inst) => (
-                    <li
-                      key={inst.id}
-                      tabIndex={-1}
-                      ref={(node) => {
-                        if (node) entryRefs.current.set(inst.id, node);
-                        else entryRefs.current.delete(inst.id);
-                      }}
-                      className="grid min-w-0 gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start"
-                    >
-                      <div className="min-w-0 space-y-1 break-words">
-                        <p className="text-sm font-semibold">{t('detail.installmentLabel', { number: inst.number })}</p>
-                        <p className="text-xs text-muted-foreground">{t('detail.dueDate', { date: dateFmt(inst.dueDate, locale) })}</p>
-                        {inst.paidDate && <p className="text-xs text-muted-foreground">{t('detail.paidOn', { date: dateFmt(inst.paidDate, locale) })}</p>}
-                        {inst.notes && <p className="text-xs text-muted-foreground">{inst.notes}</p>}
-                      </div>
-                      <div className="flex min-w-0 flex-wrap items-center gap-2 sm:justify-end">
-                        <StatusBadge status={inst.status} labels={installmentStatusLabels} />
-                        <span className="font-mono text-sm font-semibold tabular-nums">{currencyFmt(inst.amount, locale)}</span>
-                        {(inst.status === 'PENDING' || inst.status === 'OVERDUE') && (
-                          <Button
-                            ref={(node) => {
-                              if (node) payButtonRefs.current.set(inst.id, node);
-                              else payButtonRefs.current.delete(inst.id);
-                            }}
-                            variant="outline"
-                            className="min-h-11"
-                            aria-label={t('actions.markPaidAriaLabel', { number: inst.number })}
-                            onClick={(event) => onPay(inst, event)}
-                          >
-                            <CheckCircle2 aria-hidden="true" /> {t('actions.markPaid')}
-                          </Button>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          )}
-        </section>
-        <section aria-labelledby="consortium-assemblies" className="min-w-0 rounded-xl border border-border bg-card p-4">
-          <h3 id="consortium-assemblies" className="text-base font-semibold">{t('detail.assembliesTitle')}</h3>
-          <dl className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-1">
-            <ConsortiumDatum label={t('detail.assembliesAttended')} value={String(c.assembliesAttended)} />
-            <ConsortiumDatum label={t('detail.nextAssembly')} value={c.nextAssemblyDate ? formatAssemblyDate(c.nextAssemblyDate, locale) : t('detail.notScheduled')} />
-            <ConsortiumDatum label={t('detail.administrator')} value={c.administrator || "—"} />
-            <ConsortiumDatum label={t('detail.startDate')} value={dateFmt(c.startDate, locale)} />
-          </dl>
-        </section>
-      </div>
-    </>
-  );
+    if (jump.current && next) { jump.current = false; document.getElementById(`group-entry-${next.id}`)?.focus(); }
+  }, [filter, next]);
+  return <>
+    <StatusBadge status={c.status} labels={buildStatusBadgeLabels(CONSORTIUM_STATUS_META,t)} />
+    <QuietStrip label={t('detail.summaryAriaLabel')}>
+      <div className="quiet-metric"><dt>{t('quiet.registered')}</dt><dd><ConsortiumProgress consortium={c} /></dd></div>
+      <FinanceMetric variant="compact" kind="currency" label={t('quiet.paid')} value={ready ? currencyFmt(amount, locale) : '—'} />
+      <div className="quiet-metric"><dt>{t('detail.paidInstallments')}</dt><dd className="font-mono">{c.paidInstallments}/{c.installmentCount}</dd></div>
+      <FinanceMetric variant="compact" kind="currency" label={t('detail.monthlyPayment')} value={currencyFmt(c.monthlyPayment, locale)} />
+    </QuietStrip>
+    {ready && Math.round(amount * 100) !== Math.round(c.fundedAmount * 100) && <QuietSensitive fallback={null}>
+      <p className="text-sm text-muted-foreground">{t('quiet.mismatch')} <QuietAmount value={c.fundedAmount - amount} signed /></p>
+    </QuietSensitive>}
+    <dl className="grid gap-3 rounded-xl border bg-card p-4 text-sm sm:grid-cols-2">
+      <div><dt>{t('detail.nextAssembly')}</dt><dd>{c.nextAssemblyDate ? formatCivilDate(c.nextAssemblyDate,locale) : t('quiet.notSet')}</dd></div>
+      <div><dt>{t('detail.assembliesAttended')}</dt><dd>{numberFmt(c.assembliesAttended,locale)}</dd></div>
+      <div><dt>{t('detail.administrator')}</dt><dd className="wrap-anywhere"><QuietSensitive>{c.administrator || '—'}</QuietSensitive></dd></div>
+      <div><dt>{t('detail.startDate')}</dt><dd>{dateFmt(c.startDate,locale)}</dd></div>
+    </dl>
+    {!ready ? installmentLoad === 'loading' ? <p role="status">{t('loadingInstallments')}</p> :
+      <div role="alert">{t('errors.loadInstallments')}{!busy && onRetry && <Button variant="link" onClick={onRetry}>{t('actions.retry')}</Button>}</div> : <>
+      <SelectedPayment childId={childId} count={c.installmentCount} row={selected} focus={focus} disabled={busy} onPay={event => selected && onPay(selected,event)} />
+      <details><summary className="cursor-pointer py-3 font-medium">{t('quiet.agenda')}</summary>
+        <div role="group" aria-label={t('detail.installmentFilters.ariaLabel')} className="quiet-actions py-2">
+          {(['ALL','PENDING','PAID'] as const).map(tab => <Button key={tab} aria-pressed={filter === tab} variant={filter === tab ? 'secondary' : 'ghost'}
+            onClick={() => setFilter(tab)}>{t(`detail.installmentFilters.${tab}`)}</Button>)}
+          <Button disabled={!next} variant="outline" onClick={() => {
+            if (filter === 'ALL') document.getElementById(`group-entry-${next?.id}`)?.focus();
+            else { jump.current = true; setFilter('ALL'); }
+          }}>{t('actions.jumpToNextPending')}</Button>
+        </div>
+        <p className="text-sm text-muted-foreground">{t('detail.paidOf', { paid: paid.length, total: c.installmentCount })}</p>
+        {!filtered.length && <p>{t(rows.length ? 'detail.emptyFilteredInstallments' : 'detail.emptyInstallments')}</p>}
+        <ul aria-label={t('detail.installmentsAriaLabel')} className="divide-y rounded-xl border bg-card">{filtered.map(row => {
+          const days = dueDay(new Date(row.dueDate)) - localDay(new Date());
+          const active = c.isActive && ['ACTIVE','CONTEMPLATED'].includes(c.status);
+          const status = row.status === 'PAID' ? 'PAID' : active && days < 0 ? 'OVERDUE' : 'PENDING';
+          return <li key={row.id} tabIndex={-1} id={`group-entry-${row.id}`} className="quiet-row flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
+            <div className="min-w-0 wrap-anywhere"><strong>{t('detail.installmentLabel',{ number: row.number })}</strong>
+              <p>{t('detail.dueDate', { date: dateFmt(row.dueDate,locale) })}</p>
+              {row.paidDate && <p>{t('detail.paidOn', { date: dateFmt(row.paidDate,locale) })}</p>}
+              {row.assemblyDate && <p>{t('payment.assemblyDateLabel')}: {dateFmt(row.assemblyDate,locale)}</p>}
+              <QuietSensitive fallback={null}>{row.notes && <p>{row.notes}</p>}{row.assemblyResult && <p>{row.assemblyResult}</p>}</QuietSensitive></div>
+            {status === 'PENDING' && active && days === 0 ? t('quiet.today') : <StatusBadge status={status} labels={labels} />}
+            <QuietAmount value={row.amount} />
+            {status !== 'PAID' && childId == null && <Button variant="outline" disabled={busy} data-quiet-focus={`consortium-pay-${row.id}`}
+              aria-label={t('actions.markPaidAriaLabel', { number: row.number })} onClick={event => onPay(row,event)}>{t('actions.markPaid')}</Button>}
+          </li>;
+        })}</ul>
+      </details>
+    </>}
+  </>;
 }

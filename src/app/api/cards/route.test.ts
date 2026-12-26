@@ -8,6 +8,7 @@ import { NextRequest } from "next/server";
 describe("POST, PUT e DELETE /api/cards - validação JSON e domínio", () => {
   let tempDir: string;
   let localDb: PrismaClient;
+  let GET: typeof import("./route").GET;
   let POST: typeof import("./route").POST;
   let PUT: typeof import("./route").PUT;
   let DELETE: typeof import("./route").DELETE;
@@ -21,8 +22,11 @@ describe("POST, PUT e DELETE /api/cards - validação JSON e domínio", () => {
       `CREATE TABLE "Card" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "type" TEXT NOT NULL DEFAULT 'CREDIT', "brand" TEXT NOT NULL DEFAULT 'VISA', "lastFourDigits" TEXT NOT NULL, "creditLimit" REAL NOT NULL DEFAULT 0, "currentBalance" REAL NOT NULL DEFAULT 0, "closingDay" INTEGER NOT NULL DEFAULT 1, "dueDay" INTEGER NOT NULL DEFAULT 10, "color" TEXT NOT NULL DEFAULT '#8b5cf6', "flag" TEXT NOT NULL DEFAULT '', "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`
     );
 
+    for (const table of ["Transaction", "Purchase", "RecurringTransaction", "InstallmentPlan"]) {
+      await localDb.$executeRawUnsafe(`CREATE TABLE "${table}" (id TEXT PRIMARY KEY, cardId TEXT REFERENCES Card(id) ON DELETE SET NULL)`);
+    }
     mock.module("@/lib/db", () => ({ db: localDb }));
-    ({ POST, PUT, DELETE } = await import("./route"));
+    ({ GET, POST, PUT, DELETE } = await import("./route"));
   });
 
   beforeEach(async () => {
@@ -44,6 +48,14 @@ describe("POST, PUT e DELETE /api/cards - validação JSON e domínio", () => {
   afterAll(async () => {
     await localDb?.$disconnect();
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("GET informa vínculos do cartão além do histórico de compras", async () => {
+    await localDb.$executeRaw`INSERT INTO InstallmentPlan (id, cardId) VALUES ('plan', 'card-1')`;
+    const response = await GET();
+    expect(response.status).toBe(200);
+    const [row] = await response.json();
+    expect(row._count).toEqual({ transactions: 0, purchases: 0, recurringTransactions: 0, installmentPlans: 1 });
   });
 
   test("POST, PUT e DELETE retornam HTTP 400 para JSON malformado", async () => {

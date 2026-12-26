@@ -88,7 +88,7 @@ export function currentTransactionAnalytics(
   return settled?.request === request ? settled.result : { status: 'loading' };
 }
 
-export function TransactionAnalytics({ showValues = true }: { showValues?: boolean } = {}) {
+export function TransactionAnalytics({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
   const locale = useSafeLocale();
   const [request, setRequest] = useState<TransactionAnalyticsRequest>({ typeFilter: 'ALL' });
   const [settled, setSettled] = useState<TransactionAnalyticsResult | null>(null);
@@ -106,7 +106,7 @@ export function TransactionAnalytics({ showValues = true }: { showValues?: boole
     const controller = new AbortController();
     void requestTransactionAnalytics(request, controller.signal, setSettled);
     return () => controller.abort();
-  }, [request, locale]);
+  }, [request, locale, refreshCounter]);
 
   return (
     <TransactionAnalyticsContent

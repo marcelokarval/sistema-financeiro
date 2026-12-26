@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { toLocalCivilDateKey } from "@/lib/api-validation";
+import { bahiaToday } from "@/lib/recurring-calendar";
+import { readTransactionSnapshot, recurringMonthRange, transactionDayWhere } from "@/lib/transaction-day";
 import {
   apiErrorResponse,
   formatServerCurrencyBRL,
@@ -28,6 +31,19 @@ export async function GET(request?: NextRequest) {
     const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
     const daysElapsed = now.getDate(); // 1-indexed, so today = days elapsed
     const daysRemaining = daysInMonth - daysElapsed;
+    const localCutoffDay = toLocalCivilDateKey(now);
+    const recurringCutoffDay = bahiaToday(now);
+    const activeMonthKey = localCutoffDay.slice(0, 7);
+    const recurringMonth = recurringCutoffDay.slice(0, 7);
+    const recurringRange = recurringMonthRange(recurringMonth, 0);
+    const sameMonth = activeMonthKey === recurringMonth;
+    const legacyMonth = { gte: monthStart, lte: monthEnd };
+    const legacyToday = { gte: todayStart, lte: todayEnd };
+    const activeRange = sameMonth ? transactionDayWhere({ civil: recurringRange, legacy: legacyMonth })
+      : { recurringOrigin: { is: null }, date: legacyMonth };
+    const todayRange = sameMonth ? transactionDayWhere({ civil: { gte: recurringCutoffDay, lte: recurringCutoffDay }, legacy: legacyToday })
+      : { recurringOrigin: { is: null }, date: legacyToday };
+    const scope = { type: { in: ["INCOME", "EXPENSE"] } };
 
     // Parallel fetch: current month transactions + purchases + today's expenses
     const [
@@ -36,37 +52,43 @@ export async function GET(request?: NextRequest) {
       monthPurchases,
       todayExpenseTxns,
       todayPurchases,
-    ] = await Promise.all([
+      otherMonthTotals,
+    ] = await readTransactionSnapshot(db, scope, tx => Promise.all([
       // Current month INCOME transactions
-      db.transaction.aggregate({
-        where: { type: "INCOME", date: { gte: monthStart, lte: monthEnd } },
+      tx.transaction.aggregate({
+        where: { AND: [{ type: "INCOME" }, activeRange] },
         _sum: { amount: true },
       }),
       // Current month EXPENSE transactions
-      db.transaction.aggregate({
-        where: { type: "EXPENSE", date: { gte: monthStart, lte: monthEnd } },
+      tx.transaction.aggregate({
+        where: { AND: [{ type: "EXPENSE" }, activeRange] },
         _sum: { amount: true },
       }),
       // Current month purchases (all are expenses)
-      db.purchase.aggregate({
-        where: { date: { gte: monthStart, lte: monthEnd } },
+      tx.purchase.aggregate({
+        where: { date: legacyMonth },
         _sum: { totalAmount: true },
       }),
       // Today's EXPENSE transactions
-      db.transaction.aggregate({
-        where: { type: "EXPENSE", date: { gte: todayStart, lte: todayEnd } },
+      tx.transaction.aggregate({
+        where: { AND: [{ type: "EXPENSE" }, todayRange] },
         _sum: { amount: true },
       }),
       // Today's purchases
-      db.purchase.aggregate({
-        where: { date: { gte: todayStart, lte: todayEnd } },
+      tx.purchase.aggregate({
+        where: { date: legacyToday },
         _sum: { totalAmount: true },
       }),
-    ]);
+      sameMonth ? null : tx.transaction.groupBy({
+        by: ["type"], where: { ...scope, recurringOrigin: { is: { financialDay: recurringRange } } }, _sum: { amount: true },
+      }),
+    ]));
 
     const income = monthIncomeTxns._sum.amount || 0;
     const totalExpenses = (monthExpenseTxns._sum.amount || 0) + (monthPurchases._sum.totalAmount || 0);
     const todaySpending = (todayExpenseTxns._sum.amount || 0) + (todayPurchases._sum.totalAmount || 0);
+    const otherIncome = otherMonthTotals?.find(row => row.type === "INCOME")?._sum.amount ?? 0;
+    const otherExpense = otherMonthTotals?.find(row => row.type === "EXPENSE")?._sum.amount ?? 0;
 
     // Core metrics
     const currentMonthSavings = income - totalExpenses;
@@ -133,6 +155,10 @@ export async function GET(request?: NextRequest) {
     ];
 
     return NextResponse.json({
+      activeMonthKey,
+      localCutoffDay,
+      recurringCutoffDay,
+      otherMonth: sameMonth ? null : { monthKey: recurringMonth, income: otherIncome, expense: otherExpense, savings: otherIncome - otherExpense },
       currentMonthSavings,
       dailyAverageExpense,
       projectedMonthExpense,

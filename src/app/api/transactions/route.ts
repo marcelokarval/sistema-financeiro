@@ -7,6 +7,14 @@ import {
   parseJsonBodyLocalized,
   parsePositiveFiniteNumber,
 } from "@/lib/api-validation";
+import { parseCivilDay, recurringPostingDate } from "@/lib/recurring-calendar";
+import {
+  assertValidRecurringDays,
+  transactionDayBoundary,
+  transactionDayWhere,
+  transactionOrigin,
+  withTransactionDay,
+} from "@/lib/transaction-day";
 import {
   apiErrorResponse,
   apiSuccessMessage,
@@ -23,6 +31,30 @@ class TransactionDomainError extends Error {
   ) {
     super(message);
   }
+}
+
+async function readMutableTransaction(
+  tx: Prisma.TransactionClient,
+  id: string,
+  locale: SupportedLocale,
+  requestedType?: string
+) {
+  const existing = await tx.transaction.findUnique({ where: { id } });
+  if (!existing) {
+    throw new TransactionDomainError(
+      "NOT_FOUND",
+      translateApiMessage(locale, "crud.transactions.notFound"),
+      404
+    );
+  }
+  if (existing.type === "TRANSFER" || requestedType === "TRANSFER") {
+    throw new TransactionDomainError(
+      "TRANSFER_PROTECTED",
+      translateApiMessage(locale, "crud.transactions.transferProtected"),
+      409
+    );
+  }
+  return existing;
 }
 
 async function validateTransactionRefs(
@@ -91,56 +123,40 @@ export async function GET(request: NextRequest) {
     const from = searchParams.get("from");
     const to = searchParams.get("to");
 
-    const where: Prisma.TransactionWhereInput = {};
+    const scope: Prisma.TransactionWhereInput = {};
 
-    if (accountId) where.accountId = accountId;
-    if (cardId) where.cardId = cardId;
-    if (type) where.type = type;
-    if (categoryId) where.categoryId = categoryId;
-    if (from !== null || to !== null) {
-      where.date = {};
-      if (from !== null) {
-        const fromDate = parseCivilDateStart(from);
-        if (!fromDate) {
-          return apiErrorResponse(
-            "VALIDATION_ERROR",
-            translateApiMessage(locale, "errors.invalidStartDate"),
-            400
-          );
-        }
-        where.date.gte = fromDate;
-      }
-      if (to !== null) {
-        const toDate = parseCivilDateEnd(to);
-        if (!toDate) {
-          return apiErrorResponse(
-            "VALIDATION_ERROR",
-            translateApiMessage(locale, "errors.invalidEndDate"),
-            400
-          );
-        }
-        where.date.lte = toDate;
-      }
-      if (where.date.gte && where.date.lte && where.date.gte > where.date.lte) {
-        return apiErrorResponse(
-          "VALIDATION_ERROR",
-          translateApiMessage(locale, "errors.invalidDateRange"),
-          400
-        );
-      }
+    if (accountId) scope.accountId = accountId;
+    if (cardId) scope.cardId = cardId;
+    if (type) scope.type = type;
+    if (categoryId) scope.categoryId = categoryId;
+    const gte = from === null ? null : parseCivilDateStart(from);
+    const lte = to === null ? null : parseCivilDateEnd(to);
+    const firstDay = from !== null && gte ? transactionDayBoundary(from, gte) : null;
+    const lastDay = to !== null && lte ? transactionDayBoundary(to, lte) : null;
+    if (from !== null && !firstDay) {
+      return apiErrorResponse("VALIDATION_ERROR", translateApiMessage(locale, "errors.invalidStartDate"), 400);
+    }
+    if (to !== null && !lastDay) {
+      return apiErrorResponse("VALIDATION_ERROR", translateApiMessage(locale, "errors.invalidEndDate"), 400);
+    }
+    if ((gte && lte && gte > lte) || (firstDay && lastDay && firstDay > lastDay)) {
+      return apiErrorResponse("VALIDATION_ERROR", translateApiMessage(locale, "errors.invalidDateRange"), 400);
     }
 
-    const transactions = await db.transaction.findMany({
-      where,
-      orderBy: { date: "desc" },
-      include: {
-        category: true,
-        account: true,
-        card: true,
-      },
+    const range = gte || lte ? transactionDayWhere({
+      civil: { gte: firstDay ?? undefined, lte: lastDay ?? undefined },
+      legacy: { gte: gte ?? undefined, lte: lte ?? undefined },
+    }) : undefined;
+    const transactions = await db.$transaction(async tx => {
+      await assertValidRecurringDays(tx, scope);
+      return tx.transaction.findMany({
+        where: range ? { AND: [scope, range] } : scope,
+        orderBy: { date: "desc" },
+        include: { category: true, account: true, card: true, recurringOrigin: transactionOrigin },
+      });
     });
 
-    return NextResponse.json(transactions);
+    return NextResponse.json(transactions.map(withTransactionDay));
   } catch (error) {
     console.error("Error fetching transactions:", error);
     return apiErrorResponse(
@@ -262,7 +278,7 @@ export async function POST(request: NextRequest) {
       return created;
     });
 
-    return NextResponse.json(transaction, { status: 201 });
+    return NextResponse.json(withTransactionDay(transaction), { status: 201 });
   } catch (error) {
     if (error instanceof TransactionDomainError) {
       return apiErrorResponse(error.code, error.message, error.status);
@@ -334,39 +350,23 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    let parsedPutDate: Date | undefined;
+    let legacyDate: Date | undefined;
     if (date !== undefined) {
-      if (date === null) {
-        parsedPutDate = new Date();
-      } else if (typeof date !== "string") {
-        return apiErrorResponse(
-          "VALIDATION_ERROR",
-          translateApiMessage(locale, "crud.transactions.invalidDate"),
-          400
-        );
-      } else {
-        const parsed = parseCivilDateStart(date);
-        if (!parsed) {
-          return apiErrorResponse(
-            "VALIDATION_ERROR",
-            translateApiMessage(locale, "crud.transactions.invalidDate"),
-            400
-          );
-        }
-        parsedPutDate = parsed;
+      const parsed = date === null ? new Date() : typeof date === "string" ? parseCivilDateStart(date) : null;
+      if (!parsed) {
+        return apiErrorResponse("VALIDATION_ERROR", translateApiMessage(locale, "crud.transactions.invalidDate"), 400);
       }
+      legacyDate = parsed;
     }
 
     const transaction = await db.$transaction(async (tx) => {
-      const existing = await tx.transaction.findUnique({ where: { id } });
-      if (!existing) {
-        throw new TransactionDomainError(
-          "NOT_FOUND",
-          translateApiMessage(locale, "crud.transactions.notFound"),
-          404
-        );
+      const existing = await readMutableTransaction(tx, id, locale, type);
+      const origin = await tx.recurringOccurrence.findUnique({ where: { liveTransactionId: id }, ...transactionOrigin });
+      const financialDay = origin && date !== undefined ? parseCivilDay(date) : null;
+      if (origin && date !== undefined && !financialDay) {
+        throw new TransactionDomainError("VALIDATION_ERROR", translateApiMessage(locale, "crud.transactions.invalidDate"), 400);
       }
-
+      const parsedPutDate = financialDay ? recurringPostingDate(financialDay) : legacyDate;
       const newType = type ?? existing.type;
       const categoryToValidate = categoryId === undefined && newType !== existing.type ? existing.categoryId : categoryId;
       await validateTransactionRefs(
@@ -414,13 +414,13 @@ export async function PUT(request: NextRequest) {
       }
 
       // Load the included account only after both sides of the reconciliation.
-      return tx.transaction.update({
+      const updated = await tx.transaction.update({
         where: { id },
         data: {
           ...(type !== undefined && { type }),
           ...(parsedPutAmount !== undefined && { amount: parsedPutAmount }),
           ...(description !== undefined && { description: description.trim() }),
-          ...(parsedPutDate !== undefined && { date: parsedPutDate }),
+          ...(parsedPutDate && { date: parsedPutDate }),
           ...(notes !== undefined && typeof notes === "string" && { notes }),
           ...(categoryId !== undefined && { categoryId: categoryId || null }),
           ...(accountId !== undefined && { accountId: accountId || null }),
@@ -432,6 +432,10 @@ export async function PUT(request: NextRequest) {
           card: true,
         },
       });
+      const updatedOrigin = financialDay
+        ? await tx.recurringOccurrence.update({ where: { liveTransactionId: id }, data: { financialDay }, ...transactionOrigin })
+        : origin;
+      return withTransactionDay({ ...updated, recurringOrigin: updatedOrigin });
     });
 
     return NextResponse.json(transaction);
@@ -486,16 +490,8 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const existing = await db.transaction.findUnique({ where: { id } });
-    if (!existing) {
-      return apiErrorResponse(
-        "NOT_FOUND",
-        translateApiMessage(locale, "crud.transactions.notFound"),
-        404
-      );
-    }
-
     await db.$transaction(async (tx) => {
+      const existing = await readMutableTransaction(tx, id, locale);
       // Revert the balance change if account is involved
       if (existing.accountId && existing.amount) {
         if (existing.type === "INCOME") {
@@ -518,6 +514,9 @@ export async function DELETE(request: NextRequest) {
       translateApiMessage(locale, "crud.transactions.deleted")
     );
   } catch (error) {
+    if (error instanceof TransactionDomainError) {
+      return apiErrorResponse(error.code, error.message, error.status);
+    }
     console.error("Error deleting transaction:", error);
     return apiErrorResponse(
       "INTERNAL_ERROR",

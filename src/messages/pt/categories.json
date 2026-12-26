@@ -1,7 +1,7 @@
 {
   "eyebrow": "Movimentação",
   "title": "Categorias",
-  "subtitle": "Organize suas receitas e despesas.",
+  "subtitle": "Organize receitas, despesas e seus vínculos.",
   "loading": "Carregando categorias…",
   "actions": {
     "newCategory": "Nova categoria",
@@ -48,9 +48,44 @@
     "editAria": "Editar categoria: {name}",
     "deleteAria": "Excluir categoria: {name}"
   },
+  "filters": {
+    "search": "Buscar em Categorias",
+    "sort": "Ordenar",
+    "default": "Ordem padrão",
+    "name": "Nome",
+    "usage": "Maior uso",
+    "basis": "Uso = transações + compras, em todo o histórico.",
+    "noResults": "Nenhuma categoria corresponde aos filtros."
+  },
+  "links": {
+    "category": "Categoria",
+    "action": "Ação",
+    "open": "Vínculos",
+    "openAria": "Vínculos: {name}",
+    "countAria": "{label}: {count} · {name}",
+    "viewTransactions": "Ver transações",
+    "viewPurchases": "Ver compras",
+    "edit": "Editar",
+    "close": "Fechar vínculos",
+    "retry": "Conferir vínculos",
+    "unknown": "Indisponível",
+    "incomplete": "Não foi possível conferir todos os vínculos. A exclusão e a troca de tipo estão bloqueadas.",
+    "protected": "Há vínculos. Ajuste os registros vinculados antes de excluir a categoria ou trocar o tipo.",
+    "free": "Sem vínculos. Você pode trocar o tipo ou excluir esta categoria.",
+    "missing": "Categoria não encontrada. Confira a lista atualizada.",
+    "changed": "A categoria mudou. Confira os dados atuais antes de continuar.",
+    "transactions": "Transações",
+    "purchases": "Compras",
+    "monthlyBudgets": "Limites mensais",
+    "budgetGoals": "Metas de orçamento",
+    "recurringTransactions": "Recorrências",
+    "investments": "Investimentos",
+    "installmentPlans": "Planos de parcelamento",
+    "consortiums": "Consórcios"
+  },
   "deleteDialog": {
     "title": "Excluir categoria?",
-    "description": "Esta ação não pode ser desfeita. Transações e compras vinculadas perderão a categoria."
+    "description": "A categoria “{name}” não tem vínculos. Ela será excluída permanentemente. Esta ação não pode ser desfeita."
   },
   "editor": {
     "closeLabel": "Fechar formulário",

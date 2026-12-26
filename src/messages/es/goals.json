@@ -70,6 +70,7 @@
     "toasts": {
       "nameRequired": "El nombre de la meta es obligatorio",
       "targetPositive": "El valor objetivo debe ser mayor que cero",
+      "currentInvalid": "Indica un valor actual no negativo con hasta dos decimales.",
       "saveError": "Error al guardar la meta",
       "updated": "¡Meta actualizada con éxito!",
       "created": "¡Meta creada con éxito!",
@@ -200,6 +201,7 @@
       "progressAria": "Progreso de la meta {name}",
       "currentAndTarget": "Actual: {current} · Objetivo: {target}",
       "remaining": "Faltan",
+      "subcentRemaining": "Menos de {amount}",
       "monthlyContribution": "Aporte mensual",
       "perMonth": "{value}/mes",
       "approxMonths": "{count, plural, one {~# mes} other {~# meses}}",
@@ -234,6 +236,10 @@
     }
   },
   "monthlyBudget": {
+    "heading": "Presupuesto",
+    "notFound": "No se encontró el límite en la consulta.",
+    "readLimit": "Límite consultado: {amount}.",
+    "scope": "Mes actual · categorías con límite",
     "title": "Presupuesto mensual",
     "currentMonth": "Mes actual · {month}.",
     "newLimit": "Nuevo límite",
@@ -243,8 +249,8 @@
     "emptyDescription": "Define límites de gasto por categoría para seguir el mes.",
     "summary": {
       "totalBudget": "Presupuesto total",
-      "totalSpent": "Gasto total",
-      "available": "Disponible"
+      "totalSpent": "Gasto en estas categorías",
+      "available": "Margen neto en los límites · no es efectivo"
     },
     "overBudgetPrefix": "Atención:",
     "overBudgetMessage": "presupuesto total del mes superado en {amount}.",
@@ -253,9 +259,9 @@
       "actionsAria": "Acciones del límite de {category}",
       "edit": "Editar",
       "delete": "Eliminar",
-      "usedPct": " · {pct}% utilizado",
-      "exceededBy": "Excedido en {amount}",
-      "remaining": "Queda {amount}",
+      "usedPct": "{pct} utilizado",
+      "exceededBy": "{amount} por encima del límite",
+      "remaining": "{amount} de margen",
       "status": {
         "exceeded": "Excedido",
         "critical": "Crítico",
@@ -286,6 +292,18 @@
       "editTitle": "Editar Presupuesto",
       "createTitle": "Nuevo Presupuesto",
       "description": "Indica la categoría, el monto y el período del límite.",
+      "editDescription": "Solo se modificará el importe de este límite.",
+      "categoryError": "No se pudieron cargar las categorías.",
+      "destinationDeletion": {
+        "pending": "La eliminación de {month} de {year} está en curso.",
+        "uncertain": "La eliminación de {month} de {year} aún no se ha confirmado.",
+        "checking": "Comprobando la eliminación de {month} de {year}…",
+        "refreshing": "Actualizando la lista de {month} de {year} tras la eliminación.",
+        "readback": "La eliminación de {month} de {year} se confirmó, pero no se pudo actualizar la lista."
+      },
+      "loadingCategories": "Cargando categorías…",
+      "noCategories": "Registra una categoría de gasto para crear un límite.",
+      "preview": "Límite mensual de {amount}. No cambia el saldo de las cuentas.",
       "cancel": "Cancelar",
       "saving": "Guardando...",
       "update": "Actualizar",
@@ -323,7 +341,9 @@
       "withinTarget": "Dentro de la meta",
       "usagePrefix": "de {target} disponibles · {pct}% de la meta diaria utilizada",
       "progressLabel": "Uso de la meta diaria",
-      "noSpending": "Sin gastos aún"
+      "noSpending": "Sin gastos aún",
+      "splitMonthDays": "Día local: {localDay} · Bahía: {recurringDay} (solo en el resumen)",
+      "originDays": "Bahía: {recurringDay} · Local: {localDay}"
     },
     "targetsTitle": "Metas de los desafíos",
     "row": {
@@ -342,7 +362,11 @@
       "low": "Tu tasa de ahorro es baja. ¿Qué tal recortar gastos innecesarios estos {days, plural, one {# día} other {# días}}?",
       "negative": "Tus gastos superaron los ingresos. Revisa tus gastos y busca formas de ahorrar."
     },
-    "footerSummary": "Ingresos: {income} · Gastos: {expenses} · {elapsed} de {total} días"
+    "footerSummary": "Ingresos: {income} · Gastos: {expenses} · {elapsed} de {total} días",
+    "otherMonth": {
+      "title": "Resumen de {month} · Bahía",
+      "summary": "Ingresos: {income} · Gastos: {expense} · Ahorro: {savings}"
+    }
   },
   "insights": {
     "title": "Insights inteligentes",

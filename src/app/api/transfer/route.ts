@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { parseJsonBodyLocalized } from "@/lib/api-validation";
+import { parseCivilDateStart, parseJsonBodyLocalized } from "@/lib/api-validation";
 import {
   apiErrorResponse,
   resolveRequestLocale,
@@ -61,20 +61,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (
-      date !== undefined &&
-      date !== null &&
-      (typeof date !== "string" && typeof date !== "number" ||
-        isNaN(new Date(date).getTime()))
-    ) {
+    const transferDate = date == null ? new Date()
+      : typeof date === "string" ? parseCivilDateStart(date)
+      : typeof date === "number" ? new Date(date) : null;
+    if (!transferDate || !Number.isFinite(transferDate.getTime())) {
       return apiErrorResponse(
         "VALIDATION_ERROR",
         translateApiMessage(locale, "crud.transfer.invalidDate"),
         400
       );
     }
-
-    const transferDate = date ? new Date(date as string | number) : new Date();
 
     const { withdrawalTx, depositTx } = await db.$transaction(async (tx) => {
       // Acquire write lock upfront in SQLite to prevent SHARED->RESERVED deadlocks under concurrency

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 
 import { NextRequest } from "next/server";
+import { installRecurringScheduleFixture } from "@/test-utils/recurring-sqlite";
 import { formatServerCurrencyBRL } from "@/lib/server-i18n";
 
 describe("GET /api/insights - progresso de meta de orçamento", () => {
@@ -23,12 +24,12 @@ describe("GET /api/insights - progresso de meta de orçamento", () => {
       `CREATE TABLE "Category" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "icon" TEXT NOT NULL DEFAULT 'tag', "type" TEXT NOT NULL DEFAULT 'EXPENSE', "color" TEXT NOT NULL DEFAULT '#6b7280', "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "Transaction" ("id" TEXT NOT NULL PRIMARY KEY, "type" TEXT NOT NULL, "amount" REAL NOT NULL, "description" TEXT NOT NULL, "date" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "notes" TEXT NOT NULL DEFAULT '', "categoryId" TEXT, "accountId" TEXT, "cardId" TEXT, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "Purchase" ("id" TEXT NOT NULL PRIMARY KEY, "merchant" TEXT NOT NULL, "totalAmount" REAL NOT NULL, "date" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "notes" TEXT NOT NULL DEFAULT '', "installmentNumber" INTEGER NOT NULL DEFAULT 1, "installmentTotal" INTEGER NOT NULL DEFAULT 1, "cardId" TEXT, "accountId" TEXT, "categoryId" TEXT, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-      `CREATE TABLE "RecurringTransaction" ("id" TEXT NOT NULL PRIMARY KEY, "description" TEXT NOT NULL, "amount" REAL NOT NULL, "type" TEXT NOT NULL, "frequency" TEXT NOT NULL, "nextDate" DATETIME NOT NULL, "categoryId" TEXT, "accountId" TEXT, "cardId" TEXT, "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
       `CREATE TABLE "BudgetGoal" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "description" TEXT NOT NULL DEFAULT '', "targetAmount" REAL NOT NULL, "currentAmount" REAL NOT NULL DEFAULT 0, "categoryId" TEXT, "startDate" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "endDate" DATETIME, "isCompleted" BOOLEAN NOT NULL DEFAULT false, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
     ];
     for (const sql of ddl) {
       await localDb.$executeRawUnsafe(sql);
     }
+    await installRecurringScheduleFixture(localDb);
 
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET } = await import("./route"));
@@ -49,6 +50,17 @@ describe("GET /api/insights - progresso de meta de orçamento", () => {
     setSystemTime();
     await localDb?.$disconnect();
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test('F1 uso do limite e alertas só incluem crédito ativo', async () => {
+    await localDb.card.createMany({ data: [
+      { id: 'c', name: 'Crédito', lastFourDigits: '1111', creditLimit: 300, currentBalance: 258 },
+      { id: 'd', name: 'Legado', lastFourDigits: '2222', type: 'DEBIT', creditLimit: 1000, currentBalance: 987.65 },
+      { id: 'i', name: 'Inativo', lastFourDigits: '3333', isActive: false, creditLimit: 70, currentBalance: 70 },
+    ] });
+    const insights = await (await GET()).json() as Array<{ id: string; metric?: string }>;
+    expect(insights.filter(i => i.id.startsWith('card-util-')).map(i => i.id)).toEqual(['card-util-c']);
+    expect(insights.find(i => i.id === 'card-debt-overview')?.metric).toBe('86%');
   });
 
   test("marca insight da meta como success quando progresso numérico >= 70", async () => {
@@ -287,8 +299,8 @@ describe("GET /api/insights - progresso de meta de orçamento", () => {
   });
 
   test("retorna erro 500 localizado com code e X-Error-Code em falha inesperada", async () => {
-    const originalFindMany = localDb.account.findMany;
-    localDb.account.findMany = (() => Promise.reject(new Error("db down"))) as typeof originalFindMany;
+    const failing = localDb.$extends({ query: { account: { findMany() { throw new Error("db down"); } } } });
+    mock.module("@/lib/db", () => ({ db: failing }));
     try {
       const res = await GET(new NextRequest("http://localhost/api/insights?locale=en"));
       expect(res.status).toBe(500);
@@ -298,7 +310,7 @@ describe("GET /api/insights - progresso de meta de orçamento", () => {
         code: "INTERNAL_ERROR",
       });
     } finally {
-      localDb.account.findMany = originalFindMany;
+      mock.module("@/lib/db", () => ({ db: localDb }));
     }
   });
 });

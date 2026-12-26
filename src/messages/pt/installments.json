@@ -1,6 +1,26 @@
 {
   "title": "Parcelas e financiamentos",
-  "subtitle": "Acompanhe seus planos e pagamentos",
+  "subtitle": "Acompanhe o próximo pagamento de cada plano.",
+  "quiet": {
+    "checkingDetail": "Conferindo os dados antes de liberar a gravação…",
+    "retryDetail": "Não foi possível atualizar os dados. Seu rascunho foi preservado. Consulte novamente antes de gravar.",
+    "sources": {
+      "cards": { "error": "Não foi possível carregar cartões.", "retry": "Tentar novamente: cartões", "empty": "Nenhum cartão cadastrado." },
+      "accounts": { "error": "Não foi possível carregar contas.", "retry": "Tentar novamente: contas", "empty": "Nenhuma conta cadastrada." },
+      "categories": { "error": "Não foi possível carregar categorias.", "retry": "Tentar novamente: categorias", "empty": "Nenhuma categoria disponível." }
+    },
+    "principal": "Principal cadastrado", "open": "Em aberto", "total": "Total da agenda", "paid": "Pago na agenda",
+    "difference": "Diferença entre agenda e principal", "monthly": "Mensalidade", "rate": "Taxa informada", "range": "Primeiro e último vencimentos",
+    "schedule": "A agenda usa a mensalidade informada. A taxa não simula juros e nenhuma conta será debitada.",
+    "selected": "Parcela selecionada", "next": "Próxima parcela", "nextDue": "Próximo vencimento", "agenda": "Agenda completa", "today": "Hoje",
+    "plan": "Plano", "status": "Situação", "count": "Parcelas pagas", "action": "Ação", "view": "Ver plano",
+    "edit": "Editar plano", "editHint": "Alterar a descrição ou a taxa não muda os vencimentos nem os valores da agenda.", "save": "Salvar",
+    "updated": "Plano atualizado.", "updateFailed": "Não foi possível confirmar a alteração.", "remove": "A agenda inteira será excluída. Os saldos das contas não mudam.",
+    "order": "Ordenar", "name": "Nome", "largest": "Maior valor cadastrado", "search": "Buscar em Parcelas", "filtered": "Nenhum plano encontrado. Ajuste os filtros.",
+    "register": "Registrar pagamento já efetuado", "effect": "A baixa marca esta parcela como paga e atualiza a contagem, sem debitar a conta ou executar pagamento bancário.",
+    "invalidDate": "Informe uma data de pagamento válida até hoje.", "missing": "Parcela não encontrada. Volte à lista para conferir o registro.",
+    "noNext": "Sem próximo vencimento.", "notFound": "Plano não encontrado."
+  },
   "loading": "Carregando planos…",
   "loadingEntries": "Carregando parcelas…",
   "planTypes": {
@@ -102,9 +122,9 @@
     "label": "Parcela {number} de {total}",
     "dueDate": "Vencimento: {date}",
     "paidOn": "Pago em {date}",
-    "payAriaLabel": "Pagar parcela {number} de {total}",
+    "payAriaLabel": "Registrar pagamento da parcela {number} de {total}",
     "paying": "Pagando…",
-    "pay": "Pagar"
+    "pay": "Registrar pagamento"
   },
   "editor": {
     "closeLabel": "Fechar formulário",

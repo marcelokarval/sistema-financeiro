@@ -1,3 +1,11 @@
+/** Só a apresentação remove os rótulos legados; preservar zeros e texto do cadastro. */
+export function consortiumIdentity(group?: string | null, quota?: string | null) {
+  return {
+    group: (group ?? '').trim().replace(/^(?:(?:grupo|group)\s+)+/i, ''),
+    quota: (quota ?? '').trim().replace(/^(?:(?:cota|cuota|quota)\s+)+/i, ''),
+  };
+}
+
 export interface ConsortiumSelection {
   readonly consortiumId: string;
 }
@@ -33,10 +41,10 @@ export function resolveConsortiumPaymentRefresh(
 function isOwnedInstallment(row: unknown, consortiumId: string): row is ConsortiumInstallment {
   if (!row || typeof row !== 'object') return false;
   const i = row as Record<string, unknown>;
-  return i.consortiumId === consortiumId && typeof i.id === 'string' && i.id.length > 0
-    && typeof i.number === 'number' && Number.isFinite(i.number)
+  return i.consortiumId === consortiumId && typeof i.id === 'string' && i.id.length > 0 && i.id.trim() === i.id
+    && typeof i.number === 'number' && Number.isInteger(i.number) && i.number > 0
     && typeof i.amount === 'number' && Number.isFinite(i.amount)
-    && typeof i.dueDate === 'string' && (i.paidDate === null || typeof i.paidDate === 'string')
+    && typeof i.dueDate === 'string' && Number.isFinite(Date.parse(i.dueDate)) && (i.paidDate === null || typeof i.paidDate === 'string')
     && (i.status === 'PENDING' || i.status === 'OVERDUE' || i.status === 'PAID')
     && typeof i.notes === 'string' && (i.assemblyDate === null || typeof i.assemblyDate === 'string')
     && typeof i.assemblyResult === 'string';

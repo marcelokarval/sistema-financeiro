@@ -561,7 +561,7 @@ test('QuickStatsPanel, SmartInsights, CashFlowForecast, SpendingTimeline e Balan
     showValues: false,
     data: {
       forecastMonths: [{ month: 'março', projectedIncome: 4200, projectedExpense: 4550, projectedNet: -350, confidence: 85 }],
-      topExpenseCategories: [{ category: 'Moradia', projectedAmount: 1800, percentage: 40 }],
+      topExpenseCategories: [{ name: 'Moradia', averageMonthly: 1800, color: 'blue' }],
       riskAlerts: ['Déficit previsto de R$ 350,00'],
       trendDirection: 'declining',
     },
@@ -571,7 +571,14 @@ test('QuickStatsPanel, SmartInsights, CashFlowForecast, SpendingTimeline e Balan
   const cashYAxes = findYAxisNodes(cashTree);
   expect(cashYAxes.length).toBeGreaterThan(0);
   for (const y of cashYAxes) expect(y.props.tickFormatter(4200)).toBe('•••');
-  const cashMaskedHtml = renderToStaticMarkup(<CashContent {...cashProps} />);
+  const warnings: string[] = [];
+  const previousError = console.error;
+  let cashMaskedHtml: string;
+  try {
+    console.error = (...args) => { warnings.push(args.join(' ')); previousError(...args); };
+    cashMaskedHtml = renderToStaticMarkup(<CashContent {...cashProps} />);
+  } finally { console.error = previousError; }
+  expect(warnings.join(' ')).not.toContain('unique "key"');
   expect(cashMaskedHtml).toContain('R$ ••••••');
   expect(cashMaskedHtml.replace(/<[^>]+>/g, ' ')).not.toMatch(/4\.200|4\.550|1\.800|350|85|40/);
 

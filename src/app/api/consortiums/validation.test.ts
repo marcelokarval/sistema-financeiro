@@ -10,6 +10,7 @@ import { NextRequest } from "next/server";
 describe("POST, PUT e DELETE /api/consortiums - validação JSON, domínio e FKs", () => {
   let tempDir: string;
   let localDb: PrismaClient;
+  let GET: typeof import("./route").GET;
   let POST: typeof import("./route").POST;
   let PUT: typeof import("./route").PUT;
   let DELETE: typeof import("./route").DELETE;
@@ -30,7 +31,7 @@ describe("POST, PUT e DELETE /api/consortiums - validação JSON, domínio e FKs
     }
 
     mock.module("@/lib/db", () => ({ db: localDb }));
-    ({ POST, PUT, DELETE } = await import("./route"));
+    ({ GET, POST, PUT, DELETE } = await import("./route"));
   });
 
   beforeEach(async () => {
@@ -60,6 +61,31 @@ describe("POST, PUT e DELETE /api/consortiums - validação JSON, domínio e FKs
   afterAll(async () => {
     await localDb?.$disconnect();
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("GET projeta o vencimento real sem confundir com assembleia, ordem ou acumulado", async () => {
+    const read = async () => {
+      const response = await GET(new NextRequest("http://fixture.invalid/api/consortiums"));
+      expect(response.status).toBe(200);
+      return (await response.json())[0];
+    };
+    await localDb.consortiumInstallment.createMany({ data: [
+      { id: "paid", consortiumId: "con-1", number: 1, amount: 500, status: "PAID", dueDate: new Date("2026-01-31") },
+      { id: "late", consortiumId: "con-1", number: 2, amount: 450, dueDate: new Date("2026-03-31") },
+      { id: "next", consortiumId: "con-1", number: 3, amount: 550, status: "OVERDUE", dueDate: new Date("2026-02-28") },
+    ] });
+    const row = await read();
+    expect(row.nextInstallment).toEqual({ id: "next", installmentNumber: 3, amount: 550, dueDate: "2026-02-28T00:00:00.000Z" });
+    expect(row).not.toHaveProperty("installments");
+    expect(row._count.installments).toBe(3);
+    await localDb.consortium.update({ where: { id: "con-1" }, data: { status: "COMPLETED" } });
+    expect(await read()).toMatchObject({ status: "COMPLETED", nextInstallment: null });
+    expect(await localDb.consortiumInstallment.count({ where: { status: "PAID" } })).toBe(1);
+  });
+
+  test("consórcio ativo sem parcelas abertas não cria vencimento baseado na mensalidade", async () => {
+    const response = await GET(new NextRequest("http://fixture.invalid/api/consortiums?status=ACTIVE"));
+    expect(await response.json()).toMatchObject([{ id: "con-1", nextInstallment: null }]);
   });
 
   test.each([

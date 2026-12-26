@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
 
 describe("GET /api/quick-stats - séries históricas de 6 meses", () => {
   let tempDir: string;
@@ -27,6 +28,7 @@ describe("GET /api/quick-stats - séries históricas de 6 meses", () => {
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET } = await import("./route"));
   });
@@ -46,6 +48,21 @@ describe("GET /api/quick-stats - séries históricas de 6 meses", () => {
     setSystemTime();
     await localDb?.$disconnect();
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("F1 dívida e série consideram apenas créditos ativos, sem regravar saldos nem retirar despesas do fluxo", async () => {
+    await localDb.card.createMany({ data: [
+      { id: 'c', name: 'Crédito', lastFourDigits: '1111', currentBalance: 258 },
+      { id: 'd', name: 'Legado', lastFourDigits: '2222', type: 'DEBIT', currentBalance: 987.65 },
+      { id: 'i', name: 'Inativo', lastFourDigits: '3333', isActive: false, currentBalance: 70 },
+    ] });
+    await localDb.purchase.create({ data: { merchant: 'Loja', cardId: 'd', totalAmount: 50, date: new Date() } });
+    await localDb.transaction.create({ data: { type: 'EXPENSE', description: 'Conta', cardId: 'i', amount: 20, date: new Date() } });
+    const before = await localDb.card.findMany({ orderBy: { id: 'asc' } });
+    const data = await (await GET()).json();
+    expect(data.current).toMatchObject({ cardDebt: 258, netWorth: -258, monthlySavings: -70 });
+    expect(data.cardDebtHistory).toEqual([258, 258, 258, 258, 258, 258]);
+    expect(await localDb.card.findMany({ orderBy: { id: 'asc' } })).toEqual(before);
   });
 
   test("retorna monthlySavingsHistory, investmentsHistory e cardDebtHistory de 6 pontos preservando campos existentes", async () => {

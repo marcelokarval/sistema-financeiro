@@ -2,7 +2,38 @@
   "maskedValue": "R$ ••••••",
   "dialogCloseLabel": "Fechar formulário",
   "noneOption": "Nenhum(a)",
+  "cancel": "Cancelar",
+  "privacy": {
+    "title": "Valores ocultos",
+    "description": "Para continuar, mostre os valores em todo o sistema. Cópias e arquivos incluem os valores integrais.",
+    "reveal": "Mostrar valores"
+  },
+  "filters": {
+    "search": "Buscar",
+    "title": "Filtros",
+    "close": "Fechar filtros",
+    "apply": "Aplicar filtros",
+    "clear": "Limpar filtros",
+    "remove": "Remover filtro: {label}",
+    "count": "{count} de {total}"
+  },
+  "feedback": {
+    "listFailed": "Não foi possível atualizar a lista. Consulte novamente antes de confirmar.",
+    "recordUnavailable": "O registro selecionado não está disponível para esta ação. Confira a lista novamente.",
+    "pending": "Registrando…",
+    "rejected": "Não foi possível gravar. Confira os dados e tente novamente.",
+    "uncertain": "Não foi possível confirmar a gravação. Confira o registro antes de repetir.",
+    "checking": "Consultando os registros…",
+    "checked": "Lista atualizada. Confira se a operação foi registrada antes de repetir.",
+    "refreshing": "Gravado. Atualizando a lista…",
+    "readback": "Gravado. Não foi possível atualizar a lista.",
+    "lastReading": "Mostrando a última leitura.",
+    "saved": "Gravado. Lista atualizada.",
+    "refresh": "Atualizar lista",
+    "check": "Conferir registro"
+  },
   "queryPanel": {
+    "filtered": "Nenhum resultado para estes filtros.",
     "loading": "Carregando…",
     "error": "Não foi possível carregar os dados.",
     "empty": "Nenhum dado disponível.",

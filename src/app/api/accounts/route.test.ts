@@ -8,6 +8,7 @@ import { NextRequest } from "next/server";
 describe("POST, PUT e DELETE /api/accounts - validação JSON e domínio", () => {
   let tempDir: string;
   let localDb: PrismaClient;
+  let GET: typeof import("./route").GET;
   let POST: typeof import("./route").POST;
   let PUT: typeof import("./route").PUT;
   let DELETE: typeof import("./route").DELETE;
@@ -21,8 +22,11 @@ describe("POST, PUT e DELETE /api/accounts - validação JSON e domínio", () =>
       `CREATE TABLE "Account" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "type" TEXT NOT NULL DEFAULT 'CASH', "balance" REAL NOT NULL DEFAULT 0, "color" TEXT NOT NULL DEFAULT '#6366f1', "icon" TEXT NOT NULL DEFAULT 'wallet', "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`
     );
 
+    for (const table of ["Transaction", "Purchase", "RecurringTransaction", "Investment", "InvestmentTransaction", "InstallmentPlan", "Consortium", "SavingsGoal"]) {
+      await localDb.$executeRawUnsafe(`CREATE TABLE "${table}" (id TEXT PRIMARY KEY, accountId TEXT REFERENCES Account(id) ON DELETE SET NULL)`);
+    }
     mock.module("@/lib/db", () => ({ db: localDb }));
-    ({ POST, PUT, DELETE } = await import("./route"));
+    ({ GET, POST, PUT, DELETE } = await import("./route"));
   });
 
   beforeEach(async () => {
@@ -35,6 +39,16 @@ describe("POST, PUT e DELETE /api/accounts - validação JSON e domínio", () =>
   afterAll(async () => {
     await localDb?.$disconnect();
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("GET informa todos os vínculos mesmo quando a conta é apenas referência de uma meta", async () => {
+    await localDb.$executeRaw`INSERT INTO SavingsGoal (id, accountId) VALUES ('goal', 'acc-1')`;
+    const response = await GET();
+    expect(response.status).toBe(200);
+    const [row] = await response.json();
+    expect(row._count).toEqual({ transactions: 0, purchases: 0, recurringTransactions: 0, investments: 0,
+      investmentTransactions: 0, installmentPlans: 0, consortiums: 0, savingsGoals: 1 });
+    expect(row.balance).toBe(500);
   });
 
   test("POST, PUT e DELETE retornam HTTP 400 para JSON malformado ou não-objeto", async () => {

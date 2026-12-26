@@ -1,6 +1,11 @@
 import { NextResponse, NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { parseCivilDateEnd, parseCivilDateStart } from "@/lib/api-validation";
+import { bahiaToday } from "@/lib/recurring-calendar";
+import {
+  assertValidRecurringDays, civilMonthEdge, monthKeysBetween, transactionDayBoundary,
+  transactionDayWhere, transactionMonthKey, transactionOrigin, unionPeriodKeys, withTransactionDay,
+} from "@/lib/transaction-day";
 import {
   apiErrorResponse,
   formatServerMonthLabel,
@@ -23,53 +28,23 @@ export async function GET(request?: NextRequest) {
     const currentMonth = now.getMonth();
     const currentYear = now.getFullYear();
 
-    // Determine date range
-    let rangeStart: Date;
-    let rangeEnd: Date;
-    let isCustomRange = false;
-
-    if (fromParam !== null || toParam !== null) {
-      const parsedStart = fromParam !== null ? parseCivilDateStart(fromParam) : null;
-      const parsedEnd = toParam !== null ? parseCivilDateEnd(toParam) : null;
-
-      if ((fromParam !== null && !parsedStart) || (toParam !== null && !parsedEnd)) {
-        return apiErrorResponse(
-          "INVALID_DATE_FORMAT",
-          translateApiMessage(locale, "errors.invalidDateFormat"),
-          400
-        );
-      }
-
-      if (parsedStart && parsedEnd) {
-        if (parsedStart > parsedEnd) {
-          return apiErrorResponse(
-            "INVALID_DATE_RANGE",
-            translateApiMessage(locale, "errors.invalidDateRange"),
-            400
-          );
-        }
-        rangeStart = parsedStart;
-        rangeEnd = parsedEnd;
-      } else if (parsedStart) {
-        rangeStart = parsedStart;
-        rangeEnd = new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999);
-      } else {
-        rangeStart = new Date(currentYear, currentMonth, 1);
-        rangeEnd = parsedEnd!;
-      }
-      isCustomRange = true;
-    } else {
-      // Default: current month
-      rangeStart = new Date(currentYear, currentMonth, 1);
-      rangeEnd = new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999);
+    const recurringMonth = bahiaToday(now).slice(0, 7);
+    const isCustomRange = fromParam !== null || toParam !== null;
+    const rangeStart = fromParam === null ? new Date(currentYear, currentMonth, 1) : parseCivilDateStart(fromParam);
+    const rangeEnd = toParam === null ? new Date(currentYear, currentMonth + 1, 0, 23, 59, 59, 999) : parseCivilDateEnd(toParam);
+    const firstDay = fromParam === null ? civilMonthEdge(recurringMonth, 0) : rangeStart && transactionDayBoundary(fromParam, rangeStart);
+    const lastDay = toParam === null ? civilMonthEdge(recurringMonth, 0, 'end') : rangeEnd && transactionDayBoundary(toParam, rangeEnd);
+    if (!rangeStart || !rangeEnd || !firstDay || !lastDay) {
+      return apiErrorResponse("INVALID_DATE_FORMAT", translateApiMessage(locale, "errors.invalidDateFormat"), 400);
+    }
+    if (rangeStart > rangeEnd || firstDay > lastDay) {
+      return apiErrorResponse("INVALID_DATE_RANGE", translateApiMessage(locale, "errors.invalidDateRange"), 400);
     }
 
-    // For monthly trend, determine how far back to look
-    // If custom range, calculate the number of months in the range and show those months
-    const monthsDiff = (rangeEnd.getFullYear() - rangeStart.getFullYear()) * 12
-      + (rangeEnd.getMonth() - rangeStart.getMonth());
-    const trendMonths = Math.max(monthsDiff + 1, 1); // At least 1 month
     const trendStart = new Date(rangeStart.getFullYear(), rangeStart.getMonth(), 1);
+    const recurringTrendStart = civilMonthEdge(firstDay.slice(0, 7), 0);
+    const range = transactionDayWhere({ civil: { gte: firstDay, lte: lastDay }, legacy: { gte: rangeStart, lte: rangeEnd } });
+    const trendRange = transactionDayWhere({ civil: { gte: recurringTrendStart, lte: lastDay }, legacy: { gte: trendStart, lte: rangeEnd } });
 
     // Run all queries in parallel for performance
     const [
@@ -85,16 +60,19 @@ export async function GET(request?: NextRequest) {
       monthlyPurchases,
       categoryExpensePurchases,
       allBudgetGoals,
-    ] = await Promise.all([
+    ] = await db.$transaction(async tx => {
+      // Recentes e tendência leem todos os tipos (inclusive transferências).
+      await assertValidRecurringDays(tx, {});
+      return Promise.all([
       // 1. All accounts for totalBalance and accountBalances
-      db.account.findMany({
+      tx.account.findMany({
         where: { isActive: true },
         select: { id: true, name: true, color: true, balance: true },
       }),
 
-      // 2. All cards for totalCardBalance and totalCardLimit
-      db.card.findMany({
-        where: { isActive: true },
+      // 2. Active credit cards only; legacy debit balances are not credit.
+      tx.card.findMany({
+        where: { isActive: true, type: "CREDIT" },
         select: {
           id: true,
           creditLimit: true,
@@ -103,25 +81,19 @@ export async function GET(request?: NextRequest) {
       }),
 
       // 3. Income transactions in date range
-      db.transaction.aggregate({
-        where: {
-          type: "INCOME",
-          date: { gte: rangeStart, lte: rangeEnd },
-        },
+      tx.transaction.aggregate({
+        where: { AND: [{ type: "INCOME" }, range] },
         _sum: { amount: true },
       }),
 
       // 4. Expense transactions in date range
-      db.transaction.aggregate({
-        where: {
-          type: "EXPENSE",
-          date: { gte: rangeStart, lte: rangeEnd },
-        },
+      tx.transaction.aggregate({
+        where: { AND: [{ type: "EXPENSE" }, range] },
         _sum: { amount: true },
       }),
 
       // 5. Purchases in date range
-      db.purchase.aggregate({
+      tx.purchase.aggregate({
         where: {
           date: { gte: rangeStart, lte: rangeEnd },
         },
@@ -129,19 +101,20 @@ export async function GET(request?: NextRequest) {
       }),
 
       // 6. Recent 10 transactions (filtered by date range if custom)
-      db.transaction.findMany({
+      tx.transaction.findMany({
         take: 10,
         orderBy: { date: "desc" },
-        where: isCustomRange ? { date: { gte: rangeStart, lte: rangeEnd } } : undefined,
+        where: isCustomRange ? range : undefined,
         include: {
           category: true,
           account: true,
           card: true,
+          recurringOrigin: transactionOrigin,
         },
       }),
 
       // 7. Recent 10 purchases (filtered by date range if custom)
-      db.purchase.findMany({
+      tx.purchase.findMany({
         take: 10,
         orderBy: { date: "desc" },
         where: isCustomRange ? { date: { gte: rangeStart, lte: rangeEnd } } : undefined,
@@ -153,27 +126,19 @@ export async function GET(request?: NextRequest) {
       }),
 
       // 8. Transactions for monthly trend (from trendStart to rangeEnd)
-      db.transaction.findMany({
-        where: {
-          date: {
-            gte: trendStart,
-            lte: rangeEnd,
-          },
-        },
+      tx.transaction.findMany({
+        where: trendRange,
         select: {
           type: true,
           amount: true,
           date: true,
+          recurringOrigin: transactionOrigin,
         },
       }),
 
       // 9. Expense transactions grouped by category in date range
-      db.transaction.findMany({
-        where: {
-          type: "EXPENSE",
-          date: { gte: rangeStart, lte: rangeEnd },
-          categoryId: { not: null },
-        },
+      tx.transaction.findMany({
+        where: { AND: [{ type: "EXPENSE", categoryId: { not: null } }, range] },
         select: {
           categoryId: true,
           amount: true,
@@ -181,7 +146,7 @@ export async function GET(request?: NextRequest) {
       }),
 
       // 10. Purchases for monthly trend (from trendStart to rangeEnd)
-      db.purchase.findMany({
+      tx.purchase.findMany({
         where: {
           date: {
             gte: trendStart,
@@ -195,7 +160,7 @@ export async function GET(request?: NextRequest) {
       }),
 
       // 11. Purchases grouped by category in date range
-      db.purchase.findMany({
+      tx.purchase.findMany({
         where: {
           date: { gte: rangeStart, lte: rangeEnd },
           categoryId: { not: null },
@@ -207,18 +172,21 @@ export async function GET(request?: NextRequest) {
       }),
 
       // 12. All budget goals with category
-      db.budgetGoal.findMany({
+      tx.budgetGoal.findMany({
         include: { category: true },
         orderBy: { createdAt: "desc" },
       }),
-    ]);
+      ]);
+    });
 
     // Calculate totals
     const totalBalance = accounts.reduce((sum, acc) => sum + acc.balance, 0);
     const totalCardBalance = cards.reduce((sum, card) => sum + card.currentBalance, 0);
     const totalCardLimit = cards.reduce((sum, card) => sum + card.creditLimit, 0);
     const monthIncome = monthIncomeTransactions._sum.amount || 0;
-    const monthExpense = (monthExpenseTransactions._sum.amount || 0) + (monthPurchases._sum.totalAmount || 0);
+    const expenseTransactions = monthExpenseTransactions._sum.amount ?? 0;
+    const expensePurchases = monthPurchases._sum.totalAmount ?? 0;
+    const monthExpense = expenseTransactions + expensePurchases;
 
     // Account balances
     const accountBalances = accounts.map((acc) => ({
@@ -229,28 +197,14 @@ export async function GET(request?: NextRequest) {
     }));
 
     // Monthly trend - trim leading empty months for long ranges (> 12 months) while preserving full totals
-    let effectiveTrendStart = trendStart;
-    let effectiveTrendMonths = trendMonths;
-    if (trendMonths > 12) {
-      const activityDates = [
-        ...monthlyTransactions.map((t) => t.date),
-        ...monthlyPurchases.map((p) => p.date),
-      ];
-      if (activityDates.length === 0) {
-        effectiveTrendStart = new Date(rangeEnd.getFullYear(), rangeEnd.getMonth(), 1);
-        effectiveTrendMonths = 1;
-      } else {
-        let earliest = activityDates[0];
-        for (const d of activityDates) {
-          if (d < earliest) earliest = d;
-        }
-        const firstActiveMonth = new Date(earliest.getFullYear(), earliest.getMonth(), 1);
-        effectiveTrendStart = firstActiveMonth > trendStart ? firstActiveMonth : trendStart;
-        const activeMonthsDiff =
-          (rangeEnd.getFullYear() - effectiveTrendStart.getFullYear()) * 12 +
-          (rangeEnd.getMonth() - effectiveTrendStart.getMonth());
-        effectiveTrendMonths = Math.max(activeMonthsDiff + 1, 1);
-      }
+    const transactionsByMonth = Map.groupBy(monthlyTransactions, transactionMonthKey);
+    const purchasesByMonth = Map.groupBy(monthlyPurchases, p => toMonthKey(p.date));
+    const localMonthKeys = monthKeysBetween(toMonthKey(trendStart), toMonthKey(rangeEnd));
+    const recurringMonthKeys = monthKeysBetween(recurringTrendStart.slice(0, 7), lastDay.slice(0, 7));
+    let trendKeys = unionPeriodKeys(localMonthKeys, recurringMonthKeys);
+    if (Math.max(localMonthKeys.length, recurringMonthKeys.length) > 12) {
+      const firstActiveMonth = trendKeys.find(key => transactionsByMonth.has(key) || purchasesByMonth.has(key));
+      trendKeys = firstActiveMonth ? trendKeys.filter(key => key >= firstActiveMonth) : trendKeys.slice(-1);
     }
 
     // Monthly trend - iterate through each month in the effective trend range
@@ -260,18 +214,10 @@ export async function GET(request?: NextRequest) {
       income: number;
       expense: number;
     }[] = [];
-    for (let i = 0; i < effectiveTrendMonths; i++) {
-      const trendMonth = new Date(effectiveTrendStart.getFullYear(), effectiveTrendStart.getMonth() + i, 1);
-      const trendMonthEnd = new Date(effectiveTrendStart.getFullYear(), effectiveTrendStart.getMonth() + i + 1, 0, 23, 59, 59, 999);
-      const monthLabel = formatServerMonthLabel(trendMonth, locale);
-
-      const monthTxns = monthlyTransactions.filter(
-        (t) => t.date >= trendMonth && t.date <= trendMonthEnd
-      );
-
-      const monthPurchasesInPeriod = monthlyPurchases.filter(
-        (p) => p.date >= trendMonth && p.date <= trendMonthEnd
-      );
+    for (const key of trendKeys) {
+      const monthLabel = formatServerMonthLabel(new Date(`${key}-01`), locale, { month: "short", year: "2-digit", timeZone: "UTC" });
+      const monthTxns = transactionsByMonth.get(key) ?? [];
+      const monthPurchasesInPeriod = purchasesByMonth.get(key) ?? [];
 
       const income = monthTxns
         .filter((t) => t.type === "INCOME")
@@ -288,7 +234,7 @@ export async function GET(request?: NextRequest) {
 
       monthlyTrend.push({
         month: monthLabel,
-        monthKey: toMonthKey(trendMonth),
+        monthKey: key,
         income,
         expense: txnExpense + purchaseExpense,
       });
@@ -356,7 +302,9 @@ export async function GET(request?: NextRequest) {
       totalCardLimit,
       monthIncome,
       monthExpense,
-      recentTransactions,
+      expenseTransactions,
+      expensePurchases,
+      recentTransactions: recentTransactions.map(withTransactionDay),
       recentPurchases,
       expenseByCategory,
       monthlyTrend,

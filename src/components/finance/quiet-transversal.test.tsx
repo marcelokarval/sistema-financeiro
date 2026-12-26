@@ -132,9 +132,9 @@ test('Assistente IA remove emojis, framer-motion e setTimeout de foco no mount',
 
 test('renderiza NotificationPanel, NotificationList, AIAdvisor e SearchResults em pt, es e en sem vazar chaves', () => {
   const expected = {
-    pt: { notifTitle: 'Notificações', income: 'Receita', conversation: 'Conversa', emptySearch: 'Comece a digitar para buscar' },
-    es: { notifTitle: 'Notificaciones', income: 'Ingreso', conversation: 'Conversación', emptySearch: 'Empieza a escribir para buscar' },
-    en: { notifTitle: 'Notifications', income: 'Income', conversation: 'Conversation', emptySearch: 'Start typing to search' },
+    pt: { notifTitle: 'Atividade recente', income: 'Receita', conversation: 'Conversa', emptySearch: 'Comece a digitar para buscar' },
+    es: { notifTitle: 'Actividad reciente', income: 'Ingreso', conversation: 'Conversación', emptySearch: 'Empieza a escribir para buscar' },
+    en: { notifTitle: 'Recent activity', income: 'Income', conversation: 'Conversation', emptySearch: 'Start typing to search' },
   } as const;
 
   for (const locale of CANONICAL_LOCALES) {

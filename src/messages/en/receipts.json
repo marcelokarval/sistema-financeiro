@@ -1,4 +1,7 @@
 {
+  "retry": "Try again",
+  "loadingRecent": "Loading recent records…",
+  "outputNotice": "Printing, copying and downloading include the full amounts.",
   "title": "Receipt generator",
   "subtitle": "Generate receipts for recorded transactions and purchases.",
   "sourceTitle": "Receipt source",
@@ -23,6 +26,8 @@
   "copied": "Copied!",
   "copy": "Copy",
   "errors": {
+    "recent": "Could not load recent records. You can enter the ID instead.",
+    "notFound": "Record not found. Check the type and ID.",
     "idRequired": "Enter the ID to generate the receipt.",
     "generateFailed": "Error generating receipt. Please try again.",
     "unexpected": "An unexpected error occurred. Please try again.",

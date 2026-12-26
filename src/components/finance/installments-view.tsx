@@ -1,753 +1,499 @@
 'use client';
 
-import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type MouseEvent } from 'react';
-import {
-  Plus,
-  ArrowLeft,
-  Check,
-  Trash2,
-} from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
-import { Skeleton } from '@/components/ui/skeleton';
-import {
-  currencyFmt,
-  dateFmt,
-  rateFmt,
-} from '@/lib/helpers';
-import { cn } from '@/lib/utils';
-import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
-import { createInstallmentSelection, type InstallmentPlan, type InstallmentSelection } from '@/lib/installment-selection';
-import { useAppStore } from '@/lib/store';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { ArrowLeft, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import {
-  buildInstallmentPlanTypes,
-  INSTALLMENT_ENTRY_STATUS_META,
-  INSTALLMENT_FILTER_TABS,
-  INSTALLMENT_PLAN_STATUS_KEYS,
-  INSTALLMENT_PLAN_TYPE_META,
-} from './portfolio-i18n';
-import { InstallmentPlanEditor, type InstallmentPlanDraft } from './installment-plan-editor';
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { FinanceMetric } from '@/components/shared/finance-metric';
+import { FinanceProgress } from '@/components/shared/finance-progress';
+import { QuietSensitive, useDialogListFeedback, useQuietPrivacy } from '@/components/shared/quiet-feedback';
+import { QuietFilters } from '@/components/shared/quiet-filters';
+import { QuietAmount, QuietHeading, QuietStrip, QuietTable } from '@/components/shared/quiet-layout';
+import { INTL_LOCALE } from '@/i18n/config';
+import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
+import { currencyFmt, dateFmt, numberFmt, rateFmt } from '@/lib/helpers';
+import { automaticMonthlyValue } from '@/lib/installment-amount';
+import { byNext, createInstallmentSelection, firstOpen, obligationIntent, scheduleEnd, todayCivil,
+  type InstallmentPlan, type InstallmentSelection, type NextDue } from '@/lib/installment-selection';
+import { dueDay, localDay } from '@/lib/quiet-due';
+import { maskQuietText, parseQuietAmount } from '@/lib/quiet-format';
+import { normalizeSearchText } from '@/lib/search-normalize';
+import { useAppStore } from '@/lib/store';
+import { cn } from '@/lib/utils';
+import { useQuietReadState } from '@/hooks/use-quiet-read-state';
+import { ConsortiumInstallmentPayment, locked, paymentDraft, samePayment, SelectedPayment, useObligationWrites, usePaymentProof, validPayment, writeObligation } from './consortium-installment-payment';
 import { InstallmentDeleteConfirmation } from './installment-delete-confirmation';
+import { defaultFilters, InstallmentPlanEditor, usePortfolioOptions, usePortfolioPanel, usePrivateQuery, type InstallmentPlanDraft, type PortfolioFilters } from './installment-plan-editor';
+import { buildInstallmentPlanTypes, INSTALLMENT_ENTRY_STATUS_META, INSTALLMENT_FILTER_TABS, INSTALLMENT_PLAN_STATUS_KEYS, INSTALLMENT_PLAN_TYPE_META } from './portfolio-i18n';
+import { QuietEntryContext, useQuietHistoryState, useQuietReturnSelection } from './sidebar';
 
-// ── Interfaces ─────────────────────────────────────────────────────
-interface CardOption {
-  id: string;
-  name: string;
-  color: string;
-}
+type Intent = NonNullable<ReturnType<typeof obligationIntent>>;
+type Entry = NonNullable<InstallmentPlan['installments']>[number];
+type Ready = Extract<InstallmentSelection, { phase: 'ready' }>;
+type Editor = { original?: Ready; locale: string; draft: InstallmentPlanDraft };
+type Dialog = { kind: 'edit'; editor: Editor } | { kind: 'delete'; selection: Ready } | { kind: 'pay'; selection: Ready; row: Entry; recoveringList?: boolean };
 
-interface CategoryOption {
-  id: string;
-  name: string;
-  type: string;
-  color: string;
-}
-
-function planDisplayStatus(plan: InstallmentPlan): string {
+function displayStatus(plan: InstallmentPlan) {
   if (plan.status !== 'ACTIVE' && plan.status !== 'OVERDUE') return plan.status;
-  const overdueCount = plan.metrics?.overdueCount ?? plan.installments?.filter((row) => row.isOverdue).length ?? 0;
-  return overdueCount > 0 ? 'OVERDUE' : 'ACTIVE';
+  return (plan.metrics?.overdueCount ?? plan.installments?.filter(row => row.isOverdue).length ?? 0) > 0 ? 'OVERDUE' : 'ACTIVE';
 }
 
-// ── Component ──────────────────────────────────────────────────────
-export function InstallmentsView() {
+export function NextPayment({ next }: { next?: NextDue | null }) {
   const t = useSafeTranslations('installments');
   const locale = useSafeLocale();
-  const planTypes = useMemo(() => buildInstallmentPlanTypes(t), [t]);
-  const [plans, setPlans] = useState<InstallmentPlan[]>([]);
-  const [selection, setSelection] = useState<InstallmentSelection>(null);
-  const [confirmedPlanId, setConfirmedPlanId] = useState<string | null>(null);
-  const [detailSelection] = useState(() => createInstallmentSelection((next) => {
-    setSelection(next);
-    if (next?.phase === 'ready') setConfirmedPlanId(next.id);
-    else if (!next) setConfirmedPlanId(null);
-  }));
-  const selectedPlan = selection?.phase === 'ready' ? selection.detail : null;
+  if (!next) return <>—</>;
+  const days = dueDay(new Date(next.dueDate)) - localDay(new Date());
+  return <div className="space-y-1">
+    <time dateTime={next.dueDate}>{dateFmt(next.dueDate, locale)}</time>
+    <p className="text-xs text-muted-foreground"><QuietAmount value={next.amount} /></p>
+    {days <= 0 && <small className={cn(days < 0 ? 'text-[var(--ds-accent-danger)]' : 'text-[var(--ds-accent-warning)]')}>
+      {days < 0 ? t('installmentStatus.OVERDUE') : t('quiet.today')}</small>}
+  </div>;
+}
+
+/** Um único consumidor da intenção da agenda/busca e das invalidações de realtime por carteira. */
+export function useObligationList<T extends { id: string }>(view: 'installments' | 'consortiums',
+  open: (record: T, intent?: Intent) => void, close: () => void, refreshDetail: (list?: Promise<boolean>) => Promise<boolean> | undefined,
+  reconcile: (rows: T[], only?: string) => void, retryReads: () => void) {
+  const [rows, setRows] = useState<T[] | null>(null);
+  const rememberSelection = useQuietReturnSelection(view);
+  const reads = useQuietReadState();
+  const refreshing = useRef<{ list: Promise<boolean>; detail: Promise<boolean> } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [activeTab, setActiveTab] = useState('ALL');
-
-  // Dialogs
-  const [showCreateDialog, setShowCreateDialog] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const createInFlight = useRef(false);
-  const [showDeleteDialog, setShowDeleteDialog] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const deleteInFlight = useRef(false);
-  const [payingInstallment, setPayingInstallment] = useState<string | null>(null);
-  const paymentInFlight = useRef(false);
-
-  // Options for selects
-  const [cards, setCards] = useState<CardOption[]>([]);
-  const [categories, setCategories] = useState<CategoryOption[]>([]);
-
-  // Create form
-  const [form, setForm] = useState<InstallmentPlanDraft>({
-    description: '',
-    totalAmount: '',
-    installmentCount: '',
-    monthlyValue: '',
-    interestRate: '',
-    type: 'FINANCING',
-    startDate: new Date().toISOString().split('T')[0],
-    cardId: '',
-    categoryId: '',
-  });
-  const handleFormFieldChange = (field: keyof InstallmentPlanDraft, value: string) => {
-    setForm((prev) => ({ ...prev, [field]: value }));
-  };
-
-  // ── Data fetching ────────────────────────────────────────────────
-  const fetchPlans = useCallback(async () => {
-    setLoadError(false);
+  const [reading, setReading] = useState(false);
+  const [error, setError] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const request = useRef<symbol | null>(null);
+  const current = useRef<T[] | null>(null);
+  const validRows = useRef<T[] | null>(null);
+  const handled = useRef<Intent['token']>(null);
+  const sync = useCallback(() => {
+    const intent = obligationIntent(view);
+    if (!intent) { handled.current = null; return; }
+    if (handled.current === intent.token) return;
+    close(); setMissing(false);
+    if (!current.current) return;
+    handled.current = intent.token;
+    const match = current.current.find(row => row.id === intent.id);
+    if (match) open(match, intent);
+    else { setMissing(intent.id != null); intent.consume(); }
+  }, [close, open, view]);
+  const read = useCallback(async (only?: string) => {
+    if (refreshing.current) return refreshing.current.list;
+    const token = Symbol(); request.current = token;
+    setReading(true);
+    current.current = null;
     try {
-      const res = await fetch('/api/installments');
-      if (!res.ok) {
-        setLoadError(true);
-        return;
-      }
-      setPlans(await res.json());
-    } catch (e) {
-      setLoadError(true);
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const fetchCards = useCallback(async () => {
-    try {
-      const res = await fetch('/api/cards');
-      if (res.ok) setCards(await res.json());
-    } catch (e) {
-      console.error(e);
-    }
-  }, []);
-
-  const fetchCategories = useCallback(async () => {
-    try {
-      const res = await fetch('/api/categories');
-      if (res.ok) setCategories(await res.json());
-    } catch (e) {
-      console.error(e);
-    }
-  }, []);
-
+      const response = await fetch(`/api/${view}`);
+      if (!response.ok) throw new Error();
+      const list: T[] = await response.json();
+      if (!Array.isArray(list) || list.some(row => !row?.id) || new Set(list.map(r => r.id)).size !== list.length) throw new Error();
+      if (token !== request.current) return false;
+      current.current = list; validRows.current = list;
+      setRows(list); setError(false); reconcile(list, only); sync();
+      return true;
+    } catch {
+      if (token === request.current) { validRows.current = null; setError(true); }
+      return false;
+    } finally { if (token === request.current) { setLoading(false); setReading(false); } }
+  }, [reconcile, sync, view]);
   useEffect(() => {
-    fetchPlans();
-    fetchCards();
-    fetchCategories();
-  }, [fetchPlans, fetchCards, fetchCategories]);
-
-  useEffect(() => {
-    const syncSelection = () => {
-      const targetId = useAppStore.getState().selectedInstallmentPlanId;
-      if (!targetId || loading) return;
-      const target = plans.find((p) => p.id === targetId);
-      if (target) void detailSelection.open(target);
-      useAppStore.getState().setSelectedInstallmentPlanId(null);
-    };
-    syncSelection();
-    return useAppStore.subscribe(syncSelection);
-  }, [detailSelection, loading, plans]);
-
-  // ── Auto-calculate monthly value ─────────────────────────────────
-  const handleAmountChange = (amount: string) => {
-    setForm((prev) => {
-      const a = parseFloat(amount) || 0;
-      const c = parseInt(prev.installmentCount) || 1;
-      const mv = c > 0 ? a / c : 0;
-      return { ...prev, totalAmount: amount, monthlyValue: mv > 0 ? mv.toFixed(2) : '' };
-    });
-  };
-
-  const handleCountChange = (count: string) => {
-    setForm((prev) => {
-      const a = parseFloat(prev.totalAmount) || 0;
-      const c = parseInt(count) || 1;
-      const mv = c > 0 ? a / c : 0;
-      return { ...prev, installmentCount: count, monthlyValue: mv > 0 ? mv.toFixed(2) : '' };
-    });
-  };
-
-  // ── Computed summary ─────────────────────────────────────────────
-  const summary = useMemo(() => {
-    const totalFinanced = plans.reduce((s, p) => s + (p.totalAmount || 0), 0);
-    const totalPaid = plans.reduce((s, p) => s + (p.metrics?.paidAmount ?? 0), 0);
-    const remaining = plans.reduce((s, p) => s + (p.metrics?.remainingAmount ?? 0), 0);
-    const overdueCount = plans.reduce((s, p) => s + (p.metrics?.overdueCount ?? 0), 0);
-    return { totalFinanced, totalPaid, remaining, overdueCount };
-  }, [plans]);
-
-  // ── Filtered plans ───────────────────────────────────────────────
-  const filteredPlans = useMemo(() => {
-    switch (activeTab) {
-      case 'ACTIVE':
-        return plans.filter((p) => p.status === 'ACTIVE' || planDisplayStatus(p) === 'ACTIVE');
-      case 'COMPLETED':
-        return plans.filter((p) => p.status === 'COMPLETED');
-      case 'OVERDUE':
-        return plans.filter((p) => (p.metrics?.overdueCount ?? 0) > 0);
-      default:
-        return plans;
-    }
-  }, [plans, activeTab]);
-
-  // ── Actions ──────────────────────────────────────────────────────
-  const closePlanDetail = () => {
-    setShowDeleteDialog(null);
-    detailSelection.close();
-  };
-
-  const createPlan = async () => {
-    if (createInFlight.current) return;
-
-    const description = form.description.trim();
-    if (!description) {
-      toast.error(t('errors.descriptionRequired'));
-      return;
-    }
-    const totalAmount = Number(form.totalAmount);
-    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
-      toast.error(t('errors.totalPositive'));
-      return;
-    }
-    const installmentCount = Number(form.installmentCount);
-    if (!Number.isInteger(installmentCount) || installmentCount < 1) {
-      toast.error(t('errors.countInvalid'));
-      return;
-    }
-    const monthlyValue = Number(form.monthlyValue);
-    if (!Number.isFinite(monthlyValue) || monthlyValue <= 0) {
-      toast.error(t('errors.monthlyPositive'));
-      return;
-    }
-    const rawInterestRate = form.interestRate.trim();
-    const interestRate = rawInterestRate === '' ? 0 : Number(rawInterestRate);
-    if (!Number.isFinite(interestRate) || interestRate < 0) {
-      toast.error(t('errors.invalidInterestRate'));
-      return;
-    }
-
-    createInFlight.current = true;
-    setCreating(true);
-    try {
-      const body = {
-        description,
-        totalAmount,
-        installmentCount,
-        monthlyValue,
-        interestRate,
-        type: form.type,
-        startDate: form.startDate,
-        cardId: form.cardId || null,
-        categoryId: form.categoryId || null,
-      };
-
-      const res = await fetch('/api/installments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        toast.error(data?.error || t('errors.createPlan'));
-        return;
+    void read();
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      if (state.refreshVersion !== previous.refreshVersion) {
+        const list = read();
+        const sources = { list, detail: refreshDetail(list) ?? Promise.resolve(true) };
+        reads.replace(sources);
+        refreshing.current = sources;
+        try { retryReads(); } finally { refreshing.current = null; }
       }
+      if (state.target !== previous.target || state.selectedInstallmentPlanId !== previous.selectedInstallmentPlanId
+        || state.selectedConsortiumId !== previous.selectedConsortiumId) sync();
+    });
+    return () => { unsubscribe(); request.current = null; current.current = null; handled.current = null; close(); };
+  }, [close, read, reads, refreshDetail, retryReads, sync]);
+  const follow = (list: Promise<boolean>, detail: Promise<boolean> | true) =>
+    reads.follow(detail === true ? { list } : { list, detail });
+  const dismiss = () => { setMissing(false); obligationIntent(view)?.consume(); };
+  // Uma escolha explícita na última lista visível substitui a intenção que ainda aguarda um GET.
+  const select = (record: T) => { rememberSelection(record.id); dismiss(); open(record); };
+  const back = () => { rememberSelection(); dismiss(); close(); };
+  const isValid = () => !!rows && rows === validRows.current;
+  return { rows: rows ?? [], hasReading: rows !== null, loading, reading, error, missing, read, isValid, dismiss, select, back, follow, refreshing };
+}
 
-      toast.success(t('toast.planCreated'));
-      setShowCreateDialog(false);
-      setForm({
-        description: '',
-        totalAmount: '',
-        installmentCount: '',
-        monthlyValue: '',
-        interestRate: '',
-        type: 'FINANCING',
-        startDate: new Date().toISOString().split('T')[0],
-        cardId: '',
-        categoryId: '',
-      });
-      fetchPlans();
-    } catch {
-      toast.error(t('errors.createPlan'));
-    } finally {
-      createInFlight.current = false;
-      setCreating(false);
-    }
-  };
+export function usePaymentFocus() {
+  const pending = useRef(false);
+  const focus = useCallback((node: HTMLElement | null) => {
+    if (!node || !pending.current) return;
+    pending.current = false;
+    node.focus(); node.scrollIntoView?.({ block: 'nearest' });
+  }, []);
+  return { pending, focus };
+}
 
-  const deletePlan = async (id: string) => {
-    if (deleteInFlight.current) return;
-    deleteInFlight.current = true;
-    setDeleting(true);
-    try {
-      const res = await fetch('/api/installments', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-      if (!res.ok) throw new Error('Falha ao excluir plano');
-      toast.success(t('toast.planDeleted'));
-      prepareDeleteFocus();
-      setShowDeleteDialog(null);
-      if (selection?.id === id) detailSelection.close(selection);
-      fetchPlans();
-    } catch {
-      toast.error(t('errors.deletePlan'));
-    } finally {
-      deleteInFlight.current = false;
-      setDeleting(false);
-    }
-  };
+const blankPlan = (): InstallmentPlanDraft => ({ description: '', type: 'FINANCING', totalAmount: '', installmentCount: '',
+  monthlyValue: '', interestRate: '', startDate: todayCivil(), cardId: '', categoryId: '' });
 
-  const markAsPaid = async (installmentId: string, paidDate?: string) => {
-    const target = detailSelection.paymentTarget(selection, installmentId);
-    if (!target || paymentInFlight.current) return;
-    paymentInFlight.current = true;
-    setPayingInstallment(target);
-    try {
-      const body: { installmentId: string; paidDate?: string } = { installmentId: target };
-      if (paidDate) body.paidDate = paidDate;
-
-      const res = await fetch('/api/installments/pay', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-
-      if (!res.ok) {
-        const data = await res.json();
-        toast.error(data.error || t('errors.payInstallment'));
-        return;
-      }
-
-      toast.success(t('toast.installmentPaid'));
-
-      await detailSelection.refresh(selection);
-      fetchPlans();
-    } catch {
-      toast.error(t('errors.payInstallment'));
-    } finally {
-      paymentInFlight.current = false;
-      setPayingInstallment(null);
-    }
-  };
-
-  const focusListAfterDelete = useRef(false);
+export function InstallmentsView() {
+  const t = useSafeTranslations('installments');
+  const shared = useSafeTranslations('shared');
+  const locale = useSafeLocale();
+  const { showValues, guard } = useQuietPrivacy();
+  const [filters, change] = useQuietHistoryState('installments.filters', defaultFilters);
+  const [selection, setSelection] = useState<InstallmentSelection>(null);
+  const [confirmedId, setConfirmed] = useState<string>();
+  const [manager] = useState(() => createInstallmentSelection(next => {
+    setSelection(next);
+    if (!next || next.phase === 'ready') setConfirmed(next?.id);
+  }));
+  const [childId, setChildId] = useState<string>();
+  const { focus, pending: pendingRef } = usePaymentFocus();
   const detailOrigin = useRef<string | null>(null);
-  const isShowingDetail = selection !== null;
+  const intentRef = useRef<Intent | null>(null);
+  const entry = useContext(QuietEntryContext);
+  const dialogOrigin = useRef<{ trigger: HTMLElement | null; creation: Dialog | null } | null>(null);
+  useLayoutEffect(() => () => { if (dialogOrigin.current?.creation) dialogOrigin.current = null; }, [entry]);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const active = useRef<Dialog | null>(null);
+  const [form, setForm] = useState(blankPlan);
+  const [pay, setPay] = useState(paymentDraft);
+  const cards = usePortfolioOptions('/api/cards');
+  const categories = usePortfolioOptions('/api/categories', true);
+  const { pending: isSending, ...writes } = useObligationWrites();
+  const key = selection?.id ?? 'create';
+  const action = writes.actions.get(key);
+  const hide = useCallback(() => { active.current = null; setDialog(null); }, []);
+  const close = useCallback(() => {
+    hide(); manager.close(); setChildId(undefined); intentRef.current = null; pendingRef.current = false;
+  }, [hide, manager, pendingRef]);
+  const readPlan = useCallback(async (row: Pick<InstallmentPlan, 'id' | 'description'>) => {
+    const intent = intentRef.current;
+    const success = await manager.open(row);
+    if (success && intent === intentRef.current) { intent?.consume(); intentRef.current = null; }
+    return success;
+  }, [manager]);
+  const open = useCallback((plan: InstallmentPlan, intent?: Intent) => {
+    hide(); detailOrigin.current = `plan-row-${plan.id}`;
+    intentRef.current = intent ?? null; pendingRef.current = intent?.childId != null;
+    setChildId(intent?.childId); void readPlan(plan);
+  }, [hide, pendingRef, readPlan]);
+  const reconcilePayment = useCallback((previous: Dialog | null, collection?: Promise<boolean>) => {
+    if (previous?.kind !== 'pay' || active.current !== previous || isSending(previous.selection.id)) return;
+    const next = manager.current();
+    if (next?.phase === 'loading' || next?.phase === 'error' || next === previous.selection) return;
+    if (next?.phase !== 'ready' || next.id !== previous.selection.id) { hide(); return; }
+    const updated = next.detail.installments.find(i => i.id === previous.row.id);
+    if (next.detail.status === 'COMPLETED' || !updated || !samePayment(previous.row, updated)) {
+      // Uma leitura parcial não descarta o rascunho. Se a lista falhar, a recuperação fica no diálogo.
+      if (!previous.recoveringList) void Promise.resolve(collection ?? true).then(ok => {
+        if (ok && active.current === previous && manager.current() === next) hide();
+      });
+      return;
+    }
+    active.current = { ...previous, selection: next, row: updated };
+    setDialog(active.current);
+  }, [hide, isSending, manager]);
+  const refresh = useCallback((collection?: Promise<boolean>) => {
+    const row = manager.current();
+    const previous = active.current;
+    if (row) return readPlan(row).then(ok => { reconcilePayment(previous, collection); return ok; });
+  }, [manager, readPlan, reconcilePayment]);
+  const reconcile = useCallback((rows: InstallmentPlan[]) => {
+    const current = manager.current();
+    if (current && !rows.some(r => r.id === current.id) && active.current?.kind !== 'pay') close();
+  }, [manager, close]);
+  const list = useObligationList<InstallmentPlan>('installments', open, close, refresh, reconcile, writes.retryReads);
+  const detail = selection?.phase === 'ready' ? selection.detail : null;
+  const proof = usePaymentProof(selection?.id, detail?.installments, selection?.phase === 'loading', list, refresh, action);
+  const busy = locked(action) || proof.blocked || (!!selection && list.error);
   useLayoutEffect(() => {
-    if (isShowingDetail) {
-      document.getElementById('plan-detail-title')?.focus();
-      return;
-    }
-    if (focusListAfterDelete.current) {
-      focusListAfterDelete.current = false;
-      detailOrigin.current = null;
-      document.getElementById('installments-title')?.focus();
-      return;
-    }
     const origin = detailOrigin.current;
-    if (origin) {
-      detailOrigin.current = null;
-      const row = document.getElementById(origin);
-      if (row) row.focus();
-      else document.getElementById('installments-title')?.focus();
-    }
-  }, [isShowingDetail]);
-
-  const dialogOrigin = useRef<HTMLElement | null>(null);
-  const rememberDialogOrigin = (trigger: HTMLButtonElement, open: () => void) => {
-    dialogOrigin.current = trigger;
-    open();
-  };
-  const prepareDeleteFocus = () => {
-    dialogOrigin.current = null;
-    focusListAfterDelete.current = isShowingDetail;
-  };
-  const restoreDialogFocus = (event: Event) => {
+    if (!origin || typeof document === 'undefined') return;
+    if (selection?.id) return document.getElementById('plan-detail-title')?.focus();
+    detailOrigin.current = null;
+    const row = document.getElementById(origin);
+    if (row) row.focus();
+    else document.getElementById('installments-title')?.focus();
+  }, [selection?.id]);
+  const restore = (event: Event) => {
     event.preventDefault();
-    const origin = dialogOrigin.current;
-    if (origin?.isConnected) origin.focus();
-    else (document.getElementById('installments-title') ?? document.getElementById('plan-detail-title'))?.focus();
+    const { trigger: origin, creation } = dialogOrigin.current ?? {};
+    if (creation === dialog) dialogOrigin.current = null;
+    const state = useAppStore.getState();
+    if (editor && !editor.original && (creation !== dialog || active.current || !origin?.isConnected
+      || state.currentView !== 'installments' || !state.showValues || origin.ownerDocument.activeElement !== origin.ownerDocument.body
+      || origin.ownerDocument.querySelector('dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'))) return;
+    if (origin?.isConnected && !origin.matches?.(':disabled')) origin.focus();
+    else (document.getElementById('plan-detail-title') ?? document.getElementById('installments-title'))?.focus();
   };
-
-  if (loading) {
-    return (
-      <section className="space-y-4" aria-labelledby="installments-title">
-        <h2 id="installments-title" tabIndex={-1} className="text-xl font-semibold tracking-tight">{t('title')}</h2>
-        <div role="status" className="space-y-3 rounded-lg border bg-card p-4 text-sm text-muted-foreground">
-          <p>{t('loading')}</p>
-          <Skeleton aria-hidden="true" className="h-20 rounded-lg motion-reduce:animate-none" />
-          <Skeleton aria-hidden="true" className="h-32 rounded-lg motion-reduce:animate-none" />
+  const rememberDialogOrigin = (trigger: HTMLElement | null, next: Dialog) => guard(() => {
+    if (writes.busy(key) || proof.blocked || (selection && list.error) || manager.current() !== selection) return;
+    list.dismiss(); dialogOrigin.current = { trigger, creation: selection ? null : next }; active.current = next; setDialog(next);
+    if (next.kind === 'edit') setForm(next.editor.draft);
+    if (next.kind === 'pay') setPay(paymentDraft());
+  });
+  const parent = list.rows.find(p => p.id === selection?.id);
+  const current = () => !!dialog && dialog === active.current;
+  const paymentIssue = useDialogListFeedback(list.error, !parent || parent.status === 'COMPLETED'
+    || (dialog?.kind === 'pay' && !!detail && selection !== dialog.selection), list.reading, async () => {
+    if (dialog?.kind !== 'pay' || !current() || writes.busy(key)) return;
+    active.current = { ...dialog, recoveringList: true }; setDialog(active.current);
+    await Promise.all([list.read(), refresh()]);
+  });
+  const retryDetail = selection?.phase === 'error'
+    ? () => current() && !writes.busy(key) && manager.current() === selection && refresh() : undefined;
+  const editor = dialog?.kind === 'edit' ? dialog.editor : undefined;
+  const readAfter = async (id: string, reread: boolean) => {
+    const currentPlan = manager.current();
+    const ok = await list.follow(list.read(), reread && currentPlan?.id === id
+      ? list.refreshing.current?.detail ?? readPlan(currentPlan) : true);
+    if (current() && ok) hide();
+    return ok;
+  };
+  const updateAmount = (field: 'totalAmount' | 'installmentCount', value: string) => setForm(previous => {
+    const draft = { ...previous, [field]: value };
+    const amount = parseQuietAmount(draft.totalAmount, editor?.locale ?? locale);
+    const count = Number(draft.installmentCount);
+    draft.monthlyValue = amount && count > 0 && Number.isInteger(count) ? numberFmt(automaticMonthlyValue(amount, count), editor?.locale ?? locale,
+      { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }) : '';
+    return draft;
+  });
+  const save = async () => {
+    if (!editor || !current() || !useAppStore.getState().showValues) return;
+    const { original, draft } = editor;
+    const description = form.description.trim();
+    const rate = form.interestRate.trim() ? parseQuietAmount(form.interestRate, editor.locale) : 0;
+    if (!description) { toast.error(t('errors.descriptionRequired')); return; }
+    if (rate === null && form.interestRate !== draft.interestRate) { toast.error(t('errors.invalidInterestRate')); return; }
+    let body: object;
+    if (original) {
+      if (selection?.phase !== 'ready' || selection.id !== original.id || manager.current() !== selection) return;
+      body = { id: original.id, ...(form.description !== draft.description && { description }),
+        ...(form.interestRate !== draft.interestRate && { interestRate: rate }) };
+      if (Object.keys(body).length === 1) { hide(); return; }
+    } else {
+      const totalAmount = parseQuietAmount(form.totalAmount, editor.locale);
+      const monthlyValue = parseQuietAmount(form.monthlyValue, editor.locale);
+      const installmentCount = Number(form.installmentCount);
+      if (!totalAmount) { toast.error(t('errors.totalPositive')); return; }
+      if (!monthlyValue) { toast.error(t('errors.monthlyPositive')); return; }
+      if (!scheduleEnd(form.startDate, installmentCount)) { toast.error(t('errors.countInvalid')); return; }
+      body = { ...form, description, totalAmount, monthlyValue, installmentCount, interestRate: rate,
+        cardId: form.cardId || null, categoryId: form.categoryId || null };
+    }
+    await writes.send(key, { isCurrent: current, write: () => writeObligation('/api/installments', original ? 'PUT' : 'POST', body),
+      onConfirmed() { hide(); toast.success(t(original ? 'quiet.updated' : 'toast.planCreated')); },
+      read: () => readAfter(key, !!original) }, t(original ? 'quiet.updateFailed' : 'errors.createPlan'));
+  };
+  const remove = async () => {
+    if (dialog?.kind !== 'delete' || list.error || !detail || !current() || !useAppStore.getState().showValues || manager.current() !== selection) return;
+    await writes.send(key, { isCurrent: current, write: () => writeObligation('/api/installments', 'DELETE', { id: key }),
+      onConfirmed() { dialogOrigin.current = null; close(); toast.success(t('toast.planDeleted')); },
+      read: () => readAfter(key, false) }, t('errors.deletePlan'));
+  };
+  const openPayment = (id: string, event?: MouseEvent<HTMLButtonElement>) => {
+    if (selection?.phase !== 'ready' || (childId != null && id !== childId) || selection.detail.status === 'COMPLETED') return;
+    const row = selection.detail.installments.find(r => r.id === manager.paymentTarget(selection, id));
+    if (row) rememberDialogOrigin(event?.currentTarget ?? null, { kind: 'pay', row, selection });
+  };
+  const confirm = async () => {
+    if (dialog?.kind !== 'pay' || paymentIssue || !list.isValid() || !current() || !useAppStore.getState().showValues || !validPayment(pay)) return;
+    const installmentId = manager.paymentTarget(dialog.selection, dialog.row.id);
+    if (!installmentId || (childId != null && childId !== installmentId)) return;
+    let confirmed = false;
+    const status = await writes.send(key, { isCurrent: current, async write() {
+        const response = await writeObligation('/api/installments/pay', 'POST', { installmentId, paidDate: pay.paidDate });
+        confirmed = response.ok && response.status !== 202;
+        if (confirmed) proof.confirm(key, installmentId);
+        return response;
+      },
+      onConfirmed() { hide(); toast.success(t('toast.installmentPaid')); },
+      async read() {
+        if (!confirmed) return readAfter(key, true);
+        const updated = manager.current();
+        if (updated?.id === key && !list.refreshing.current) void readPlan(updated);
+        return list.follow(list.read(), true);
+      } }, t('errors.payInstallment'));
+    if (status === 'rejected') reconcilePayment(dialog);
+  };
+  const summary = list.rows.reduce((acc, p) => ({ totalFinanced: acc.totalFinanced + p.totalAmount,
+    remaining: acc.remaining + (p.metrics?.remainingAmount ?? 0), totalPaid: acc.totalPaid + (p.metrics?.paidAmount ?? 0),
+    overdueCount: acc.overdueCount + (p.metrics?.overdueCount ?? 0) }), { totalFinanced: 0, totalPaid: 0, remaining: 0, overdueCount: 0 });
+  const query = normalizeSearchText(filters.search.trim());
+  const types = buildInstallmentPlanTypes(t);
+  const records = list.rows.filter(p => (!filters.tab || displayStatus(p) === filters.tab) && (!filters.type || p.type === filters.type)
+    && normalizeSearchText([p.description, p.card?.name, p.category?.name, types[p.type]?.label].join(' ')).includes(query));
+  records.sort((a, b) => filters.sort === 'name' ? a.description.localeCompare(b.description, locale)
+    : filters.sort === 'amount' ? b.totalAmount - a.totalAmount : byNext(a, b));
+  const paid = detail?.metrics?.paidAmount ?? detail?.installments.reduce((n, r) => n + (r.status === 'PAID' ? r.amount : 0), 0) ?? 0;
+  const remaining = detail?.metrics?.remainingAmount ?? detail?.installments.reduce((n, r) => n + (r.status !== 'PAID' ? r.amount : 0), 0) ?? 0;
+  const scheduleDifference = (principal: number) => {
+    const brl = new Intl.NumberFormat(INTL_LOCALE[locale], { style: 'currency', currency: 'BRL' });
+    const cents = (v: number) => BigInt(brl.formatToParts(v).filter(p => ['minusSign', 'integer', 'fraction'].includes(p.type)).map(p => p.value).join(''));
+    return brl.format(`${cents(paid + remaining) - cents(principal)}e-2` as Intl.StringNumericLiteral);
+  };
+  const selected = detail && (childId != null ? detail.installments.find(r => r.id === childId)
+    : parent?.nextInstallment === null ? undefined : firstOpen(detail.installments, parent?.nextInstallment));
+  const dismissDialog = () => {
+    if (active.current !== dialog || isSending(key)) return;
+    if (dialog?.kind === 'pay' && !parent) close(); else hide();
+  };
+  return <>
+    {selection ? <section className="quiet-panel min-w-0 space-y-4" aria-labelledby="plan-detail-title">
+      <Button variant="ghost" data-quiet-focus="plans-back" onClick={list.back}><ArrowLeft />{t('actions.backToPlans')}</Button>
+      <QuietHeading id="plan-detail-title" title={showValues ? selection.description : maskQuietText(selection.description)}
+        description={detail && `${types[detail.type]?.label ?? '—'} · ${t(INSTALLMENT_PLAN_STATUS_KEYS[displayStatus(detail)])}`} />
+      {writes.feedback(showValues && dialog ? key : undefined, list.rows.length > 0)}
+      {proof.feedback}
+      {list.error && !writes.recovering && !proof.blocked && <p role="alert">{t('errors.loadPlans')} {list.hasReading && shared('feedback.lastReading')}
+        <Button variant="link" onClick={() => void list.read()}>{t('actions.retry')}</Button></p>}
+      {detail && selected !== null ? <>
+        <PlanMetrics label={t('detail.summaryAriaLabel')} principal={detail.totalAmount} paid={paid} remaining={remaining} />
+        <div className="flex flex-wrap gap-3 text-sm text-muted-foreground">
+          <p>{t('quiet.difference')}: <span className="quiet-amount">{showValues ? scheduleDifference(detail.totalAmount) : shared('maskedValue')}</span></p>
+          <p>{t('quiet.rate')}: <QuietSensitive>{`${rateFmt(detail.interestRate, locale)}%`}</QuietSensitive></p>
+          <p>{t('quiet.monthly')}: <QuietAmount value={detail.monthlyValue} /></p>
+          <p>{t('quiet.range')}: {dateFmt(detail.installments[0]?.dueDate ?? detail.startDate, locale)} → {dateFmt(detail.installments.at(-1)?.dueDate ?? '', locale) || '—'}</p>
         </div>
-      </section>
-    );
-  }
-
-  // ── Plan Detail View ─────────────────────────────────────────────
-  if (selection) {
-    const config = selectedPlan && (INSTALLMENT_PLAN_TYPE_META[selectedPlan.type] || INSTALLMENT_PLAN_TYPE_META.FINANCING);
-    const statusKey = selectedPlan ? INSTALLMENT_PLAN_STATUS_KEYS[planDisplayStatus(selectedPlan)] : undefined;
-    const progressPct = selectedPlan && selectedPlan.installmentCount > 0
-      ? Math.round((selectedPlan.paidInstallments / selectedPlan.installmentCount) * 100)
-      : 0;
-    const paidAmount = selectedPlan?.metrics?.paidAmount ?? selectedPlan?.installments.reduce((sum, row) => sum + (row.status === 'PAID' ? row.amount : 0), 0) ?? 0;
-    const remainingAmount = selectedPlan?.metrics?.remainingAmount ?? selectedPlan?.installments.reduce((sum, row) => sum + (row.status === 'PENDING' || row.status === 'OVERDUE' ? row.amount : 0), 0) ?? 0;
-    const nextInstallment = selectedPlan?.installments?.find((i) => i.status === 'PENDING' || i.status === 'OVERDUE');
-    return (
-      <section key={selection.id} className="min-w-0 space-y-5" aria-labelledby="plan-detail-title">
-        <Button variant="ghost" className="min-h-11" onClick={closePlanDetail}><ArrowLeft aria-hidden="true" /> {t('actions.backToPlans')}</Button>
-        <header className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 id="plan-detail-title" tabIndex={-1} className="break-words text-xl font-semibold tracking-tight">{selection.description}</h2>
-            {selectedPlan && config && (
-              <p className="mt-1 text-sm text-muted-foreground">{t(config.labelKey)} · {statusKey ? t(statusKey) : selectedPlan.status}</p>
-            )}
-          </div>
-          {confirmedPlanId === selection.id && (
-            <Button variant="outline" className="min-h-11 text-destructive aria-disabled:opacity-50" aria-disabled={!selectedPlan}
-              onClick={(event) => {
-                if (selectedPlan) rememberDialogOrigin(event.currentTarget, () => setShowDeleteDialog(selectedPlan.id));
-              }}><Trash2 aria-hidden="true" /> {t('actions.deletePlan')}</Button>
-          )}
-        </header>
-        {selectedPlan ? (
-          <>
-            <InstallmentMetrics label={t('detail.summaryAriaLabel')} metrics={[
-              { label: t('detail.remainingAmount'), value: currencyFmt(remainingAmount, locale) },
-              { label: t('detail.totalFinanced'), value: currencyFmt(selectedPlan.totalAmount, locale) },
-              { label: t('detail.paidAmount'), value: currencyFmt(paidAmount, locale) },
-              { label: t('detail.nextDue'), value: nextInstallment ? dateFmt(nextInstallment.dueDate, locale) : '—' },
-            ]} />
-            <section aria-labelledby="plan-progress-title" className="space-y-2 rounded-lg border bg-card p-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 id="plan-progress-title" className="text-sm font-semibold">{t('detail.progressTitle')}</h3>
-                <p className="font-mono text-sm tabular-nums">{t('detail.paidOf', { paid: selectedPlan.paidInstallments, total: selectedPlan.installmentCount, percent: progressPct })}</p>
-              </div>
-              <Progress aria-labelledby="plan-progress-title" value={progressPct} className="h-2 motion-reduce:[&>div]:transition-none" />
-              {selectedPlan.interestRate > 0 && (
-                <p className="text-sm text-muted-foreground">
-                  {t.rich('detail.interestDetails', {
-                    rate: rateFmt(selectedPlan.interestRate, locale),
-                    monthly: currencyFmt(selectedPlan.monthlyValue, locale),
-                    startDate: dateFmt(selectedPlan.startDate, locale),
-                    strong: (chunks) => <strong>{chunks}</strong>,
-                    mono: (chunks) => <strong className="font-mono tabular-nums">{chunks}</strong>,
-                  })}
-                </p>
-              )}
-            </section>
-            <InstallmentEntries plan={selectedPlan} paying={payingInstallment} onPay={markAsPaid} />
-          </>
-        ) : selection.phase === 'loading' ? (
-          <p role="status" className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">{t('loadingEntries')}</p>
-        ) : (
-          <p role="alert" className="rounded-lg border bg-card p-4 text-sm text-destructive">{t('errors.loadPlanDetail')}</p>
-        )}
-        {confirmedPlanId === selection.id && (
-          <InstallmentDeleteConfirmation
-            open={!!showDeleteDialog}
-            deleting={deleting}
-            planDescription={selection.description}
-            actionDisabled={!selectedPlan}
-            onOpenChange={(open) => { if (!open && !deleteInFlight.current) setShowDeleteDialog(null); }}
-            onCloseAutoFocus={restoreDialogFocus}
-            onConfirm={() => {
-              if (selectedPlan?.id === showDeleteDialog) return deletePlan(selectedPlan.id);
-            }}
-          />
-        )}
-      </section>
-    );
-  }
-
-  return (
-    <>
-      <InstallmentPortfolio summary={summary} count={plans.length} records={filteredPlans} filter={activeTab} loadError={loadError} onRetry={() => { setLoading(true); void fetchPlans(); }}
-        onFilter={setActiveTab} onNew={(event) => rememberDialogOrigin(event.currentTarget, () => setShowCreateDialog(true))} onOpen={(plan) => {
-          detailOrigin.current = `plan-row-${plan.id}`;
-          void detailSelection.open(plan);
-        }} />
-
-        {/* Create Plan Dialog */}
-        <InstallmentPlanEditor
-          open={showCreateDialog}
-          creating={creating}
-          form={form}
-          cards={cards}
-          categories={categories}
-          planTypes={planTypes}
-          onFieldChange={handleFormFieldChange}
-          onAmountChange={handleAmountChange}
-          onCountChange={handleCountChange}
-          onOpenChange={setShowCreateDialog}
-          onCloseAutoFocus={restoreDialogFocus}
-          onSubmit={createPlan}
-        />
-
-        {/* Delete confirmation */}
-        <InstallmentDeleteConfirmation
-          open={!!showDeleteDialog}
-          deleting={deleting}
-          onOpenChange={(open) => { if (!open && !deleteInFlight.current) setShowDeleteDialog(null); }}
-          onCloseAutoFocus={restoreDialogFocus}
-          onConfirm={() => {
-            if (showDeleteDialog) return deletePlan(showDeleteDialog);
-          }}
-        />
-    </>
-  );
+        <PlanProgress plan={detail} />
+        <SelectedPayment childId={childId} row={selected} count={detail.installmentCount} focus={focus}
+          disabled={busy || detail.status === 'COMPLETED'} onPay={event => selected && openPayment(selected.id, event)} />
+        <details><summary className="cursor-pointer py-3 font-medium">{t('quiet.agenda')}</summary>
+          <InstallmentEntries plan={detail} childId={childId} next={parent?.nextInstallment} paying={busy ? dialog?.kind === 'pay' ? dialog.row.id : '' : null} onPay={openPayment} />
+        </details>
+      </> : selection.phase === 'loading' ? <p role="status">{t('loadingEntries')}</p> : <div role="alert">{t('errors.loadPlanDetail')}
+        {!busy && !dialog && <Button variant="link" onClick={() => refresh()}>{t('actions.retry')}</Button>}</div>}
+      {confirmedId === selection.id && <div className="quiet-actions justify-between border-t pt-3">
+        <Button variant="outline" disabled={!detail || busy} data-quiet-focus="plan-edit" onClick={event =>
+          selection.phase === 'ready' && rememberDialogOrigin(event.currentTarget, { kind: 'edit', editor: { original: selection, locale,
+            draft: { ...blankPlan(), description: selection.description, interestRate: rateFmt(selection.detail.interestRate, locale, 12) } } })}><Pencil />{t('quiet.edit')}</Button>
+        <Button variant="ghost" className="text-destructive" data-quiet-focus="plan-delete" aria-disabled={!detail || busy} onClick={event =>
+          selection.phase === 'ready' && !busy && rememberDialogOrigin(event.currentTarget, { kind: 'delete', selection })}><Trash2 /> {t('actions.deletePlan')}</Button>
+      </div>}
+    </section> : <>
+      {writes.feedback(showValues && dialog ? key : undefined, list.rows.length > 0)}
+      {list.missing && <p role="alert">{t('quiet.notFound')}</p>}
+      <InstallmentPortfolio records={records} count={list.rows.length} summary={summary} filter={filters.tab || 'ALL'} loading={list.loading}
+        loadError={list.error} hasReading={list.hasReading} recovering={writes.recovering} createBlocked={busy}
+        onRetry={() => void list.read()} onOpen={list.select} filters={filters} change={change}
+        onFilter={tab => change({ ...filters, tab: tab === 'ALL' ? '' : tab })}
+        onNew={event => !active.current && !writes.busy('create') && rememberDialogOrigin(event.currentTarget, { kind: 'edit', editor: { draft: blankPlan(), locale } })} />
+    </>}
+    {showValues && editor && <InstallmentPlanEditor open creating={action?.status === 'pending'} action={action} form={form} editing={!!editor.original}
+      refreshing={!!editor.original && !detail} retryDetail={retryDetail}
+      inputLocale={editor.locale} cards={cards.rows} categories={categories.rows} cardNotice={cards.notice} categoryNotice={categories.notice}
+      planTypes={types} onSubmit={save}
+      onFieldChange={(field, value) => setForm(prev => ({ ...prev, [field]: value }))} onAmountChange={v => updateAmount('totalAmount', v)}
+      onCountChange={v => updateAmount('installmentCount', v)} onOpenChange={v => { if (!v) dismissDialog(); }} onCloseAutoFocus={restore} />}
+    {showValues && dialog?.kind === 'delete' && <InstallmentDeleteConfirmation open deleting={action?.status === 'pending'} action={action}
+      actionDisabled={!detail || list.error || busy} planDescription={dialog.selection.description} onConfirm={remove} onCloseAutoFocus={restore}
+      onOpenChange={v => { if (!v) dismissDialog(); }} />}
+    {showValues && dialog?.kind === 'pay' && <ConsortiumInstallmentPayment plan open refreshing={selection !== dialog.selection} retryDetail={retryDetail}
+      listFeedback={!locked(action) && paymentIssue}
+      submitting={action?.status === 'pending'} action={action}
+      parent={dialog.selection.description} installment={dialog.row} form={pay} onFieldChange={(field, value) => setPay(prev => ({ ...prev, [field]: value }))}
+      onCancel={dismissDialog} onCloseAutoFocus={restore} onConfirm={confirm} />}
+  </>;
 }
 
-function InstallmentMetrics({ label, metrics }: { label: string; metrics: { label: string; value: string; note?: string }[] }) {
-  return (
-    <dl aria-label={label} className="grid grid-cols-2 gap-x-4 gap-y-5 rounded-lg border bg-card p-4 md:grid-cols-4">
-      {metrics.map((metric, index) => (
-        <div key={metric.label} className="min-w-0">
-          <dt className="text-xs text-muted-foreground">{metric.label}</dt>
-          <dd className={cn('mt-1 break-words font-mono font-semibold tabular-nums', index === 0 ? 'text-xl' : 'text-base')}>{metric.value}</dd>
-          {metric.note && <dd className="mt-1 text-xs text-muted-foreground">{metric.note}</dd>}
-        </div>
-      ))}
-    </dl>
-  );
+function PlanMetrics({ label, principal, paid, remaining, overdue }: { label: string; principal: number; paid: number; remaining: number; overdue?: number }) {
+  const t = useSafeTranslations('installments');
+  const locale = useSafeLocale();
+  const values = [['quiet.open', remaining], ['quiet.principal', principal], ['quiet.total', paid + remaining], ['quiet.paid', paid]] as const;
+  return <QuietStrip label={label}>
+    {values.map(([key, amount], i) =>
+      <FinanceMetric key={key} kind="currency" variant="compact" label={t(key)} value={currencyFmt(amount, locale)}
+        caption={i === 0 && overdue !== undefined ? t('portfolio.overdueCount', { count: overdue }) : undefined}
+        valueClassName={cn('mt-1 break-words', i === 0 ? 'text-xl' : 'text-base')} />)}
+  </QuietStrip>;
 }
 
-export function InstallmentPortfolio({ summary, count, records, filter, loadError, onRetry, onFilter, onNew, onOpen }: {
+function PlanProgress({ plan }: { plan: InstallmentPlan }) {
+  const t = useSafeTranslations('installments');
+  const label = `${plan.paidInstallments} / ${plan.installmentCount}`;
+  return <div className="space-y-1.5"><span className="font-mono">{label}</span>
+    <FinanceProgress label={t('quiet.count')} value={plan.paidInstallments} max={plan.installmentCount} valueText={label} showHeader={false} /></div>;
+}
+
+export function InstallmentPortfolio({ summary, count, records, filter, loading, loadError, hasReading, recovering, createBlocked, onRetry, onFilter, onNew, onOpen, filters = defaultFilters, change = () => {} }: {
   summary: { totalFinanced: number; totalPaid: number; remaining: number; overdueCount: number };
-  count: number; records: InstallmentPlan[]; filter: string; loadError?: boolean; onRetry?: () => void; onFilter: (value: string) => void; onNew: (event: MouseEvent<HTMLButtonElement>) => void;
-  onOpen: (plan: InstallmentPlan) => void;
+  count: number; records: InstallmentPlan[]; filter: string; loading?: boolean; loadError?: boolean; onRetry?: () => void;
+  hasReading?: boolean; recovering?: boolean; createBlocked?: boolean;
+  filters?: PortfolioFilters; change?: (filters: PortfolioFilters) => void; onFilter: (value: string) => void;
+  onNew: (event: MouseEvent<HTMLButtonElement>) => void; onOpen: (plan: InstallmentPlan) => void;
+}) {
+  const t = useSafeTranslations('installments');
+  const shared = useSafeTranslations('shared');
+  const { showValues } = useQuietPrivacy();
+  const text = (s: string) => showValues ? s : maskQuietText(s);
+  const { capture, ...search } = usePrivateQuery(filters.search, value => change({ ...filters, search: value }));
+  const panel = usePortfolioPanel(filters, change, buildInstallmentPlanTypes(t));
+  return <section aria-labelledby="installments-title" onChangeCapture={capture}>
+    <QuietHeading id="installments-title" title={t('title')} description={t('subtitle')} actions={
+      <Button aria-disabled={createBlocked} onClick={createBlocked ? undefined : onNew} data-quiet-focus="plan-new"><Plus />{t('actions.newPlan')}</Button>} />
+    {loading && <div role="status">{t('loading')}<Skeleton className="h-24" /></div>}
+    {loadError && !recovering && <div role="alert">{t('errors.loadPlans')} {hasReading && shared('feedback.lastReading')}
+      <Button variant="link" onClick={onRetry}>{t('actions.retry')}</Button></div>}
+    {!loading && ((!loadError && !recovering) || (hasReading && count > 0)) && <>
+      <PlanMetrics label={t('summary.ariaLabel')} principal={summary.totalFinanced} paid={summary.totalPaid} remaining={summary.remaining} overdue={summary.overdueCount} />
+      <QuietFilters {...search} {...panel} label={t('quiet.search')} count={records.length} total={count} onClear={() => change(defaultFilters)}
+        tab={filter === 'ALL' ? '' : filter} onTabChange={onFilter} tabs={[...INSTALLMENT_FILTER_TABS.map(f => ({ value: f.key === 'ALL' ? '' : f.key, label: t(f.labelKey) })),
+          { value: 'CANCELLED', label: t('planStatus.CANCELLED') }]} />
+      {records.length === 0 ? <p role="status">{t(count ? 'quiet.filtered' : 'empty.ALL')}</p> :
+        <QuietTable label={t('portfolio.sectionTitle')} rows={records} rowKey={p => p.id} columns={[
+          { key: 'plan', label: t('quiet.plan'), render: p => <div className="wrap-anywhere"><strong>{text(p.description)}</strong>
+            <p className="text-xs text-muted-foreground">{t((INSTALLMENT_PLAN_TYPE_META[p.type] ?? INSTALLMENT_PLAN_TYPE_META.FINANCING).labelKey)} · <QuietAmount value={p.totalAmount} /></p>
+            <small>{text([p.card?.name, p.category?.name].filter(Boolean).join(' · '))}</small></div> },
+          { key: 'status', label: t('quiet.status'), render: p => <span className={cn('rounded-md bg-muted px-2 py-1 text-xs', displayStatus(p) === 'OVERDUE' && 'text-[var(--ds-accent-danger)]')}>{t(INSTALLMENT_PLAN_STATUS_KEYS[displayStatus(p)])}</span> },
+          { key: 'count', label: t('quiet.count'), render: p => <PlanProgress plan={p} /> },
+          { key: 'due', label: t('quiet.nextDue'), render: p => <NextPayment next={p.nextInstallment} /> },
+          { key: 'amount', label: t('quiet.open'), align: 'end', sensitive: true, render: p => p.metrics ? <QuietAmount value={p.metrics.remainingAmount} /> : '—' },
+          { key: 'action', label: t('quiet.action'), align: 'end', render: p => <Button variant="link" className="min-h-11 px-0" id={`plan-row-${p.id}`} data-quiet-focus={`plan-row-${p.id}`}
+            aria-label={t('actions.openAriaLabel', { description: text(p.description) })} onClick={() => onOpen(p)}>{t('quiet.view')}<ChevronRight /></Button> },
+        ]} />}
+    </>}
+  </section>;
+}
+
+export function InstallmentEntries({ plan, paying, onPay, childId, next }: {
+  plan: InstallmentPlan; paying: string | null; childId?: string; next?: NextDue | null;
+  onPay: (id: string, event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const t = useSafeTranslations('installments');
   const locale = useSafeLocale();
-  const emptyKey = INSTALLMENT_FILTER_TABS.find((tab) => tab.key === filter)?.emptyKey;
-  return (
-    <section className="min-w-0 space-y-5" aria-labelledby="installments-title">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 id="installments-title" tabIndex={-1} className="text-xl font-semibold tracking-tight">{t('title')}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">{t('subtitle')}</p>
-        </div>
-        <Button className="min-h-11" onClick={onNew}><Plus aria-hidden="true" /> {t('actions.newPlan')}</Button>
-      </header>
-      {loadError && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-4 text-sm">
-          <p className="text-destructive">{t('errors.loadPlans')}</p>
-          {onRetry && <Button variant="outline" className="min-h-11" onClick={onRetry}>{t('actions.retry')}</Button>}
-        </div>
-      )}
-      <InstallmentMetrics label={t('summary.ariaLabel')} metrics={[
-        { label: t('summary.remainingAmount'), value: currencyFmt(summary.remaining, locale), note: t('summary.remainingNote') },
-        { label: t('summary.totalFinanced'), value: currencyFmt(summary.totalFinanced, locale), note: t('summary.planCount', { count }) },
-        { label: t('summary.totalPaid'), value: currencyFmt(summary.totalPaid, locale) },
-        { label: t('summary.overdueInstallments'), value: String(summary.overdueCount), note: summary.overdueCount > 0 ? t('summary.attentionNeeded') : t('summary.noOverdue') },
-      ]} />
-      <section aria-labelledby="plan-records-title" className="space-y-3">
-        <h3 id="plan-records-title" className="font-semibold">{t('portfolio.sectionTitle')}</h3>
-        <div role="group" aria-label={t('filters.ariaLabel')} className="flex flex-wrap gap-2">
-          {INSTALLMENT_FILTER_TABS.map((tab) => (
-            <Button key={tab.key} className="min-h-11" variant={filter === tab.key ? 'secondary' : 'outline'}
-              aria-pressed={filter === tab.key} onClick={() => onFilter(tab.key)}>{t(tab.labelKey)}</Button>
-          ))}
-        </div>
-        {records.length === 0 ? (
-          <p className="rounded-lg border bg-card p-5 text-sm text-muted-foreground">{emptyKey ? t(emptyKey) : ''}</p>
-        ) : (
-          <ul className="divide-y rounded-lg border bg-card">
-            {records.map((plan) => {
-              const config = INSTALLMENT_PLAN_TYPE_META[plan.type] || INSTALLMENT_PLAN_TYPE_META.FINANCING;
-              const statusKey = INSTALLMENT_PLAN_STATUS_KEYS[planDisplayStatus(plan)];
-              const progressPct = plan.installmentCount > 0 ? Math.round((plan.paidInstallments / plan.installmentCount) * 100) : 0;
-              const nextInstallment = plan.installments?.find((i) => i.status === 'PENDING' || i.status === 'OVERDUE');
-              const overdueInstallments = plan.metrics?.overdueCount ?? 0;
-              return (
-                <li key={plan.id} className="min-w-0 p-2">
-                  <button type="button" id={`plan-row-${plan.id}`} aria-label={t('actions.openAriaLabel', { description: plan.description })} onClick={() => onOpen(plan)}
-                    className="grid w-full min-w-0 gap-3 rounded-md p-2 text-left hover:bg-accent md:grid-cols-3 md:items-center">
-                    <span className="flex min-w-0 items-start gap-2">
-                      <config.icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0">
-                        <span className="block break-words text-sm font-semibold">{plan.description}</span>
-                        <span className="block text-xs text-muted-foreground">{t(config.labelKey)} · {statusKey ? t(statusKey) : plan.status}</span>
-                        {(plan.card || plan.category) && <span className="block break-words text-xs text-muted-foreground">{[plan.card?.name, plan.category?.name].filter(Boolean).join(' · ')}</span>}
-                      </span>
-                    </span>
-                    <span className="min-w-0 text-xs text-muted-foreground">
-                      {t('portfolio.totalLabel')} <span className="break-words font-mono font-semibold tabular-nums text-foreground">{currencyFmt(plan.totalAmount, locale)}</span>
-                      <span className="block font-mono tabular-nums">{t('portfolio.perMonth', { amount: currencyFmt(plan.monthlyValue, locale), count: plan.installmentCount })}</span>
-                    </span>
-                    <span className="min-w-0 text-xs text-muted-foreground">
-                      <span className="block font-mono tabular-nums">{t('portfolio.paidOf', { paid: plan.paidInstallments, total: plan.installmentCount, percent: progressPct })}</span>
-                      {overdueInstallments > 0 && <span className="block text-destructive">{t('portfolio.overdueCount', { count: overdueInstallments })}</span>}
-                      {nextInstallment && (plan.status === 'ACTIVE' || planDisplayStatus(plan) === 'ACTIVE') && <span className="block">{t('portfolio.nextDue', { date: dateFmt(nextInstallment.dueDate, locale) })}</span>}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
-    </section>
-  );
-}
-
-type InstallmentEntryFilter = 'ALL' | 'PENDING' | 'PAID' | 'OVERDUE';
-
-export function InstallmentEntries({ plan, paying, onPay }: { plan: InstallmentPlan; paying: string | null; onPay: (id: string) => void }) {
-  const t = useSafeTranslations('installments');
-  const locale = useSafeLocale();
-  const [entryFilter, setEntryFilter] = useState<InstallmentEntryFilter>('ALL');
-  const pendingJumpIdRef = useRef<string | null>(null);
-  const entryRefs = useRef(new Map<string, HTMLLIElement>());
-  const payButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-
-  const allInstallments = useMemo(() => plan.installments ?? [], [plan.installments]);
-  const filteredInstallments = useMemo(() => {
-    if (entryFilter === 'PENDING') {
-      return allInstallments.filter((inst) => inst.status === 'PENDING' || inst.status === 'OVERDUE');
-    }
-    if (entryFilter === 'OVERDUE') {
-      return allInstallments.filter((inst) => inst.isOverdue);
-    }
-    if (entryFilter === 'PAID') {
-      return allInstallments.filter((inst) => inst.status === 'PAID');
-    }
-    return allInstallments;
-  }, [allInstallments, entryFilter]);
-
-  const firstOpenInstallment = useMemo(
-    () => allInstallments.find((inst) => inst.installmentPlanId === plan.id && (inst.status === 'PENDING' || inst.status === 'OVERDUE')),
-    [allInstallments, plan.id],
-  );
-
-  const focusPendingEntry = useCallback((targetId: string) => {
-    const rowEl = entryRefs.current.get(targetId);
-    const actionEl = payButtonRefs.current.get(targetId);
-    if (!rowEl && !actionEl) return false;
-    const prefersReducedMotion = typeof window !== 'undefined'
-      && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-    rowEl?.scrollIntoView?.({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'center' });
-    if (actionEl && !actionEl.disabled) {
-      actionEl.focus();
-    } else {
-      rowEl?.focus();
-    }
-    return true;
-  }, []);
-
+  const [filter, setFilter] = useState('ALL');
+  const jump = useRef(false);
+  const rows = plan.installments?.filter(r => r.installmentPlanId === plan.id) ?? [];
+  const first = firstOpen(rows, next);
+  const filtered = rows.filter(r => filter === 'ALL' || (filter === 'PAID' ? r.status === 'PAID' : filter === 'OVERDUE' ? r.isOverdue : r.status !== 'PAID'));
   useEffect(() => {
-    const targetId = pendingJumpIdRef.current;
-    if (!targetId) return;
-    if (focusPendingEntry(targetId)) {
-      pendingJumpIdRef.current = null;
-    }
-  }, [entryFilter, filteredInstallments, focusPendingEntry]);
-
-  const jumpToNextPending = () => {
-    if (!firstOpenInstallment) return;
-    if (entryFilter === 'PAID' || entryFilter === 'OVERDUE') {
-      pendingJumpIdRef.current = firstOpenInstallment.id;
-      setEntryFilter('ALL');
-      return;
-    }
-    pendingJumpIdRef.current = null;
-    focusPendingEntry(firstOpenInstallment.id);
-  };
-
-  return (
-    <section aria-labelledby="plan-entries-title" className="space-y-3">
-      <h3 id="plan-entries-title" className="font-semibold">{t('entries.title')}</h3>
-      {allInstallments.length === 0 ? (
-        <p className="rounded-lg border bg-card p-5 text-sm text-muted-foreground">{t('entries.empty')}</p>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div role="group" aria-label={t('entries.filters.ariaLabel')} className="flex flex-wrap gap-2">
-              {(['ALL', 'PENDING', 'PAID', 'OVERDUE'] as const).map((status) => (
-                <Button
-                  key={status}
-                  type="button"
-                  variant={entryFilter === status ? 'secondary' : 'outline'}
-                  className="min-h-11"
-                  aria-pressed={entryFilter === status}
-                  onClick={() => setEntryFilter(status)}
-                >
-                  {t(`entries.filters.${status}`)}
-                </Button>
-              ))}
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-11"
-              disabled={!firstOpenInstallment}
-              onClick={jumpToNextPending}
-            >
-              {t('actions.jumpToNextPending')}
-            </Button>
-          </div>
-          {filteredInstallments.length === 0 ? (
-            <p className="rounded-lg border bg-card p-5 text-sm text-muted-foreground">{t('entries.emptyFiltered')}</p>
-          ) : (
-            <ul className="divide-y rounded-lg border bg-card">
-              {filteredInstallments.map((inst) => {
-                const status = inst.status === 'PAID' ? 'PAID' : inst.isOverdue ? 'OVERDUE' : 'PENDING';
-                const config = INSTALLMENT_ENTRY_STATUS_META[status];
-                const isPaying = paying === inst.id;
-                const label = t('entries.label', { number: inst.number, total: plan.installmentCount });
-                return (
-                  <li
-                    key={inst.id}
-                    tabIndex={-1}
-                    ref={(node) => {
-                      if (node) entryRefs.current.set(inst.id, node);
-                      else entryRefs.current.delete(inst.id);
-                    }}
-                    className="grid min-w-0 items-center gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto]"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-sm font-medium">{label}</p>
-                      <p className="text-xs text-muted-foreground">{t('entries.dueDate', { date: dateFmt(inst.dueDate, locale) })}{inst.paidDate && ` · ${t('entries.paidOn', { date: dateFmt(inst.paidDate, locale) })}`}</p>
-                    </div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <span className={cn('rounded px-2 py-0.5 text-xs font-medium', config.className)}>{t(config.labelKey)}</span>
-                      <span className="break-words font-mono text-sm font-semibold tabular-nums">{currencyFmt(inst.amount, locale)}</span>
-                      {inst.installmentPlanId === plan.id && inst.status !== 'PAID' && (
-                        <Button
-                          ref={(node) => {
-                            if (node) payButtonRefs.current.set(inst.id, node);
-                            else payButtonRefs.current.delete(inst.id);
-                          }}
-                          variant="outline"
-                          className="min-h-11"
-                          disabled={paying !== null}
-                          aria-label={t('entries.payAriaLabel', { number: inst.number, total: plan.installmentCount })}
-                          aria-busy={isPaying}
-                          onClick={(event) => {
-                            const button = event.currentTarget;
-                            // Preserve keyboard focus before the control is disabled or replaced.
-                            if (button.ownerDocument.activeElement === button) {
-                              button.ownerDocument.getElementById('plan-detail-title')?.focus();
-                            }
-                            return onPay(inst.id);
-                          }}
-                        >
-                          <Check aria-hidden="true" /> {isPaying ? t('entries.paying') : t('entries.pay')}
-                        </Button>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </>
-      )}
-    </section>
-  );
+    if (jump.current && first) { jump.current = false; document.getElementById(`entry-${first.id}`)?.focus(); }
+  }, [filter, first]);
+  return <section className="space-y-3" aria-label={t('entries.title')}>
+    <div role="group" aria-label={t('entries.filters.ariaLabel')} className="quiet-actions">
+      {(['ALL','PENDING','PAID','OVERDUE'] as const).map(tab => <Button key={tab} aria-pressed={filter === tab}
+        variant={filter === tab ? 'secondary' : 'ghost'} onClick={() => setFilter(tab)}>{t(`entries.filters.${tab}`)}</Button>)}
+      <Button variant="outline" disabled={!first} onClick={() => {
+        if (filter === 'ALL') document.getElementById(`entry-${first?.id}`)?.focus();
+        else { jump.current = true; setFilter('ALL'); }
+      }}>{t('actions.jumpToNextPending')}</Button>
+    </div>
+    {!filtered.length && <p>{t(rows.length ? 'entries.emptyFiltered' : 'entries.empty')}</p>}
+    <ul className="divide-y rounded-xl border bg-card">{filtered.map(row => {
+      const status = row.status === 'PAID' ? 'PAID' : row.isOverdue ? 'OVERDUE' : 'PENDING';
+      const config = INSTALLMENT_ENTRY_STATUS_META[status];
+      return <li key={row.id} id={`entry-${row.id}`} tabIndex={-1} className="quiet-row flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
+        <div><strong>{t('entries.label', { number: row.number, total: plan.installmentCount })}</strong>
+          <p>{t('entries.dueDate', { date: dateFmt(row.dueDate, locale) })}</p>
+          {row.paidDate && <p>{t('entries.paidOn', { date: dateFmt(row.paidDate, locale) })}</p>}</div>
+        <span className={cn('rounded px-2 py-1 text-xs', config.className)}>{status === 'PENDING' && dueDay(new Date(row.dueDate)) === localDay(new Date()) ? t('quiet.today') : t(config.labelKey)}</span>
+        <QuietAmount value={row.amount} />
+        {row.status !== 'PAID' && plan.status !== 'COMPLETED' && childId == null && <Button variant="outline" disabled={paying !== null}
+          aria-label={t('entries.payAriaLabel', { number: row.number, total: plan.installmentCount })} data-quiet-focus={`pay-${row.id}`}
+          onClick={event => onPay(row.id, event)}>{t('entries.pay')}</Button>}
+      </li>;
+    })}</ul>
+  </section>;
 }

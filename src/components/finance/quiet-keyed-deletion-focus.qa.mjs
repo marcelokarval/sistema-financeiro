@@ -1,676 +1,274 @@
-// Só execute (inclusive bundle/help/version/cleanup) dentro do preflight aprovado de 0006.
-// O supervisor prova isolamento do SO da árvore inteira e descarte do perfil.
-// QUIET_QA_BASELINE_ACCOUNTS e QUIET_QA_BASELINE_CARDS: arquivos RO do commit a55192c0f2afed0bf26d4789dbee049a942561fc;
-// QUIET_QA_SCRATCH: tmpfs privado.
-import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+// Executar somente via .zscripts/quiet-qa.py candidate --runner keyed-deletion-focus.
+import { runQuiet } from './quiet-qa-support.mjs';
 
-const baseRef = 'a55192c0f2afed0bf26d4789dbee049a942561fc';
-const baseHashes = {
-  accounts: 'cc17f32e9385fbe8cba2ea48a7d835024748c00bf305d9cf686f101f0ed7875f',
-  cards: 'cddea7b62500bac4c108c6158536922d83af3c94b98663a0bdcfd7f4650fc09f',
-};
-const source = fileURLToPath(import.meta.url);
-const financeDir = dirname(source);
-const accountsViewPath = join(financeDir, 'accounts-view.tsx');
-const cardsViewPath = join(financeDir, 'cards-view.tsx');
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const hookPath = join(root, 'src/hooks/use-keyed-mutation-lock.ts');
+const cases = ['account', 'tx', 'card'].flatMap(entity =>
+  ['Escape', 'Cancelar', 'early', 'late'].map(order => `${entity}/Excluir/${order}`));
+cases.push('tx/Excluir/A->B');
 
-function installFixture(AccountsView, CardsView, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster) {
-  const initialAccounts = ['a', 'b'].map((id) => ({
-    id,
-    name: `Conta ${id.toUpperCase()}`,
-    type: 'CASH',
-    balance: id === 'a' ? 100 : 250,
-    color: '#22c55e',
-    icon: 'wallet',
-    isActive: true,
-    _count: { transactions: id === 'a' ? 2 : 0 },
-  }));
-  const initialTxs = ['a', 'b'].map((id, idx) => ({
-    id: `tx-${id}`,
-    type: idx === 0 ? 'EXPENSE' : 'INCOME',
-    amount: idx === 0 ? 15 : 40,
-    description: `Transação ${id.toUpperCase()}`,
-    date: '2026-01-15T00:00:00.000Z',
-    categoryId: null,
-    notes: '',
-    category: null,
-  }));
-  const initialCards = ['a', 'b'].map((id) => ({
-    id,
-    name: `Cartão ${id.toUpperCase()}`,
-    type: 'CREDIT',
-    brand: 'VISA',
-    lastFourDigits: id === 'a' ? '1111' : '2222',
-    creditLimit: 1000,
-    currentBalance: 100,
-    closingDay: 1,
-    dueDay: 10,
-    color: '#8b5cf6',
-    flag: '',
-  }));
+const entry = `
+  import { createRoot } from 'react-dom/client';
+  import { FinanceToaster } from './finance-toaster';
+  import { AppIntlProvider } from '@/i18n/provider';
+  import { getMessagesForLocale } from '@/i18n/messages';
+  import { useAppStore } from '@/lib/store';
+  import { AccountsView } from './accounts-view';
+  import { CardsView } from './cards-view';
 
-  const qa = window.qa = {
-    calls: [],
-    unexpected: [],
-    entity: null,
-    mode: null,
-    pending: {},
-    readReleased: false,
-    closePoint: null,
-    earlyJsonWhilePortalConnected: null,
-    deletePortal: null,
-  };
-  let deleted = false;
-  const readAccounts = () => initialAccounts.filter(({ id }) => !(qa.entity === 'account' && deleted && id === 'a'));
-  const readTxs = () => initialTxs.filter(({ id }) => !(qa.entity === 'tx' && deleted && id === 'tx-a'));
-  const readCards = () => initialCards.filter(({ id }) => !(qa.entity === 'card' && deleted && id === 'a'));
-  const readRows = () => (qa.entity === 'account' ? readAccounts() : qa.entity === 'tx' ? readTxs() : readCards());
-  const hold = (key) => new Promise((resolve) => { qa.pending[key] = resolve; });
-
-  qa.release = (key) => {
-    const resolve = qa.pending[key];
-    if (!resolve) throw new Error(`Sem resposta pendente: ${key}`);
-    delete qa.pending[key];
-    if (key === 'write') {
-      deleted = true;
-      resolve(new Response(null, { status: 204 }));
-    } else {
-      qa.readReleased = true;
-      resolve(Response.json(readRows()));
-    }
-  };
-
+  const { locale } = window.quietCell;
+  const ids = ['a', 'b'];
+  const accounts = ids.map(id => ({ id, name: 'Conta ' + id.toUpperCase(), type: 'CASH',
+    balance: id === 'a' ? 100 : 250, icon: 'wallet', color: '#22c55e', isActive: true,
+    _count: { transactions: id === 'a' ? 2 : 0 } }));
+  const cards = ids.map(id => ({ id, name: 'Cartão ' + id.toUpperCase(), type: 'CREDIT', brand: 'VISA',
+    lastFourDigits: id === 'a' ? '1111' : '2222', creditLimit: 1000, currentBalance: 100,
+    color: '#8b5cf6', closingDay: 1, dueDay: 10, flag: '' }));
+  const transactions = ids.map(id => ({ id: 'tx-' + id, accountId: 'a', description: 'Transação ' + id.toUpperCase(),
+    date: '2026-01-15T00:00:00.000Z', categoryId: null, category: null, notes: '',
+    type: id === 'a' ? 'EXPENSE' : 'INCOME', amount: id === 'a' ? 15 : 40 }));
+  const lists = { '/api/accounts': accounts, '/api/cards': cards, '/api/transactions?accountId=a': transactions };
+  const qa = window.qa = { calls: [], unexpected: [], released: false, early: null };
   window.fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
     qa.calls.push({ method, url, body: init?.body ?? null });
+    if (method === 'DELETE' && !qa.write && !qa.deleted) {
+      return new Promise(resolve => {
+        qa.write = () => {
+          qa.deleted = JSON.parse(init.body).id;
+          delete qa.write;
+          resolve(new Response(null, { status: 204 }));
+        };
+      });
+    }
     if (method === 'GET') {
       if (url === '/api/categories' || url.startsWith('/api/transactions?from=')) return Response.json([]);
-      if (url === '/api/accounts') {
-        if (qa.entity === 'account' && deleted) {
-          if (qa.mode === 'late') return hold('read');
-          if (qa.mode === 'early') {
-            qa.readReleased = true;
-            const rows = readAccounts();
-            return {
-              ok: true,
-              json: () => {
-                qa.earlyJsonWhilePortalConnected = qa.deletePortal?.isConnected === true;
-                return Promise.resolve(rows);
-              },
-            };
-          }
-        }
-        return Response.json(readAccounts());
-      }
-      if (url === '/api/transactions?accountId=a') {
-        if (qa.entity === 'tx' && deleted) {
-          if (qa.mode === 'late') return hold('read');
-          if (qa.mode === 'early') {
-            qa.readReleased = true;
-            const rows = readTxs();
-            return {
-              ok: true,
-              json: () => {
-                qa.earlyJsonWhilePortalConnected = qa.deletePortal?.isConnected === true;
-                return Promise.resolve(rows);
-              },
-            };
-          }
-        }
-        return Response.json(readTxs());
-      }
-      if (url === '/api/cards') {
-        if (qa.entity === 'card' && deleted) {
-          if (qa.mode === 'late') return hold('read');
-          if (qa.mode === 'early') {
-            qa.readReleased = true;
-            const rows = readCards();
-            return {
-              ok: true,
-              json: () => {
-                qa.earlyJsonWhilePortalConnected = qa.deletePortal?.isConnected === true;
-                return Promise.resolve(rows);
-              },
-            };
-          }
-        }
-        return Response.json(readCards());
+      if (lists[url]) {
+        if (!qa.deleted || url !== qa.resource) return Response.json(lists[url]);
+        const rows = lists[url].filter(row => row.id !== qa.deleted);
+        if (qa.order === 'late' || (qa.order === 'replace' && !qa.read)) return new Promise(resolve => {
+          qa.read = () => {
+            delete qa.read;
+            qa.released = true;
+            resolve(Response.json(qa.order === 'replace' ? lists[url].slice(0, 1) : rows));
+          };
+        });
+        const response = Response.json(rows);
+        const json = response.json.bind(response);
+        response.json = () => { qa.early = qa.portal.isConnected; qa.released = true; return json(); };
+        return response;
       }
     }
-    if (method === 'DELETE' && ['early', 'late', 'hold-write'].includes(qa.mode)) {
-      if (
-        (qa.entity === 'account' && url === '/api/accounts') ||
-        (qa.entity === 'tx' && url.startsWith('/api/transactions?id=')) ||
-        (qa.entity === 'card' && url === '/api/cards')
-      ) {
-        return hold('write');
-      }
-    }
-    qa.unexpected.push(`${method} ${url}`);
-    throw new Error(`Fetch fora da fixture de exclusão: ${method} ${url}`);
+    qa.unexpected.push(method + ' ' + url);
+    throw Error('Fora da fixture: ' + url);
   };
-
-  qa.mount = (entity, theme) => {
-    qa.entity = entity;
-    deleted = false;
-    qa.calls = [];
-    qa.unexpected = [];
-    qa.mode = null;
-    qa.pending = {};
-    qa.readReleased = false;
-    qa.closePoint = null;
-    qa.earlyJsonWhilePortalConnected = null;
-    qa.deletePortal = null;
-    const viewElement = entity === 'card'
-      ? createElement(CardsView)
-      : createElement(AccountsView, { refreshCounter: 0, onLaunchClose() {} });
+  function Accounts() {
+    const refreshCounter = useAppStore(state => state.refreshVersion);
+    return <AccountsView refreshCounter={refreshCounter} onLaunchClose={() => {}} />;
+  }
+  qa.refresh = () => useAppStore.getState().refresh();
+  qa.mount = ({ resource, order, selector }) => {
+    qa.resource = resource;
+    qa.order = order;
+    qa.snapshot = () => {
+      const active = document.activeElement;
+      const survivor = qa.survivor;
+      return { rows: Array.from(document.querySelectorAll(selector), n => n.dataset.quietFocus),
+        portal: qa.portal.isConnected, origin: qa.origin.isConnected, pendingRead: !!qa.read, released: qa.released,
+        early: qa.early, tag: active.localName, connected: active.isConnected, onOrigin: active === qa.origin,
+        onFallback: survivor.isConnected && active === survivor, fallbackDisabled: survivor.matches(':disabled, [aria-disabled=true]') };
+    };
+    const card = resource === '/api/cards';
+    useAppStore.getState().setCurrentView(card ? 'cards' : 'accounts');
     createRoot(document.getElementById('root')).render(
-      createElement(
-        ThemeProvider,
-        { attribute: 'class', forcedTheme: theme, disableTransitionOnChange: true },
-        createElement(
-          AppIntlProvider,
-          { locale: 'pt', messages: getMessagesForLocale('pt') },
-          viewElement,
-          createElement(Toaster),
-        ),
-      ),
-    );
+      <AppIntlProvider locale={locale} messages={getMessagesForLocale(locale)}>
+        {card ? <CardsView /> : <Accounts />}<FinanceToaster />
+      </AppIntlProvider>);
   };
+`;
 
-  qa.focus = (node = document.activeElement) => ({
-    role: node?.getAttribute('role') || (node?.tagName === 'BUTTON' ? 'button' :
-      /^H[1-6]$/.test(node?.tagName) ? 'heading' : node?.tagName === 'BODY' ? 'body' : node?.tagName.toLowerCase() ?? null),
-    name: node === document.body ? '' : (node?.getAttribute('aria-label') ?? node?.textContent ?? '').trim(),
-    connected: !!node?.isConnected,
-    focused: !!node && document.activeElement === node,
-  });
-}
-
-// Serializado para a VM do CLI. As leituras DOM correm dentro da página.
-async function runCases(page, html, width, theme) {
-  const url = 'https://finance-qa.invalid/';
-  const results = [];
-  const errors = [];
-  const blocked = [];
-  const pageError = (error) => errors.push(error.message);
-  const routeAll = (route) => {
-    const req = route.request();
-    if (req.url() === url && req.method() === 'GET' && req.isNavigationRequest()) {
-      return route.fulfill({ path: html, contentType: 'text/html; charset=utf-8' });
+await runQuiet({ cases, entry, run: async (page, { locale }, { scenario, control, focus, money, ensure }) => {
+  const tr = (pt, es, en) => ({ pt, es, en })[locale];
+  const cancel = tr('Cancelar', 'Cancelar', 'Cancel');
+  const remove = tr('Excluir', 'Eliminar', 'Delete');
+  const openAccount = tr('Abrir conta', 'Abrir cuenta', 'Open account');
+  const spec = {
+    account: { label: 'Conta', selector: '[data-account-detail]', prefix: 'account', resource: '/api/accounts',
+      fallback: tr('Nova conta', 'Nueva cuenta', 'New account'), open: openAccount,
+      title: tr('Excluir conta?', '¿Eliminar cuenta?', 'Delete account?'), noun: tr('conta', 'cuenta', 'account') },
+    card: { label: 'Cartão', selector: '[data-card-detail]', prefix: 'card', resource: '/api/cards',
+      fallback: tr('Novo cartão', 'Nueva tarjeta', 'New card'), open: tr('Abrir cartão', 'Abrir tarjeta', 'Open card'),
+      title: tr('Excluir cartão?', '¿Eliminar tarjeta?', 'Delete card?'), noun: tr('cartão', 'tarjeta', 'card') },
+    tx: { label: 'Transação', selector: '[data-quiet-focus^="transaction-"]', prefix: 'transaction-tx',
+      resource: '/api/transactions?accountId=a', fallback: tr('Nova transação', 'Nueva transacción', 'New transaction'),
+      title: tr('Excluir transação?', '¿Eliminar transacción?', 'Delete transaction?'), noun: tr('transação', 'transacción', 'transaction') },
+  };
+  const btn = (name, root) => control('button', name, root);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const row = (s, id) => page.locator(`[data-quiet-focus="${s.prefix}-${id}"]`);
+  async function open(s, id) {
+    const name = `${s.label} ${id.toUpperCase()}`;
+    const item = row(s, id);
+    await item.waitFor();
+    const parent = item.locator(s === spec.tx ? 'xpath=ancestor::li' : 'xpath=ancestor::tr');
+    await btn(s.open ? `${s.open} ${name}` : name, parent);
+    if (s === spec.card) {
+      const more = tr('Mais ações de', 'Más acciones de', 'More actions for');
+      await parent.locator(`summary[aria-label="${more} ${name}"]`).click();
     }
-    blocked.push(req.url());
-    return route.abort();
-  };
-  const invariant = (ok, message) => { if (!ok) throw new Error(message); };
-  const button = (root, name) => root.getByRole('button', { name, exact: true });
-  const heading = (name) => page.getByRole('heading', { name, exact: true });
-
-  const specs = {
-    account: {
-      dialogTitle: 'Excluir conta?',
-      triggerName: 'Excluir conta Conta A',
-      fallbackName: 'Nova conta',
-      aLabel: 'Abrir conta Conta A',
-      bLabel: 'Abrir conta Conta B',
-      readUrl: '/api/accounts',
-      deleteMethod: 'DELETE',
-      deleteUrl: '/api/accounts',
-      deleteBody: '{"id":"a"}',
-    },
-    tx: {
-      dialogTitle: 'Excluir transação?',
-      triggerName: 'Excluir transação Transação A',
-      fallbackName: 'Nova transação',
-      aLabel: 'Excluir transação Transação A',
-      bLabel: 'Excluir transação Transação B',
-      readUrl: '/api/transactions?accountId=a',
-      deleteMethod: 'DELETE',
-      deleteUrl: '/api/transactions?id=tx-a',
-      deleteBody: '{"id":"tx-a"}',
-    },
-    card: {
-      dialogTitle: 'Excluir cartão?',
-      triggerName: 'Excluir cartão Cartão A',
-      fallbackName: 'Novo cartão',
-      aLabel: 'Abrir cartão Cartão A',
-      bLabel: 'Abrir cartão Cartão B',
-      readUrl: '/api/cards',
-      deleteMethod: 'DELETE',
-      deleteUrl: '/api/cards',
-      deleteBody: '{"id":"a"}',
-    },
-  };
-
-  async function witnessTheme() {
-    return page.evaluate(() => ({
-      width: innerWidth,
-      theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
-      background: getComputedStyle(document.body).backgroundColor,
-      overflow: document.documentElement.scrollWidth > innerWidth,
-    }));
-  }
-
-  async function checkFixture() {
-    const unexpected = await page.evaluate(() => window.qa.unexpected);
-    invariant(errors.length === 0 && blocked.length === 0 && unexpected.length === 0, JSON.stringify({ errors, blocked, unexpected }));
-  }
-
-  function requestsFor(entity) {
-    const readUrl = specs[entity].readUrl;
-    return page.evaluate((targetReadUrl) => ({
-      writes: window.qa.calls.filter(({ method }) => method !== 'GET'),
-      reads: window.qa.calls.filter(({ method, url }) => method === 'GET' && url === targetReadUrl).length,
-      unexpected: window.qa.unexpected,
-    }), readUrl);
-  }
-
-  function sameFocus(want, got) {
-    return want.role === got.role && want.name === got.name && got.connected && got.focused;
-  }
-
-  async function openDeleteDialog(entity, triggerOverride) {
-    const spec = specs[entity];
-    const trigger = button(page, triggerOverride ?? spec.triggerName);
-    await trigger.focus();
-    const before = await trigger.evaluate((node) => window.qa.focus(node));
-    invariant(before.focused && before.connected && before.role === 'button', `${entity}: origem inválida ${JSON.stringify(before)}`);
-    const originHandle = await trigger.elementHandle();
-    await trigger.click();
-    const dialog = page.getByRole('alertdialog', { name: spec.dialogTitle, exact: true });
-    await dialog.waitFor();
-    await dialog.evaluate((portal, readUrl) => {
-      window.qa.closePoint = null;
-      window.qa.deletePortal = portal;
+    const origin = await btn(`${remove} ${s.noun} ${name}`, parent);
+    await origin.focus();
+    await focus(origin);
+    await origin.evaluate(node => { window.qa.origin = node; });
+    await page.keyboard.press('Enter');
+    const dialog = await control('alertdialog', s.title);
+    ensure((await dialog.innerText()).includes(name), `Confirmação de outro registro: ${name}`);
+    await dialog.evaluate(portal => {
+      const qa = window.qa;
+      qa.portal = portal;
+      qa.close = null;
       portal.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
-        const labels = Array.from(document.querySelectorAll('button')).map((el) => el.getAttribute('aria-label'));
-        const snap = readUrl === '/api/accounts'
-          ? { aInList: !!document.querySelector('[data-account-detail="a"]'), bInList: !!document.querySelector('[data-account-detail="b"]') }
-          : readUrl === '/api/cards'
-            ? { aInList: !!document.querySelector('[data-card-detail="a"]'), bInList: !!document.querySelector('[data-card-detail="b"]') }
-            : { aInList: labels.includes('Excluir transação Transação A'), bInList: labels.includes('Excluir transação Transação B') };
-        window.qa.closePoint = {
-          focus: window.qa.focus(),
-          portalConnected: portal.isConnected,
-          ...snap,
-          txLoading: document.body.textContent?.includes('Carregando transações…') ?? false,
-          readReleased: window.qa.readReleased,
-          pendingRead: !!window.qa.pending.read,
-          earlyJsonWhilePortalConnected: window.qa.earlyJsonWhilePortalConnected ?? null,
-        };
+        qa.close = qa.snapshot();
       }), { once: true });
-    }, spec.readUrl);
-    return { dialog, originHandle, before };
+    });
+    ensure(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Overflow no alerta');
+    return { dialog, origin };
   }
-
-  async function reset(entity) {
-    if (results.length) await checkFixture();
-    await page.goto(url);
-    await page.evaluate(([kind, name]) => window.qa.mount(kind, name), [entity, theme]);
-    const spec = specs[entity];
-    if (entity === 'tx') {
-      await button(page, 'Abrir conta Conta A').waitFor();
-      await button(page, 'Abrir conta Conta A').click();
-      await heading('Conta A').waitFor();
-      await button(page, 'Nova transação').waitFor();
+  async function reset(s, order) {
+    // A ordem early histórica consome JSON durante os 150 ms de saída do Portal.
+    // A tardia não pode depender de uma animação para preservar o foco.
+    await page.emulateMedia({ reducedMotion: ['early', 'replace'].includes(order) ? 'no-preference' : 'reduce' });
+    await page.reload();
+    await page.evaluate(args => window.qa.mount(args), { ...s, order });
+    const isCard = s === spec.card;
+    const a = row(isCard ? spec.card : spec.account, 'a');
+    await a.waitFor();
+    await money(a.locator('xpath=ancestor::tr').locator(isCard ? 'td:nth-child(3) .quiet-amount' : '.quiet-amount'), 100);
+    if (s === spec.tx) {
+      await (await btn(`${openAccount} Conta A`)).click();
+      const heading = await control('heading', tr('Extrato', 'Extracto', 'Statement'));
+      await focus(heading);
+      await page.locator('header.quiet-heading').getByText(tr('Conta A · Dinheiro · Ativa', 'Conta A · Efectivo · Activa', 'Conta A · Cash · Active'), { exact: true }).waitFor();
     }
-    await button(page, spec.aLabel).waitFor();
-    await button(page, spec.bLabel).waitFor();
-    return openDeleteDialog(entity);
+    await row(s, 'b').waitFor();
+    await (await btn(s.fallback)).evaluate(node => { window.qa.survivor = node; });
+    return open(s, 'a');
   }
-
   async function closed(dialog) {
     await dialog.waitFor({ state: 'detached' });
-    await page.waitForFunction(() => window.qa.closePoint !== null);
-    const point = await page.evaluate(() => window.qa.closePoint);
-    invariant(!point.portalConnected, `Portal ainda conectado em ${JSON.stringify(point)}`);
+    await page.waitForFunction(() => !!window.qa.close);
+    const point = await page.evaluate(() => window.qa.close);
+    ensure(!point.portal && point.connected && !['html', 'body'].includes(point.tag), `Foco perdido: ${JSON.stringify(point)}`);
     return point;
   }
-
-  await page.setViewportSize({ width, height: 900 });
-  await page.emulateMedia({ colorScheme: theme });
-  page.on('pageerror', pageError);
-  await page.route('**/*', routeAll);
-
-  try {
-    for (const entity of ['account', 'tx', 'card']) {
-      const spec = specs[entity];
-      for (const how of ['Escape', 'Cancelar']) {
-        const { dialog, originHandle, before } = await reset(entity);
-        try {
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await button(dialog, 'Cancelar').click();
-          const point = await closed(dialog);
-          const originFocus = await originHandle.evaluate((node) => window.qa.focus(node));
-          const readback = await requestsFor(entity);
-          const violations = [];
-          if (!sameFocus(before, point.focus) || !originFocus.focused || !originFocus.connected) {
-            violations.push('cancelamento não voltou à origem');
-          }
-          invariant(readback.writes.length === 0 && readback.reads === 1, `${entity}/${how}: enviou gravação ou releitura`);
-          results.push({ name: `${entity}/Excluir/${how}`, before, point, originFocus, violations });
-        } finally {
-          await originHandle.dispose();
-        }
-      }
-
-      for (const order of ['early', 'late']) {
-        const { dialog, originHandle, before } = await reset(entity);
-        try {
-          await page.evaluate((mode) => { window.qa.mode = mode; }, order);
-          await button(dialog, 'Excluir').click();
-          await page.waitForFunction(() => !!window.qa.pending.write);
-          invariant(
-            await dialog.isVisible() && await button(dialog, 'Excluir').getAttribute('aria-disabled') === 'true',
-            `${entity}/${order}: alerta não guardou a exclusão em voo`,
-          );
-          await page.evaluate(() => window.qa.release('write'));
-          const point = await closed(dialog);
-          const originAtClose = await originHandle.evaluate((node) => window.qa.focus(node));
-          const fallbackAtClose = await button(page, spec.fallbackName).evaluate((node) => window.qa.focus(node));
-          if (order === 'early') {
-            invariant(point.bInList, `${entity}/${order}: B ausente no fechamento`);
-            invariant(
-              point.earlyJsonWhilePortalConnected && point.readReleased && !point.pendingRead && !point.aInList,
-              `${entity}/${order}: entrega do JSON/remoção de A antes do retorno de foco não comprovadas: ${JSON.stringify(point)}`,
-            );
-          } else if (entity === 'tx') {
-            // Na releitura de transações, txLoading=true desmonta a <ul> inteira durante o GET pendente.
-            invariant(
-              point.pendingRead && !point.readReleased && !point.aInList && !point.bInList && point.txLoading,
-              `${entity}/${order}: estado de carregamento/GET retido não comprovado no fechamento: ${JSON.stringify(point)}`,
-            );
-            await page.evaluate(() => window.qa.release('read'));
-          } else {
-            invariant(point.bInList, `${entity}/${order}: B ausente no fechamento`);
-            invariant(
-              point.pendingRead && !point.readReleased && point.aInList,
-              `${entity}/${order}: GET não retido no retorno de foco: ${JSON.stringify(point)}`,
-            );
-            await page.evaluate(() => window.qa.release('read'));
-          }
-          await button(page, spec.aLabel).waitFor({ state: 'detached' });
-          await button(page, spec.bLabel).waitFor();
-          const afterRead = await page.evaluate((readUrl) => {
-            const labels = Array.from(document.querySelectorAll('button')).map((el) => el.getAttribute('aria-label'));
-            const snap = readUrl === '/api/accounts'
-              ? { aInList: !!document.querySelector('[data-account-detail="a"]'), bInList: !!document.querySelector('[data-account-detail="b"]') }
-              : readUrl === '/api/cards'
-                ? { aInList: !!document.querySelector('[data-card-detail="a"]'), bInList: !!document.querySelector('[data-card-detail="b"]') }
-                : { aInList: labels.includes('Excluir transação Transação A'), bInList: labels.includes('Excluir transação Transação B') };
-            return {
-              ...snap,
-              readReleased: window.qa.readReleased,
-              pendingRead: !!window.qa.pending.read,
-            };
-          }, spec.readUrl);
-          invariant(!afterRead.aInList && afterRead.bInList && afterRead.readReleased && !afterRead.pendingRead,
-            `${entity}/${order}: GET não removeu somente A: ${JSON.stringify(afterRead)}`);
-          const afterFocus = await page.evaluate(() => window.qa.focus());
-          const originAfterRead = await originHandle.evaluate((node) => window.qa.focus(node));
-          const fallbackFocus = await button(page, spec.fallbackName).evaluate((node) => window.qa.focus(node));
-          const { reads, writes } = await requestsFor(entity);
-          invariant(
-            reads === 2 && writes.length === 1 && writes[0].method === spec.deleteMethod &&
-            writes[0].url === spec.deleteUrl && writes[0].body === spec.deleteBody,
-            `${entity}/${order}: DELETE incorreto ${JSON.stringify({ writes, reads })}`,
-          );
-          const violations = [];
-          if (!sameFocus(fallbackAtClose, point.focus)) {
-            violations.push(order === 'late' && entity !== 'tx'
-              ? 'fechamento pós-DELETE não promoveu foco ao controle sobrevivente'
-              : 'fechamento sem origem conectada não restaurou o fallback previsto');
-          }
-          // Foco sobrevivente precisa permanecer conectado fora de body após o commit que remove a linha.
-          if (!afterFocus.connected || !afterFocus.focused || afterFocus.role === 'body'
-            || (order === 'late' && entity !== 'tx' && !sameFocus(fallbackFocus, afterFocus))) {
-            violations.push('foco não sobreviveu à remoção da linha');
-          }
-          results.push({
-            name: `${entity}/Excluir/${order}`,
-            before,
-            point,
-            originAtClose,
-            afterRead,
-            afterFocus,
-            originAfterRead,
-            fallbackFocus,
-            violations,
-          });
-        } finally {
-          await originHandle.dispose();
-        }
-      }
-    }
-
-    // Guarda de abertura A->B + clique síncrono duplo na exclusão de transação (complementa quiet-accounts-cards.qa.mjs).
-    const { dialog: dialogA, originHandle: originA, before: beforeA } = await reset('tx');
-    let originB;
-    try {
-      await page.evaluate(() => { window.qa.mode = 'hold-write'; });
-      await button(dialogA, 'Excluir').evaluate((el) => { el.click(); el.click(); });
-      await page.waitForFunction(() => !!window.qa.pending.write);
-      const pendingCalls = await requestsFor('tx');
-      invariant(pendingCalls.writes.length === 1, `tx/Excluir/A->B: esperado 1 DELETE, veio ${pendingCalls.writes.length}`);
-      invariant(await button(dialogA, 'Excluir').getAttribute('aria-disabled') === 'true', 'tx/Excluir/A->B: aria-disabled ausente');
-      await button(dialogA, 'Cancelar').click();
-      const closePointA = await closed(dialogA);
-      const { dialog: dialogB, originHandle: hB, before: beforeB } = await openDeleteDialog('tx', 'Excluir transação Transação B');
-      originB = hB;
-      await page.evaluate(() => window.qa.release('write'));
-      await page.getByText('Transação excluída!', { exact: true }).waitFor({ state: 'visible' });
-      await page.waitForFunction(() => !Array.from(document.querySelectorAll('button'))
-        .some((el) => el.getAttribute('aria-label') === 'Excluir transação Transação A'));
-      invariant(await dialogB.isVisible(), 'tx/Excluir/A->B: resposta antiga fechou a confirmação B');
-      await button(dialogB, 'Cancelar').click();
-      const closePointB = await closed(dialogB);
-      await button(page, 'Excluir transação Transação B').waitFor();
-      const fallbackB = await button(page, 'Nova transação').evaluate((node) => window.qa.focus(node));
-      const violations = [];
-      if (!sameFocus(beforeA, closePointA.focus)) violations.push('cancelamento de A não voltou à origem');
-      if (!sameFocus(fallbackB, closePointB.focus)) {
-        violations.push('cancelamento de B após releitura de A não restaurou foco sobrevivente');
-      }
-      results.push({ name: 'tx/Excluir/A->B', beforeA, closePointA, beforeB, closePointB, fallbackB, violations });
-    } finally {
-      await originA.dispose();
-      if (originB) await originB.dispose();
-    }
-
-    const witness = await witnessTheme();
-    invariant(witness.width === width && witness.theme === theme && witness.background !== 'rgba(0, 0, 0, 0)', 'Viewport/tema não aplicado');
-    await checkFixture();
-    return { results, witness };
-  } finally {
-    page.off('pageerror', pageError);
-    await page.unroute('**/*', routeAll);
+  async function calls(s, count, replaced = false) {
+    const all = await page.evaluate(() => window.qa.calls);
+    const reads = all.filter(c => c.method === 'GET' && c.url === s.resource).length;
+    const writes = all.filter(c => c.method !== 'GET');
+    const url = s === spec.tx ? '/api/transactions?id=tx-a' : s.resource;
+    const body = s === spec.tx ? '{"id":"tx-a"}' : '{"id":"a"}';
+    ensure(reads === count + 1 + Number(replaced) && same(writes, count ? [{ method: 'DELETE', url, body }] : []), `Chamadas: ${JSON.stringify(all)}`);
+    return { reads, writes };
   }
-}
-
-const { QUIET_QA_BASELINE_ACCOUNTS, QUIET_QA_BASELINE_CARDS, QUIET_QA_SCRATCH, CI } = process.env;
-assert(
-  isAbsolute(QUIET_QA_BASELINE_ACCOUNTS ?? '') &&
-  isAbsolute(QUIET_QA_BASELINE_CARDS ?? '') &&
-  isAbsolute(QUIET_QA_SCRATCH ?? '') &&
-  CI === '1',
-  'Somente dentro da fronteira autorizada com QUIET_QA_BASELINE_ACCOUNTS, QUIET_QA_BASELINE_CARDS, QUIET_QA_SCRATCH e CI=1',
-);
-const scratch = await realpath(QUIET_QA_SCRATCH);
-for (const key of ['HOME', 'TMPDIR', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR']) {
-  assert(process.env[key] && (await realpath(process.env[key])).startsWith(`${scratch}/`), `${key} fora do scratch`);
-}
-for (const forbidden of ['.git', '.env', 'prisma/.env', 'db']) {
-  await assert.rejects(access(join(root, forbidden)), { code: 'ENOENT' });
-}
-assert(!('DATABASE_URL' in process.env));
-const digest = (contents) => createHash('sha256').update(contents).digest('hex');
-const baselineAccounts = await readFile(QUIET_QA_BASELINE_ACCOUNTS, 'utf8');
-const baselineCards = await readFile(QUIET_QA_BASELINE_CARDS, 'utf8');
-assert.equal(digest(baselineAccounts), baseHashes.accounts);
-assert.equal(digest(baselineCards), baseHashes.cards);
-
-const dir = await mkdtemp(join(scratch, 'quiet-keyed-deletion-'));
-const session = `quiet-keyed-deletion-${randomUUID()}`;
-const errors = [];
-let attemptedOpen = false;
-let daemonPid;
-const deadline = Date.now() + 420_000;
-async function cli(...args) {
-  const cleanup = ['close', 'list'].includes(args[0]);
-  const timeout = cleanup ? 5000 : Math.min(45_000, deadline - Date.now());
-  assert(timeout > 0, 'Prazo do controlador encerrado');
-  const cmd = Bun.spawn(['playwright-cli', `-s=${session}`, ...args],
-    { cwd: dir, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout });
-  const [stdout, stderr, exit] = await Promise.all([
-    new Response(cmd.stdout).text(), new Response(cmd.stderr).text(), cmd.exited,
-  ]);
-  assert(exit === 0 && !/^### Error\b/m.test(stdout), `${args[0]} (exit ${exit}): ${stdout}\n${stderr}`);
-  return stdout;
-}
-
-try {
-  const { default: postcss } = await import('postcss');
-  const { default: tailwind } = await import('@tailwindcss/postcss');
-  const cssFile = join(root, 'src/app/globals.css');
-  const { css } = await postcss([tailwind({ base: root })]).process(await readFile(cssFile, 'utf8'), { from: cssFile, map: false });
-  assert(css.includes('--ds-focus') && css.includes('.bg-background'));
-
-  const entry = `import { AccountsView } from ${JSON.stringify(accountsViewPath)};
-    import { CardsView } from ${JSON.stringify(cardsViewPath)};
-    import { AppIntlProvider } from ${JSON.stringify(join(root, 'src/i18n/provider.tsx'))};
-    import { getMessagesForLocale } from ${JSON.stringify(join(root, 'src/i18n/messages.ts'))};
-    import { createElement } from 'react'; import { createRoot } from 'react-dom/client';
-    import { Toaster } from 'sonner'; import { ThemeProvider } from 'next-themes';
-    (${installFixture.toString()})(AccountsView, CardsView, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster);`;
-
-  async function htmlFor(label, baselines) {
-    const bundle = await Bun.build({
-      entrypoints: [source],
-      target: 'browser',
-      format: 'iife',
-      minify: true,
-      define: { 'process.env.NODE_ENV': '"production"' },
-      plugins: [{
-        name: 'fixture sintética de exclusão Contas e Cartões',
-        setup(build) {
-          build.onLoad({ filter: /quiet-keyed-deletion-focus\.qa\.mjs$/ }, () => ({ contents: entry, loader: 'ts' }));
-          if (baselines) {
-            build.onLoad({ filter: /\/accounts-view\.tsx$/ }, (args) => {
-              assert.equal(args.path, accountsViewPath);
-              return { contents: baselines.accounts, loader: 'tsx' };
-            });
-            build.onLoad({ filter: /\/cards-view\.tsx$/ }, (args) => {
-              assert.equal(args.path, cardsViewPath);
-              return { contents: baselines.cards, loader: 'tsx' };
-            });
-          }
-        },
-      }],
+  async function submit(dialog, double = false) {
+    const action = await btn(remove, dialog);
+    if (double) await action.evaluate(el => { el.click(); el.click(); });
+    else await action.click();
+    await page.waitForFunction(() => !!window.qa.write);
+    const status = dialog.getByText(tr('Registrando…', 'Guardando…', 'Saving…'), { exact: true });
+    await status.waitFor();
+    await focus(status);
+    const pending = await dialog.evaluate(d => ({
+      locked: d.querySelector('[data-slot="alert-dialog-footer"]').inert,
+      disabled: !!d.querySelector('button[aria-disabled="true"]:disabled'),
+      writes: window.qa.calls.filter(c => c.method === 'DELETE').length,
+    }));
+    ensure(pending.locked && pending.disabled && pending.writes === 1, JSON.stringify(pending));
+    return pending;
+  }
+  // A casca protege o envio em voo. A transição A→B legítima substitui a
+  // releitura de A por uma atualização da SPA antes de abrir a confirmação B.
+  async function competingRead() {
+    const s = spec.tx;
+    const a = await reset(s, 'replace');
+    await (await btn(cancel, a.dialog)).click();
+    const firstClose = await closed(a.dialog);
+    ensure(firstClose.onOrigin, JSON.stringify(firstClose));
+    await focus(a.origin);
+    await calls(s, 0);
+    const next = await open(s, 'a');
+    const pending = await submit(next.dialog, true);
+    await page.keyboard.press('Escape');
+    await focus(next.dialog.getByText(tr('Registrando…', 'Guardando…', 'Saving…'), { exact: true }));
+    await page.evaluate(() => window.qa.write());
+    const confirmed = await closed(next.dialog);
+    ensure(confirmed.pendingRead && !confirmed.released && confirmed.origin, JSON.stringify(confirmed));
+    await page.getByText(tr('Transação excluída!', '¡Transacción eliminada!', 'Transaction deleted!'), { exact: true }).waitFor();
+    await page.evaluate(() => window.qa.refresh());
+    await row(s, 'a').waitFor({ state: 'detached' });
+    await page.getByText(tr('Gravado. Lista atualizada.', 'Guardado. Lista actualizada.', 'Saved. List updated.'), { exact: true }).waitFor();
+    const b = await open(s, 'b');
+    const dismiss = await btn(cancel, b.dialog);
+    await focus(dismiss);
+    await page.evaluate(async () => {
+      window.qa.read();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
-    assert(bundle.success && bundle.outputs.length === 1, `Bundle incompleto: ${label}`);
-    const file = join(dir, `${label}.html`);
-    const script = (await bundle.outputs[0].text()).replace(/<\/script/gi, '<\\/script');
-    await writeFile(
-      file,
-      `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><style>${css.replace(/<\/style/gi, '<\\/style')}</style><body class="antialiased bg-background text-foreground"><div id="root"></div><script>${script}</script></body></html>`,
-    );
-    return file;
+    ensure(await b.dialog.isVisible() && (await b.dialog.innerText()).includes('Transação B'), 'A fechou ou alterou B');
+    await focus(dismiss);
+    await dismiss.click();
+    const secondClose = await closed(b.dialog);
+    ensure(secondClose.onOrigin && same(secondClose.rows, ['transaction-tx-b']) && !secondClose.pendingRead && secondClose.released,
+      `GET obsoleto alterou a confirmação vigente: ${JSON.stringify(secondClose)}`);
+    await focus(b.origin);
+    return { pending, firstClose, confirmed, secondClose, ...await calls(s, 1, true) };
   }
-
-  const html = {
-    baseline: await htmlFor('baseline', { accounts: baselineAccounts, cards: baselineCards }),
-    candidate: await htmlFor('candidate'),
-  };
-  const candidate = {
-    'accounts-view.tsx': digest(await readFile(accountsViewPath)),
-    'cards-view.tsx': digest(await readFile(cardsViewPath)),
-    'use-keyed-mutation-lock.ts': digest(await readFile(hookPath)),
-    'quiet-keyed-deletion-focus.qa.mjs': digest(await readFile(source)),
-  };
-  console.log(JSON.stringify({ session, baseRef, baseHashes, candidate }));
-  assert.equal(JSON.parse(await cli('--version', '--json')).version, '0.1.22', 'Versão do CLI exige revisão de capacidades');
-  assert.match(await cli('open', '--help'), /--idle-timeout/);
-  attemptedOpen = true;
-  const opened = JSON.parse(await cli('open', 'about:blank', '--browser=chrome', '--idle-timeout=120000', '--json'));
-  assert.equal(opened.session, session);
-  assert(Number.isInteger(opened.pid) && opened.pid > 1, 'Daemon sem PID verificável');
-  daemonPid = opened.pid;
-  await cli('snapshot');
-
-  const gaps = [];
-  const remediatedScenarios = new Set(['account/Excluir/late', 'card/Excluir/late']);
-  const nonRemediated = (report) => ({
-    witness: report.witness,
-    results: report.results.filter(({ name }) => !remediatedScenarios.has(name)),
-  });
-  let total = 0;
-  for (const width of [360, 390, 1440]) {
-    const backgrounds = [];
-    for (const theme of ['light', 'dark']) {
-      const observed = {};
-      for (const label of ['baseline', 'candidate']) {
-        const report = await cli('run-code', `(page) => (${runCases.toString()})(page, ${JSON.stringify(html[label])}, ${width}, ${JSON.stringify(theme)})`);
-        const result = report.match(/^### Result\s*\n([^\n]+)/m)?.[1];
-        assert(result, `${label}: resultado DOM ausente`);
-        observed[label] = JSON.parse(result);
-        assert.equal(observed[label].results.length, 13, `${label}: cenário não executado`);
-      }
-      total += observed.candidate.results.length;
-      backgrounds.push(observed.candidate.witness.background);
-      console.log(JSON.stringify({ width, theme, ...observed }));
-      const parityConfirmed = Bun.deepEquals(nonRemediated(observed.baseline), nonRemediated(observed.candidate));
-      if (!parityConfirmed) gaps.push(`${width}/${theme}: divergência de paridade nos cenários não remediados`);
-      for (const result of observed.candidate.results) {
-        const base = observed.baseline.results.find(({ name }) => name === result.name);
-        for (const violation of result.violations) {
-          const isRemediated = remediatedScenarios.has(result.name);
-          gaps.push(`${width}/${theme} ${result.name}: ${!isRemediated && base?.violations.includes(violation) ? 'preexistente: ' : ''}${violation}`);
+  const late = {};
+  for (const s of [spec.card, spec.account, spec.tx]) {
+    const entity = s === spec.tx ? 'tx' : s.prefix;
+    const both = [`${s.prefix}-a`, `${s.prefix}-b`];
+    for (const how of ['Escape', 'Cancelar']) await scenario(`${entity}/Excluir/${how}`, async () => {
+      const { dialog, origin } = await reset(s, how);
+      if (how === 'Escape') await page.keyboard.press('Escape');
+      else await (await btn(cancel, dialog)).click();
+      const point = await closed(dialog);
+      await focus(origin);
+      ensure(point.onOrigin && point.origin && same(point.rows, both) && !point.released && !point.pendingRead, JSON.stringify(point));
+      return { point, ...await calls(s, 0) };
+    });
+    if (s === spec.tx) await scenario('tx/Excluir/A->B', competingRead);
+    for (const order of ['early', 'late']) await scenario(`${entity}/Excluir/${order}`, async () => {
+      const { dialog } = await reset(s, order);
+      const pending = await submit(dialog);
+      await page.evaluate(() => window.qa.write());
+      const point = await closed(dialog);
+      if (order === 'late') {
+        ensure(point.pendingRead && !point.released && point.origin && same(point.rows, both), `GET não retido: ${JSON.stringify(point)}`);
+        if (s !== spec.tx) {
+          const survivor = await btn(s.fallback);
+          ensure(point.onFallback && point.fallbackDisabled, JSON.stringify(point));
+          await focus(survivor);
+          for (const key of ['Enter', 'Space', 'click']) {
+            if (key === 'click') {
+              const box = await survivor.boundingBox();
+              await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+            } else await page.keyboard.press(key);
+            ensure(await page.locator('[role="dialog"], [role="alertdialog"]').count() === 0, `Abertura indevida: ${key}`);
+            await focus(survivor);
+          }
         }
+        await page.evaluate(() => window.qa.read());
+      } else {
+        ensure(point.early && point.released && !point.pendingRead && !point.origin && same(point.rows, both.slice(1)), `GET não antecipado: ${JSON.stringify(point)}`);
       }
-      if (observed.candidate.witness.overflow) gaps.push(`${width}/${theme}: rolagem horizontal`);
-    }
-    if (backgrounds[0] === backgrounds[1]) gaps.push(`${width}: fundo claro/escuro idêntico`);
-  }
-
-  assert.deepEqual(gaps, [], 'Falha no contrato Quiet; paridade não isenta divergência');
-  console.log(`${total} cenários verificados; 0 skips; 0 divergências Quiet abertas.`);
-} catch (error) {
-  errors.push(error);
-} finally {
-  async function cleanup(label, action) {
-    try { await action(); } catch (error) { errors.push(new Error(`${label}: ${error.message}`, { cause: error })); }
-  }
-  if (attemptedOpen) {
-    const before = errors.length;
-    await cleanup('close', async () => {
-      const closed = JSON.parse(await cli('close', '--json'));
-      assert.equal(closed.session, session);
-      assert.equal(closed.status, 'closed');
+      await row(s, 'a').waitFor({ state: 'detached' });
+      await row(s, 'b').waitFor();
+      await page.getByText(tr('Gravado. Lista atualizada.', 'Guardado. Lista actualizada.', 'Saved. List updated.'), { exact: true }).waitFor();
+      const after = await page.evaluate(() => window.qa.snapshot());
+      const evidence = { pending, point, after, ...await calls(s, 1) };
+      ensure(!after.portal && !after.origin && after.released && !after.pendingRead && same(after.rows, both.slice(1)), JSON.stringify(evidence));
+      if (order === 'late') late[entity] = evidence;
+      ensure(point.onFallback && after.onFallback && after.connected, `Esperado ${s.fallback} no fechamento e após GET: ${JSON.stringify(order === 'late' ? late : evidence)}`);
+      await focus(await btn(s.fallback));
+      return evidence;
     });
-    await cleanup('list', async () => {
-      const { browsers } = JSON.parse(await cli('list', '--json'));
-      assert(Array.isArray(browsers) && !browsers.some(({ name }) => name === session));
-    });
-    await cleanup('daemon', async () => {
-      assert(Number.isInteger(daemonPid), 'PID não observado à abertura');
-      for (let attempt = 0; attempt < 20; attempt++) {
-        try { await access(`/proc/${daemonPid}`); } catch (error) {
-          if (error.code === 'ENOENT') return;
-          throw error;
-        }
-        await delay(50);
-      }
-      throw new Error('Daemon ainda presente');
-    });
-    if (errors.length === before) console.log(`Sessão exclusiva encerrada: ${session}`);
   }
-  await cleanup('scratch', () => rm(dir, { recursive: true, force: true }));
-}
-if (errors.length) throw new AggregateError(errors, 'QA de exclusão/foco Contas e Cartões não concluído');
+} });

@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
+import { QuietFeedback, type QuietStatus } from '@/components/shared/quiet-feedback';
 import { useSafeTranslations } from '@/i18n/provider';
 import { cn } from '@/lib/utils';
 import { SAVINGS_EDITOR_TYPES, SAVINGS_GOAL_COLORS } from './portfolio-i18n';
@@ -28,12 +29,20 @@ export interface SavingsGoalDraft {
   targetDate: string;
   accountId: string;
   color: string;
+  priority?: string;
 }
 
 export interface SavingsGoalEditorProps {
   mode: 'create' | 'edit';
   open: boolean;
   submitting: boolean;
+  status?: QuietStatus;
+  onReadback?: () => void;
+  accountError?: boolean;
+  retryAccounts?: () => void;
+  missing?: boolean;
+  listFeedback?: React.ReactNode;
+  invalid?: keyof SavingsGoalDraft;
   form: SavingsGoalDraft;
   accounts: readonly { id: string; name: string }[];
   onFieldChange: (field: keyof SavingsGoalDraft, value: string) => void;
@@ -47,6 +56,7 @@ export function SavingsGoalEditor({
   mode,
   open,
   submitting,
+  status = 'idle', onReadback, accountError, retryAccounts, missing, invalid, listFeedback,
   form,
   accounts,
   onFieldChange,
@@ -55,7 +65,11 @@ export function SavingsGoalEditor({
   onSubmit,
 }: SavingsGoalEditorProps) {
   const t = useSafeTranslations('savings');
+  const shared = useSafeTranslations('shared');
   const isEditing = mode === 'edit';
+  const check = status === 'uncertain' || status === 'checking';
+  const validation = (field: keyof SavingsGoalDraft) => invalid === field
+    ? { 'aria-invalid': true, 'aria-describedby': 'goal-error' } as const : {};
 
   return (
     <FinanceFormDialogShell
@@ -63,7 +77,9 @@ export function SavingsGoalEditor({
       onOpenChange={onOpenChange}
       onCloseAutoFocus={onCloseAutoFocus}
       closeLabel={t('editor.closeLabel')}
-      contentClassName="sm:max-w-lg max-h-[85dvh] overflow-y-auto"
+      pending={submitting}
+      rejected={status === 'rejected'}
+      contentClassName="sm:max-w-lg"
       title={isEditing ? t('editor.editTitle') : t('editor.createTitle')}
       description={
         isEditing
@@ -73,13 +89,14 @@ export function SavingsGoalEditor({
       footer={
         <>
           <Button
+            data-dialog-cancel
             variant="outline"
             onClick={() => onOpenChange(false)}
             disabled={submitting}
           >
             {t('editor.cancel')}
           </Button>
-          <Button onClick={onSubmit} disabled={submitting} className="gap-1.5">
+          {!check && !missing && <Button onClick={onSubmit} disabled={submitting || !!listFeedback} className="gap-1.5">
             {submitting ? (
               t('editor.saving')
             ) : isEditing ? (
@@ -90,15 +107,18 @@ export function SavingsGoalEditor({
                 {t('editor.createGoal')}
               </>
             )}
-          </Button>
+          </Button>}
         </>
       }
     >
-      <div className="space-y-4 py-2">
+      {check && <QuietFeedback status={status} onReadback={onReadback} />}
+      {listFeedback || (missing && <p role="alert">{t('errors.unavailable')}</p>)}
+      <div inert={check || missing} className="space-y-4 py-2">
         <div className="space-y-2">
           <Label htmlFor="goal-name">{t('editor.nameLabel')}</Label>
           <Input
             id="goal-name"
+            {...validation('name')}
             placeholder={t('editor.namePlaceholder')}
             value={form.name}
             onChange={(e) => onFieldChange('name', e.target.value)}
@@ -137,7 +157,7 @@ export function SavingsGoalEditor({
                   aria-label={t(labelKey)}
                   aria-pressed={form.color === c}
                   className={cn(
-                    'size-8 rounded-full border-2',
+                    'size-11 sm:size-8 rounded-full border-2',
                     form.color === c ? 'border-foreground' : 'border-transparent',
                   )}
                   style={{ backgroundColor: c }}
@@ -164,25 +184,30 @@ export function SavingsGoalEditor({
             <Label htmlFor="goal-target">{t('editor.targetLabel')}</Label>
             <Input
               id="goal-target"
-              type="number"
-              min="0.01"
-              step="0.01"
+              {...validation('targetAmount')}
+              inputMode="decimal"
               placeholder={t('editor.decimalPlaceholder')}
               value={form.targetAmount}
               onChange={(e) => onFieldChange('targetAmount', e.target.value)}
             />
           </div>
-          <div className="space-y-2">
+          {!isEditing && <div className="space-y-2">
             <Label htmlFor="goal-current">{t('editor.currentLabel')}</Label>
             <Input
               id="goal-current"
-              type="number"
-              min="0"
-              step="0.01"
+              {...validation('currentAmount')}
+              inputMode="decimal"
               placeholder={t('editor.decimalPlaceholder')}
               value={form.currentAmount}
               onChange={(e) => onFieldChange('currentAmount', e.target.value)}
             />
+          </div>}
+          <div className="space-y-2">
+            <Label htmlFor="goal-priority">{t('filters.priority')}</Label>
+            <Input id="goal-priority" inputMode="numeric" {...validation('priority')}
+              value={form.priority ?? ''} aria-describedby="priority-note"
+              onChange={event => onFieldChange('priority', event.currentTarget.value)} />
+            <p id="priority-note" className="text-xs text-muted-foreground">{t('editor.priorityNote')}</p>
           </div>
         </div>
 
@@ -191,9 +216,8 @@ export function SavingsGoalEditor({
             <Label htmlFor="goal-monthly">{t('editor.monthlyLabel')}</Label>
             <Input
               id="goal-monthly"
-              type="number"
-              min="0"
-              step="0.01"
+              {...validation('monthlyContribution')}
+              inputMode="decimal"
               placeholder={t('editor.decimalPlaceholder')}
               value={form.monthlyContribution}
               onChange={(e) => onFieldChange('monthlyContribution', e.target.value)}
@@ -203,9 +227,8 @@ export function SavingsGoalEditor({
             <Label htmlFor="goal-yield">{t('editor.yieldLabel')}</Label>
             <Input
               id="goal-yield"
-              type="number"
-              min="0"
-              step="0.01"
+              {...validation('yieldRate')}
+              inputMode="decimal"
               placeholder={t('editor.decimalPlaceholder')}
               value={form.yieldRate}
               onChange={(e) => onFieldChange('yieldRate', e.target.value)}
@@ -233,7 +256,10 @@ export function SavingsGoalEditor({
                 <SelectValue placeholder={t('editor.accountNone')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="none">{t('editor.accountNone')}</SelectItem>
+                <SelectItem value="none">{shared('noneOption')}</SelectItem>
+                {form.accountId !== 'none' && !accounts.some(account => account.id === form.accountId) && (
+                  <SelectItem value={form.accountId}>{t('contribution.linkedAccountFallback')}</SelectItem>
+                )}
                 {accounts.map((acc) => (
                   <SelectItem key={acc.id} value={acc.id}>
                     {acc.name}
@@ -241,8 +267,16 @@ export function SavingsGoalEditor({
                 ))}
               </SelectContent>
             </Select>
+            {accountError && <div role="alert" className="text-sm">
+              {t('errors.accounts')} <Button variant="link" onClick={retryAccounts}>{t('actions.retry')}</Button>
+            </div>}
           </div>
         </div>
+        <p className="rounded-lg bg-secondary p-3 text-sm">{t('row.effect')}</p>
+        {invalid && <p id="goal-error" role="alert" className="text-sm text-destructive">
+          {invalid === 'name' ? t('errors.nameRequired') : invalid === 'targetAmount' ? t('errors.targetPositive')
+            : invalid === 'priority' ? t('editor.priorityNote') : t('errors.number')}
+        </p>}
       </div>
     </FinanceFormDialogShell>
   );

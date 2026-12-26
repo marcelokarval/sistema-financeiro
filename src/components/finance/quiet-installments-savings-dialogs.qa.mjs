@@ -1,1044 +1,709 @@
-// Execute somente dentro do preflight de navegador de 0015. O executor prova
-// a fronteira do SO, não este script. Disponibilize QUIET_QA_SCRATCH (tmpfs privado)
-// e as 2 fontes RO do ref 0e457d178fb83b9b472eb34e0a56eb55facb4c04:
-// QUIET_QA_BASELINE_INSTALLMENTS e QUIET_QA_BASELINE_SAVINGS.
-// Não monte .git, o checkout inteiro, HOME do host, .env ou banco.
-import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+// Candidato isolado; a referência PT (0e457d17 → 938d867) roda no supervisor control.
+import { runQuiet } from './quiet-qa-support.mjs';
 
-const baseRef = '0e457d178fb83b9b472eb34e0a56eb55facb4c04';
-const baselineSpecs = [
-  {
-    env: 'QUIET_QA_BASELINE_INSTALLMENTS',
-    file: 'installments-view.tsx',
-    hash: 'cf2260034a138edc1ee7a16dc0bb9cedaeac38dcfe0a51efb93146f13036243e',
-  },
-  {
-    env: 'QUIET_QA_BASELINE_SAVINGS',
-    file: 'savings-view.tsx',
-    hash: '5815571e6651ff31d0d9458eafcde99d87449eb65f2243050b349bef31e90e66',
-  },
+const cases = [
+  'testemunha do tema e viewport',
+  'parcelas/criacao/cancelamento-falhas-sucesso',
+  'parcelas/detalhe/confirmed-refresh-error',
+  'parcelas/detalhe/exclusao',
+  'caixinhas/Cancel-Escape',
+  'caixinhas/editores-falhas-e-sucesso',
+  'caixinhas/exclusao/late',
+  'caixinhas/exclusao/falha-delete',
+  'caixinhas/exclusao/early',
 ];
 
-const source = fileURLToPath(import.meta.url);
-const financeDir = dirname(source);
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const installmentsViewPath = join(financeDir, 'installments-view.tsx');
-const savingsViewPath = join(financeDir, 'savings-view.tsx');
-
-function installFixture(InstallmentsView, SavingsView, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster) {
-  const initialPlans = ['a', 'b'].map((id) => ({
-    id,
-    description: `Plano ${id.toUpperCase()}`,
-    type: 'FINANCING',
-    totalAmount: 1000,
-    installmentCount: 2,
-    monthlyValue: 500,
-    paidInstallments: 0,
-    interestRate: 0,
-    startDate: '2026-05-01T12:00:00.000Z',
-    status: 'ACTIVE',
-    cardId: null,
-    categoryId: null,
-    card: null,
-    category: null,
-    installments: [
-      {
-        id: `${id}-1`,
-        installmentPlanId: id,
-        number: 1,
-        amount: 500,
-        status: 'PENDING',
-        dueDate: '2026-05-01T12:00:00.000Z',
-        paidDate: null,
-      },
-      {
-        id: `${id}-2`,
-        installmentPlanId: id,
-        number: 2,
-        amount: 500,
-        status: 'PENDING',
-        dueDate: '2026-06-01T12:00:00.000Z',
-        paidDate: null,
-      },
-    ],
+function install() {
+  const plan = (id, totalAmount) => ({
+    id, description: `Plano ${id.toUpperCase()}`, type: 'FINANCING', totalAmount,
+    installmentCount: 2, monthlyValue: totalAmount / 2, paidInstallments: 0,
+    interestRate: 0, startDate: '2026-05-01T12:00:00.000Z', status: 'ACTIVE',
+    cardId: null, categoryId: null, card: null, category: null, _count: { installments: 2 },
+  });
+  const plans = [plan('a', 1000), plan('b', 1000)];
+  const account = { id: 'acc-1', name: 'Conta sintética' };
+  const goals = ['a', 'b'].map(id => ({
+    id, name: `Meta ${id.toUpperCase()}`, type: 'EMERGENCY_FUND', description: `Descrição ${id.toUpperCase()}`,
+    targetAmount: 1000, currentAmount: id === 'a' ? 200 : 400, monthlyContribution: 50, yieldRate: 2.5,
+    targetDate: '2027-03-05T00:00:00.000Z', accountId: account.id, account, color: '#10b981',
+    isCompleted: false, createdAt: '2026-01-01T00:00:00.000Z',
   }));
-
-  const initialGoals = ['a', 'b'].map((id) => ({
-    id,
-    name: `Meta ${id.toUpperCase()}`,
-    type: 'EMERGENCY_FUND',
-    description: `Descrição ${id.toUpperCase()}`,
-    targetAmount: 1000,
-    currentAmount: id === 'a' ? 200 : 400,
-    monthlyContribution: 50,
-    yieldRate: 2.5,
-    targetDate: '2027-03-05T00:00:00.000Z',
-    accountId: 'acc-1',
-    color: '#10b981',
-    isCompleted: false,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    account: { id: 'acc-1', name: 'Conta sintética' },
-  }));
-
-  const qa = window.qa = {
-    calls: [],
-    pending: {},
-    unexpected: [],
-    closePoint: null,
-    mode: null,
-    readReleased: false,
-    writeSettled: false,
-    completedGoalMode: false,
+  const qa = window.qa = { calls: [], unexpected: [], pending: {}, hold: [], result: 200 };
+  function unexpected(key) {
+    qa.unexpected.push(key);
+    throw new Error(`Chamada inesperada: ${key}`);
+  }
+  qa.reply = (key, status) => {
+    const resolve = qa.pending[key];
+    if (!resolve) unexpected(key);
+    delete qa.pending[key];
+    resolve(status);
   };
-
-  let planDeleted = false;
-  let planDetailReads = 0;
-  let plansCreated = [];
-  let goalDeleted = false;
-  let goalUpdated = false;
-  let goalDeposited = false;
-
-  const held = (label) => new Promise((resolve, reject) => { qa.pending[label] = { resolve, reject }; });
-  const currentPlans = () => [
-    ...plansCreated,
-    ...initialPlans.filter(({ id }) => !planDeleted || id !== 'a').map(({ installments: _inst, ...summary }) => ({
-      ...summary,
-      _count: { installments: 2 },
-    })),
-  ];
-  const currentGoals = () => initialGoals
-    .filter(({ id }) => !goalDeleted || id !== 'a')
-    .map((g) => {
-      if (g.id !== 'a') return g;
-      return {
-        ...g,
-        ...(goalUpdated ? { name: 'Meta A editada', description: '' } : {}),
-        ...(goalDeposited ? { currentAmount: 250 } : {}),
-        ...(qa.completedGoalMode ? { isCompleted: true, currentAmount: 1000 } : {}),
-      };
-    });
-
-  qa.reply = (label, outcome) => {
-    const slot = qa.pending[label];
-    if (!slot) throw new Error(`Sem resposta pendente: ${label}`);
-    delete qa.pending[label];
-    if (outcome === 'transport') return slot.reject(new Error('Rejeição sintética'));
-    if (outcome === 'http') return slot.resolve(Response.json({ error: 'Falha sintética' }, { status: 503 }));
-    if (label === 'write') {
-      qa.writeSettled = true;
-      if (qa.mode?.startsWith('delete-goal')) goalDeleted = true;
-      if (qa.mode?.startsWith('delete-plan')) planDeleted = true;
-      return slot.resolve(Response.json({ success: true }, { status: 200 }));
-    }
-    if (label === 'detail') {
-      return slot.resolve(Response.json(initialPlans[0]));
-    }
-    if (label === 'read-plans') {
-      qa.readReleased = true;
-      return slot.resolve(Response.json(currentPlans()));
-    }
-    if (label === 'read-goals') {
-      qa.readReleased = true;
-      return slot.resolve(Response.json(currentGoals()));
-    }
-    throw new Error(`Reply não tratado: ${label}`);
-  };
-
   window.fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
-    qa.calls.push({
-      method,
-      url,
-      ...(init?.body ? { rawBody: init.body, body: JSON.parse(init.body) } : {}),
-    });
-
-    if (url === '/api/cards') return Response.json([]);
-    if (url === '/api/categories') return Response.json([]);
-    if (url === '/api/accounts') return Response.json([{ id: 'acc-1', name: 'Conta sintética' }]);
-
-    // Parcelas
-    if (url === '/api/installments' && method === 'GET') {
-      if (planDeleted && qa.mode === 'delete-plan-late') return held('read-plans');
-      if (planDeleted) qa.readReleased = true;
-      return Response.json(currentPlans());
+    const key = `${method} ${url}`;
+    const call = { key };
+    qa.calls.push(call);
+    if (init?.body != null) call.body = JSON.parse(init.body);
+    if (qa.pending[key]) unexpected(key);
+    const status = qa.hold.includes(key)
+      ? await new Promise(resolve => { qa.pending[key] = resolve; })
+      : method === 'GET' ? 200 : qa.result;
+    call.status = status;
+    if (status === 'transport') throw new Error('Rejeição sintética');
+    if (status === 202 || status >= 400) return Response.json({}, { status });
+    switch (key) {
+      case 'GET /api/cards':
+      case 'GET /api/categories': return Response.json([]);
+      case 'GET /api/accounts': return Response.json([account]);
+      case 'GET /api/installments': return Response.json(plans);
+      case 'GET /api/savings': return Response.json(goals);
+      case 'GET /api/installments?id=a': return Response.json({ ...plans.find(p => p.id === 'a'), installments: [1, 2].map(number => ({
+        id: `a-${number}`, installmentPlanId: 'a', number, amount: 500,
+        dueDate: `2026-0${4 + number}-01T12:00:00.000Z`,
+        status: number === 1 && qa.paidDate ? 'PAID' : 'PENDING', paidDate: number === 1 ? qa.paidDate ?? null : null,
+      })) });
+      case 'POST /api/installments':
+        plans.unshift(plan('c', 600));
+        return Response.json(plans[0], { status });
+      case 'POST /api/installments/pay':
+        qa.paidDate = call.body.paidDate;
+        plans[0].paidInstallments = 1;
+        return Response.json({ ok: true });
+      case 'PUT /api/savings':
+        Object.assign(goals[0], call.body);
+        return Response.json(goals[0]);
+      case 'POST /api/savings/deposit':
+        goals[0].currentAmount += call.body.amount;
+        return Response.json(goals[0]);
+      case 'DELETE /api/installments': plans.shift(); break;
+      case 'DELETE /api/savings': goals.shift(); break;
+      default: unexpected(key);
     }
-    if (url === '/api/installments?id=a' && method === 'GET') {
-      planDetailReads++;
-      if (planDetailReads > 1 && qa.mode === 'hold-detail-refresh') {
-        return held('detail');
-      }
-      return Response.json(initialPlans[0]);
-    }
-    if (url === '/api/installments/pay' && method === 'POST') {
-      return Response.json({ ok: true });
-    }
-    if (url === '/api/installments' && method === 'POST') {
-      if (qa.mode === 'http') return Response.json({ error: 'Falha sintética' }, { status: 503 });
-      if (qa.mode === 'transport') throw new Error('Rejeição sintética');
-      const created = {
-        id: 'c',
-        description: 'Plano C',
-        type: 'FINANCING',
-        totalAmount: 600,
-        installmentCount: 2,
-        monthlyValue: 300,
-        paidInstallments: 0,
-        interestRate: 0,
-        startDate: '2026-05-01T12:00:00.000Z',
-        status: 'ACTIVE',
-        cardId: null,
-        categoryId: null,
-        _count: { installments: 2 },
-      };
-      plansCreated = [created];
-      return Response.json(created, { status: 201 });
-    }
-    if (url === '/api/installments' && method === 'DELETE') {
-      if (qa.mode === 'http') return Response.json({ error: 'Falha sintética' }, { status: 503 });
-      if (qa.mode === 'delete-plan-late') return held('write');
-      planDeleted = true;
-      qa.writeSettled = true;
-      return Response.json({ success: true });
-    }
-
-    // Caixinhas
-    if (url === '/api/savings' && method === 'GET') {
-      if (goalDeleted && qa.mode === 'delete-goal-late') return held('read-goals');
-      if (goalDeleted) qa.readReleased = true;
-      return Response.json(currentGoals());
-    }
-    if (url === '/api/savings' && ['POST', 'PUT'].includes(method)) {
-      if (qa.mode === 'http') return Response.json({ error: 'Falha sintética' }, { status: 503 });
-      if (qa.mode === 'transport') throw new Error('Rejeição sintética');
-      goalUpdated = true;
-      return Response.json({ ...initialGoals[0], name: 'Meta A editada', description: '' });
-    }
-    if (url === '/api/savings/deposit' && method === 'POST') {
-      if (qa.mode === 'http') return Response.json({ error: 'Falha sintética' }, { status: 503 });
-      if (qa.mode === 'transport') throw new Error('Rejeição sintética');
-      goalDeposited = true;
-      return Response.json({ ...initialGoals[0], currentAmount: 250 });
-    }
-    if (url === '/api/savings' && method === 'DELETE') {
-      if (qa.mode === 'delete-goal-hold') return held('write');
-      if (qa.mode === 'delete-goal-late') return held('write');
-      if (qa.mode === 'http') return Response.json({ error: 'Falha sintética' }, { status: 503 });
-      goalDeleted = true;
-      qa.writeSettled = true;
-      return Response.json({ success: true });
-    }
-
-    qa.unexpected.push(`${method} ${url}`);
-    throw new Error(`Requisição inesperada na fixture: ${method} ${url}`);
+    return Response.json({ success: true });
   };
+  return goals;
+}
 
-  qa.mount = (domain, theme, opts = {}) => {
-    planDeleted = false;
-    planDetailReads = 0;
-    plansCreated = [];
-    goalDeleted = false;
-    goalUpdated = false;
-    goalDeposited = false;
-    qa.calls = [];
-    qa.pending = {};
-    qa.unexpected = [];
-    qa.closePoint = null;
-    qa.mode = null;
-    qa.readReleased = false;
-    qa.writeSettled = false;
-    qa.completedGoalMode = Boolean(opts?.completedGoalMode);
-
-    const View = domain === 'installments' ? InstallmentsView : SavingsView;
+const entry = `
+  import { createRoot } from 'react-dom/client';
+  import { ThemeProvider } from 'next-themes';
+  import { FinanceToaster } from './finance-toaster';
+  import { AppIntlProvider } from '@/i18n/provider';
+  import { getMessagesForLocale } from '@/i18n/messages';
+  import { useAppStore } from '@/lib/store';
+  import { InstallmentsView } from './installments-view';
+  import { SavingsView } from './savings-view';
+  const goals = (${install.toString()})();
+  const { locale, theme } = window.quietCell;
+  window.qa.mount = (domain, completed) => {
+    useAppStore.getState().setCurrentView(domain === 'plans' ? 'installments' : 'savings');
+    if (completed) Object.assign(goals[0], { currentAmount: 1000, isCompleted: true });
+    const View = domain === 'plans' ? InstallmentsView : SavingsView;
     createRoot(document.getElementById('root')).render(
-      createElement(
-        ThemeProvider,
-        { attribute: 'class', forcedTheme: theme, disableTransitionOnChange: true },
-        createElement(
-          AppIntlProvider,
-          { locale: 'pt', messages: getMessagesForLocale('pt') },
-          createElement(
-            'main',
-            { className: 'min-h-screen bg-background p-3', id: 'fixture' },
-            createElement(View),
-            createElement(Toaster, { theme }),
-          ),
-        ),
-      ),
+      <ThemeProvider attribute="class" forcedTheme={theme} disableTransitionOnChange>
+        <AppIntlProvider locale={locale} messages={getMessagesForLocale(locale)}>
+          <main className="min-h-screen bg-background p-3"><View /></main><FinanceToaster />
+        </AppIntlProvider>
+      </ThemeProvider>
     );
   };
+`;
 
-  qa.focus = (node = document.activeElement) => ({
-    role: node?.getAttribute('role') || (node?.tagName === 'BUTTON' ? 'button'
-      : /^H[1-6]$/.test(node?.tagName) ? 'heading' : node?.tagName === 'BODY' ? 'body' : node?.tagName.toLowerCase() ?? null),
-    id: node?.id || null,
-    name: node === document.body ? '' : (node?.getAttribute('aria-label') ?? node?.textContent ?? '').trim(),
-    connected: !!node?.isConnected,
-    focused: !!node && document.activeElement === node,
-  });
-}
-
-// Serializado pelo CLI no sandbox. Não depende de globals Node na VM.
-async function runCases(page, html, width, theme, phase, variant = 'candidate') {
-  const url = 'https://finance-qa.invalid/';
-  const rejected = [];
-  const errors = [];
-  const onError = (error) => errors.push(error.message);
-  const routeAll = (route) => {
-    const req = route.request();
-    if (req.url() === url && req.method() === 'GET' && req.isNavigationRequest()) {
-      return route.fulfill({ path: html, contentType: 'text/html; charset=utf-8' });
+async function run(page, { locale, width, theme }, { scenario, control, ensure, money, focus }) {
+  const text = (pt, es, en) => ({ pt, es, en })[locale];
+  const cancel = text('Cancelar', 'Cancelar', 'Cancel');
+  const close = text('Fechar formulário', 'Cerrar formulario', 'Close form');
+  const remove = text('Excluir', 'Eliminar', 'Delete');
+  const description = text('Descrição', 'Descripción', 'Description');
+  const newPlan = text('Novo plano', 'Nuevo plan', 'New plan');
+  const planTitle = text('Novo Plano de Parcelas', 'Nuevo Plan de Cuotas', 'New Installment Plan');
+  const create = text('Criar Plano', 'Crear Plan', 'Create Plan');
+  const deletePlan = text('Excluir plano', 'Eliminar plan', 'Delete plan');
+  const openPlan = letter => `${text('Abrir plano', 'Abrir plan', 'Open plan')}: Plano ${letter}`;
+  const newGoal = text('Nova meta', 'Nueva meta', 'New goal');
+  const menu = text('Mais ações de', 'Más acciones de', 'More actions for');
+  const edit = text('Editar', 'Editar', 'Edit');
+  const editTitle = text('Editar Meta', 'Editar Meta', 'Edit Goal');
+  const save = text('Salvar Alterações', 'Guardar Cambios', 'Save Changes');
+  const deposit = text('Registrar aporte', 'Registrar aporte', 'Add contribution');
+  const depositTitle = text('Registrar aporte na meta', 'Registrar aporte en la meta', 'Record goal contribution');
+  const deleteGoal = text('Excluir meta de poupança?', '¿Eliminar meta de ahorro?', 'Delete savings goal?');
+  const check = text('Conferir registro', 'Comprobar registro', 'Check record');
+  const refresh = text('Atualizar lista', 'Actualizar lista', 'Refresh list');
+  const rejected = text('Não foi possível gravar. Confira os dados e tente novamente.',
+    'No se pudo guardar. Revisa los datos e inténtalo de nuevo.', 'Could not save. Check the details and try again.');
+  const uncertain = text('Não foi possível confirmar a gravação. Confira o registro antes de repetir.',
+    'No se pudo confirmar la operación. Comprueba el registro antes de repetirla.',
+    'Could not confirm the operation. Check the record before trying again.');
+  const planList = 'GET /api/installments';
+  const goalList = 'GET /api/savings';
+  const detail = 'GET /api/installments?id=a';
+  const get = (key, status = 200) => ({ key, status });
+  const button = (name, within) => control('button', name, within);
+  const byName = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const field = (dialog, name) => dialog.getByLabel(name, { exact: true });
+  const exact = (scope, name) => scope.getByText(name, { exact: true });
+  const same = (actual, expected, label) => ensure(JSON.stringify(actual) === JSON.stringify(expected),
+    `${label}: ${JSON.stringify(actual)} ≠ ${JSON.stringify(expected)}`);
+  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const trace = () => page.evaluate(() => window.qa.calls);
+  const setup = (result, ...hold) => page.evaluate(config => { Object.assign(window.qa, config); }, { result, hold });
+  const wait = key => page.waitForFunction(k => !!window.qa.pending[k], key);
+  const reply = (key, status = 200) => page.evaluate(args => window.qa.reply(...args), [key, status]);
+  const rows = () => page.locator('tbody tr strong').allTextContents();
+  const goalRow = letter => page.locator('tbody tr').filter({ has: page.locator(`#goal-${letter}`) });
+  const goalMoney = (id, amount) => money(goalRow(id).locator('td:nth-child(3) .quiet-amount.font-semibold'), amount);
+  // #17: o token verifica a folha; a geometria verifica o controle. Um não é
+  // oráculo do outro. O limite móvel histórico não se aplica ao desktop Quiet.
+  function targetProblem(viewport, root, token, w, h) {
+    if (root !== '16px') return 'raiz';
+    if (token !== (viewport <= 900 ? 'max(44px,2.75rem)' : '2.4375rem')) return 'token';
+    if (!(w >= 44)) return 'largura';
+    if (!(h >= (viewport <= 900 ? 44 : 39))) return 'altura';
+    return null;
+  }
+  async function targets(names) {
+    const controls = Object.entries(names);
+    ensure(controls.length > 0 && new Set(Object.values(names)).size === controls.length, 'Inventário ambíguo');
+    const measured = {};
+    for (const height of width === 390 ? [900, 844] : [900]) {
+      if (height === 844) await page.setViewportSize({ width, height });
+      await frames();
+      await reflow(page.locator('main'));
+      const state = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        return { width: innerWidth, height: innerHeight, root: style.fontSize,
+          token: style.getPropertyValue('--ds-target').replace(/\s/g, '') };
+      });
+      same([state.width, state.height], [width, height], 'Viewport #17');
+      const main = page.locator('main');
+      same(await main.locator('button:visible').count(), controls.length, 'Inventário de botões #17');
+      const ids = [];
+      for (const [id, label] of controls) {
+        const node = await button(label, main);
+        const rect = await node.evaluate(el => {
+          const { width, height } = el.getBoundingClientRect();
+          return { width, height, key: el.dataset.quietFocus };
+        });
+        if (!id.startsWith('filter-')) same(rect.key, id, `Identidade de ${label}`);
+        const problem = targetProblem(width, state.root, state.token, rect.width, rect.height);
+        ensure(!problem, `#17 ${problem}: ${JSON.stringify({ locale, theme, state, id, label, rect })}`);
+        ids.push(id);
+      }
+      // O protocolo compara os fatos entre idiomas. As dimensões naturais do
+      // texto variam: guardar a identidade de cada par de eixos aprovado.
+      measured[height] = { token: state.token, root: state.root, ids };
     }
-    rejected.push(req.url());
-    return route.abort();
-  };
+    if (width === 390) await page.setViewportSize({ width, height: 900 });
+    return measured;
+  }
 
-  await page.route('**/*', routeAll);
-  page.on('pageerror', onError);
-
-  try {
-    await page.setViewportSize({ width, height: 900 });
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
-    page.setDefaultTimeout(4000);
-
-    const results = [];
-    const require = (value, message) => { if (!value) throw new Error(message); };
-    const same = (value, want, message) => require(JSON.stringify(value) === JSON.stringify(want), `${message}: ${JSON.stringify(value)}`);
-    const btn = (rootNode, name) => rootNode.getByRole('button', { name, exact: true });
-    const heading = (name) => page.getByRole('heading', { name, exact: true });
-    const frame = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const calls = () => page.evaluate(() => window.qa.calls);
-    const sameFocus = (want, got) => want.role === got.role && want.name === got.name && got.connected && got.focused;
-
-    const geometry = (selector) => page.evaluate((sel) => {
-      const el = document.querySelector(sel);
-      if (!el) throw new Error(`Superfície ausente: ${sel}`);
-      const box = el.getBoundingClientRect();
-      return {
-        viewport: window.innerWidth,
-        page: document.documentElement.scrollWidth,
-        left: box.left,
-        right: box.right,
-        width: el.clientWidth,
-        content: el.scrollWidth,
-      };
-    }, selector);
-
-    const assertReflow = async (selector) => {
-      const box = await geometry(selector);
-      require(
-        box.viewport === width && box.page <= width && box.left >= -1 && box.right <= width + 1 && box.content <= box.width + 1,
-        `overflow: ${selector} ${JSON.stringify(box)}`,
-      );
-    };
-
-    const focused = async (locator) => await locator.count() === 1 && locator.evaluate((node) => node === document.activeElement);
-    const visibleFocus = (locator) => locator.evaluate((node) => {
-      const style = getComputedStyle(node);
-      return node.matches(':focus-visible') && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
+  async function reflow(surface) {
+    const box = await surface.evaluate(node => {
+      const { left, right } = node.getBoundingClientRect();
+      return { left, right, viewport: innerWidth, page: document.documentElement.scrollWidth,
+        width: node.clientWidth, content: node.scrollWidth };
     });
-    const tabTo = async (origin, target) => {
-      await origin.focus();
-      for (let step = 0; step < 8; step++) {
+    ensure(box.viewport === width && box.page <= width && box.left >= -1 && box.right <= width + 1 &&
+      box.content <= box.width + 1, `Overflow: ${JSON.stringify(box)}`);
+  }
+
+  // Uma nova navegação separa intenções. Antes dela confrontar todas as chamadas,
+  // inclusive leituras de montagem e requisições que ainda não receberam resposta.
+  let expected = [];
+  async function settled() {
+    await frames();
+    const observed = await page.evaluate(() => ({ pending: Object.keys(window.qa.pending),
+      unexpected: window.qa.unexpected, calls: window.qa.calls, lang: document.documentElement.lang }));
+    same(observed.pending, [], 'Respostas não liberadas');
+    same(observed.unexpected, [], 'Rotas imprevistas');
+    same(observed.calls, expected, 'Sequência, ID, corpo ou resultado divergente');
+    same(observed.lang, text('pt-BR', 'es-ES', 'en-US'), 'Idioma');
+    await reflow(page.locator('main'));
+    return observed.calls;
+  }
+  async function mount(domain, completed = false) {
+    if (expected.length) await page.reload();
+    await page.evaluate(args => window.qa.mount(...args), [domain, completed]);
+    if (domain === 'plans') {
+      expected = [get('GET /api/cards'), get('GET /api/categories'), get(planList)];
+      for (const letter of ['A', 'B']) await button(openPlan(letter));
+    } else {
+      expected = [get(goalList), get('GET /api/accounts')];
+      await button(`${menu} Meta A`);
+      if (!completed) await button(`${deposit} · Meta A`);
+      await button(`${deposit} · Meta B`);
+    }
+    await settled();
+  }
+
+  // Captura no evento do portal, antes de qualquer ação posterior do roteiro.
+  async function opened(title, alert = false) {
+    const dialog = await control(alert ? 'alertdialog' : 'dialog', title);
+    same(await page.locator(alert ? '[role=dialog]' : '[role=alertdialog]').count(), 0, 'Papel incorreto');
+    if (!alert) await button(close, dialog);
+    await reflow(dialog);
+    await dialog.evaluate(portal => {
+      window.qa.closePoint = null;
+      portal.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
+        const node = document.activeElement;
+        window.qa.closePoint = {
+          portal: portal.isConnected, connected: node.isConnected, target: node.dataset.quietFocus || node.id,
+          tag: node.localName, pending: Object.keys(window.qa.pending),
+          sameCreator: node === window.qa.creator,
+          rows: [...document.querySelectorAll('tbody tr strong')].map(el => el.textContent),
+        };
+      }), { once: true });
+    });
+    return dialog;
+  }
+  async function closePoint(dialog) {
+    await dialog.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => !!window.qa.closePoint);
+    const point = await page.evaluate(() => window.qa.closePoint);
+    ensure(!point.portal && point.connected && !['html', 'body'].includes(point.tag), `Portal: ${JSON.stringify(point)}`);
+    await frames();
+    return point;
+  }
+  async function closed(dialog, target, locator) {
+    const point = await closePoint(dialog);
+    ensure(point.target === target,
+      `Foco na desmontagem: ${JSON.stringify(point)}, esperado ${target}; chamadas ${JSON.stringify(await trace())}`);
+    await focus(locator);
+    return point;
+  }
+  async function viaMenu(item) {
+    const trigger = await button(`${menu} Meta A`);
+    await trigger.press('Enter');
+    await (await control('menuitem', item)).click();
+  }
+  async function cancellations(origin, title, target, item) {
+    const points = [];
+    for (const how of ['Escape', 'Cancelar']) {
+      const trigger = await button(origin);
+      if (item) await viaMenu(item);
+      else await trigger.press('Enter');
+      const dialog = await opened(title, item === remove || title === deletePlan);
+      if (title === planTitle) {
         await page.keyboard.press('Tab');
-        if (await focused(target)) {
-          require(await visibleFocus(target), 'Ação alcançada por Tab sem foco visível');
-          return;
-        }
+        ensure(await dialog.evaluate(node => node.contains(document.activeElement)), 'Tab saiu do diálogo');
       }
-      throw new Error('Tab não alcançou a ação');
-    };
-
-    async function attachUnmountWatch(dialog, extraEval) {
-      await dialog.evaluate((portal) => {
-        window.qa.closePoint = null;
-        portal.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
-          window.qa.closePoint = {
-            focus: window.qa.focus(),
-            portalConnected: portal.isConnected,
-            readReleased: window.qa.readReleased,
-            writeSettled: window.qa.writeSettled,
-            pendingWrite: !!window.qa.pending.write,
-            pendingRead: !!(window.qa.pending['read-goals'] || window.qa.pending['read-plans']),
-            aGoalInList: !!Array.from(document.querySelectorAll('h4')).find((el) => el.textContent?.trim() === 'Meta A'),
-            bGoalInList: !!Array.from(document.querySelectorAll('h4')).find((el) => el.textContent?.trim() === 'Meta B'),
-            aPlanInList: !!document.getElementById('plan-row-a'),
-            bPlanInList: !!document.getElementById('plan-row-b'),
-          };
-        }), { once: true });
-      });
-      if (extraEval) await extraEval();
+      if (how === 'Escape') await page.keyboard.press('Escape');
+      else await (await button(cancel, dialog)).click();
+      points.push((await closed(dialog, target, trigger)).target);
+      await settled();
     }
+    return points;
+  }
 
-    async function closed(dialog) {
-      await dialog.waitFor({ state: 'detached' });
-      await page.waitForFunction(() => window.qa.closePoint !== null);
-      await frame();
-      const point = await page.evaluate(() => window.qa.closePoint);
-      require(!point.portalConnected, `Portal ainda conectado em ${JSON.stringify(point)}`);
-      return point;
+  async function openDetail() {
+    await (await button(openPlan('A'))).click();
+    await control('heading', 'Plano A');
+    await button(deletePlan);
+    expected.push(get(detail));
+    await settled();
+  }
+  const planBody = { description: 'Plano C', type: 'FINANCING', totalAmount: 600, installmentCount: 2,
+    monthlyValue: 300, interestRate: 0, startDate: '2026-05-01', cardId: null, categoryId: null };
+  async function planForm() {
+    const origin = await button(newPlan);
+    await origin.evaluate(node => { window.qa.creator = node; });
+    await origin.click();
+    const dialog = await opened(planTitle);
+    const total = text('Valor Total (R$)', 'Valor Total (R$)', 'Total Amount (BRL)');
+    const count = text('Nº de Parcelas', 'Nº de Cuotas', 'Number of Installments');
+    const monthly = text('Valor da Parcela (R$)', 'Valor de la Cuota (R$)', 'Installment Amount (BRL)');
+    const date = text('Data de Início', 'Fecha de Inicio', 'Start Date');
+    await field(dialog, description).fill('Plano C');
+    await field(dialog, total).fill('600');
+    await field(dialog, count).fill('2');
+    await field(dialog, date).fill('2026-05-01');
+    const preview = dialog.locator('[aria-live="polite"]');
+    const amounts = preview.locator('.quiet-amount');
+    same(await amounts.count(), 4, 'Valores na prévia');
+    for (const [index, value] of [600, 300, 600, 0].entries()) await money(amounts.nth(index), value);
+    ensure((await preview.innerText()).includes(text('01/05/2026 → 01/06/2026', '01/05/2026 → 01/06/2026',
+      '05/01/2026 → 06/01/2026')), 'Intervalo da agenda');
+    return { dialog, submit: create, key: 'POST /api/installments', body: planBody, read: planList,
+      target: 'plan-new', origin,
+      fields: [[description, 'Plano C'], [total, '600'], [count, '2'], [monthly, text('300,00', '300,00', '300.00')], [date, '2026-05-01']] };
+  }
+  async function editForm() {
+    await viaMenu(edit);
+    const dialog = await opened(editTitle);
+    const name = text('Nome da meta *', 'Nombre de la meta *', 'Goal name *');
+    await field(dialog, name).fill('Meta A editada');
+    await field(dialog, description).fill('   ');
+    return { dialog, submit: save, key: 'PUT /api/savings', body: { id: 'a', name: 'Meta A editada', description: null },
+      read: goalList, target: 'more-a', origin: byName(page, `${menu} Meta A`),
+      fields: [[name, 'Meta A editada'], [description, '   ']] };
+  }
+  async function contribution() {
+    const origin = await button(`${deposit} · Meta A editada`);
+    await origin.click();
+    const dialog = await opened(depositTitle);
+    const amount = text('Valor do aporte (R$) *', 'Importe del aporte (R$) *', 'Contribution amount (BRL) *');
+    await field(dialog, amount).fill('50');
+    const amounts = dialog.locator('[aria-live="polite"] .quiet-amount');
+    same(await amounts.count(), 2, 'Prévia do aporte');
+    await money(amounts.nth(0), 200);
+    await money(amounts.nth(1), 250);
+    return { dialog, submit: deposit, key: 'POST /api/savings/deposit', body: { savingsGoalId: 'a', amount: 50 },
+      read: goalList, target: 'deposit-a', origin, fields: [[amount, '50']] };
+  }
+  async function deletion(plans) {
+    const origin = await button(plans ? deletePlan : `${menu} Meta A`);
+    if (plans) await origin.click();
+    else await viaMenu(remove);
+    const dialog = await opened(plans ? deletePlan : deleteGoal, true);
+    ensure((await dialog.innerText()).includes(plans ? 'Plano A' : 'Meta A'), 'Exclusão sem identidade');
+    return { dialog, submit: remove, key: plans ? 'DELETE /api/installments' : 'DELETE /api/savings',
+      body: { id: 'a' }, read: plans ? planList : goalList, target: plans ? 'plan-delete' : 'more-a', origin, fields: [] };
+  }
+
+  // Não reutilizar uma notificação antiga para provar uma falha nova.
+  async function failure(operation, status) {
+    const { dialog, submit, key, body, fields, read, target, origin } = operation;
+    await setup(status, key, read);
+    const before = await rows();
+    const action = await button(submit, dialog);
+    ensure(await action.isEnabled(), `${key}: envio inicial bloqueado`);
+    await page.evaluate(() => { window.qa.prior = new Set(document.querySelectorAll('[data-sonner-toast]')); });
+    await action.click();
+    await wait(key);
+    await focus(dialog.locator('p[role=status][aria-atomic=true][tabindex="0"]'));
+    await page.keyboard.press('Enter');
+    same(await trace(), [...expected, { key, body }], 'Reenvio durante pendência');
+    await reply(key, status);
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-sonner-toast][data-type=error]')]
+      .some(el => !window.qa.prior.has(el)));
+    expected.push({ key, body, status });
+    ensure(await dialog.isVisible(), `${key} ${status}: diálogo fechado`);
+    await reflow(dialog);
+    for (const [label, value] of fields) same(await field(dialog, label).inputValue(), value, `Rascunho ${key} ${label}`);
+    same(await rows(), before, 'Lista mudou sem confirmação');
+    await settled();
+    if (status === 422) {
+      const alert = dialog.locator('p[role=alert][aria-atomic=true]');
+      same(await alert.innerText(), rejected, 'Recusa');
+      await focus(alert);
+      ensure(await action.isEnabled() && !await byName(dialog, check).count(), 'Recusa confundida com incerteza');
+      for (const [label] of fields) ensure(await field(dialog, label).isEditable(), 'Correção bloqueada');
+      await (await button(cancel, dialog)).click();
+    } else {
+      same(await dialog.locator('.quiet-feedback [role=status] strong').innerText(), uncertain, 'Incerteza');
+      if (read === planList) ensure(await action.isDisabled(), `${key}: deveria permanecer travado`);
+      else same(await action.count(), 0, `${key}: ação de escrita ainda disponível`);
+      await (await button(check, dialog)).click();
+      await wait(read);
+      same(await trace(), [...expected, { key: read }], 'Conferência deve consultar uma única vez');
+      await reply(read);
+      expected.push(get(read));
     }
+    const point = await closed(dialog, target, origin);
+    const calls = await settled();
+    same(await rows(), before, 'Registro alterado após erro');
+    const attempt = calls.slice(status === 422 ? -1 : -2);
+    return [attempt[0].status, attempt.length, point.target];
+  }
 
-    async function scenario(name, domain, run) {
-      try {
-        await page.goto(url);
-        await page.waitForFunction(() => Boolean(window.qa));
-        await page.evaluate(([selectedDomain, selectedTheme]) => window.qa.mount(selectedDomain, selectedTheme), [domain, theme]);
-        if (domain === 'installments') {
-          await btn(page, 'Abrir plano: Plano A').waitFor();
-          await btn(page, 'Abrir plano: Plano B').waitFor();
-        } else {
-          await btn(page, 'Depositar em Meta A').waitFor();
-          await btn(page, 'Depositar em Meta B').waitFor();
-        }
-        const observation = await run();
-        same(await page.evaluate(() => window.qa.unexpected), [], 'requisições inesperadas');
-        same(errors, [], 'erros no DOM');
-        same(rejected, [], 'rede não autorizada');
-        results.push({ name, ...observation });
-      } catch (error) {
-        throw new Error(`${width}/${theme} ${name}: ${error.message}`);
-      }
+  async function success({ dialog, submit, key, body, read, target, origin }, status = 200) {
+    await setup(status);
+    await (await button(submit, dialog)).click();
+    expected.push({ key, body, status }, get(read));
+    const point = await closed(dialog, target, origin);
+    return { focus: point.target, calls: (await settled()).slice(-2) };
+  }
+
+  async function removeConfirmed(plans, late) {
+    const { dialog, key, body, read } = await deletion(plans);
+    await setup(200, ...(late ? [key, read] : []));
+    await (await button(remove, dialog)).click();
+    if (late) {
+      await wait(key);
+      await focus(dialog.locator('p[aria-atomic=true][tabindex="0"]'));
+      await page.keyboard.press('Escape');
+      ensure(await dialog.isVisible(), 'Fechamento antes da confirmação');
+      same(await trace(), [...expected, { key, body }], 'DELETE pendente');
+      await reply(key);
+      await wait(read);
     }
+    const target = plans ? 'installments-title' : 'savings-create';
+    const fallback = page.locator(`#${target}`);
+    const point = await closed(dialog, target, fallback);
+    const original = plans ? ['Plano A', 'Plano B'] : ['Meta A', 'Meta B'];
+    if (late) {
+      same(point.pending, [read], 'GET deve estar retido na desmontagem');
+      same(point.rows, original, 'Linhas na desmontagem');
+      same(await rows(), original, 'Remoção antes da liberação do GET');
+      await focus(fallback);
+      await reply(read);
+    } else same(point.pending, [], 'GET rápido ainda pendente');
+    expected.push({ key, body, status: 200 }, get(read));
+    await page.locator(plans ? '#plan-row-a' : '#goal-a').waitFor({ state: 'detached' });
+    await button(plans ? openPlan('B') : `${deposit} · Meta B`);
+    same(await byName(page, plans ? openPlan('A') : `${deposit} · Meta A`).count(), 0, 'Ação removida ainda presente');
+    const calls = await settled();
+    same(await rows(), [original[1]], 'Lista final');
+    await focus(plans ? fallback : await button(newGoal));
+    return { close: point.target, pending: point.pending, before: late ? point.rows : undefined,
+      rows: await rows(), after: await fallback.getAttribute('id'), calls: calls.slice(-2) };
+  }
 
-    if (phase === 'parcelas') {
-      // 1. Testemunha do tema e viewport
-      await scenario('testemunha do tema e viewport', 'installments', async () => {
-        await assertReflow('#fixture');
-        const witness = await page.evaluate((selected) => {
-          const outer = document.getElementById('fixture');
-          const rendered = getComputedStyle(outer).backgroundColor;
-          const tokenProbe = document.createElement('i');
-          tokenProbe.style.backgroundColor = 'var(--background)';
-          outer.appendChild(tokenProbe);
-          const expected = getComputedStyle(tokenProbe).backgroundColor;
-          tokenProbe.remove();
-          if (!document.documentElement.classList.contains(selected) || rendered !== expected || ['transparent', 'rgba(0, 0, 0, 0)'].includes(rendered)) {
-            throw new Error('CSS real de tema não aplicado');
-          }
-          return {
-            width: window.innerWidth,
-            theme: selected,
-            background: rendered,
-            overflow: document.documentElement.scrollWidth > window.innerWidth,
-          };
-        }, theme);
-        return { witness, violations: [] };
+  async function confirmedPlan(mode) {
+    const { dialog, origin, key } = await planForm();
+    const held = mode !== 'natural';
+    await setup(201, ...(held ? [planList] : []));
+    await (await button(create, dialog)).click();
+    expected.push({ key, body: planBody, status: 201 });
+    const point = await closed(dialog, 'plan-new', origin);
+    ensure(point.sameCreator, 'Outro nó substituiu Novo plano na desmontagem');
+    if (held) {
+      same(point.pending, [planList], 'GET não retido no fechamento');
+      same(point.rows, ['Plano A', 'Plano B'], 'Plano publicado sem leitura');
+      same(await origin.getAttribute('aria-disabled'), 'true', 'Trava ausente');
+      await origin.evaluate(node => {
+        window.qa.activations = [];
+        node.addEventListener('click', event => {
+          if (event.isTrusted && event.currentTarget === window.qa.creator) window.qa.activations.push(event.detail);
+        });
       });
-
-      // 2. Parcelas criação: Tab / Escape / Cancelar + falhas HTTP/transporte + sucesso
-      await scenario('parcelas/criacao/cancelamento-falhas-sucesso', 'installments', async () => {
-        const opener = btn(page, 'Novo plano');
-        const points = [];
-        for (const how of ['Escape', 'Cancelar']) {
-          await opener.focus();
-          const before = await opener.evaluate((node) => window.qa.focus(node));
-          await page.keyboard.press('Enter');
-          const dialog = page.getByRole('dialog', { name: 'Novo Plano de Parcelas', exact: true });
-          await dialog.waitFor();
-          same(await page.locator('[role=alertdialog]').count(), 0, 'papel incorreto');
-          same(await dialog.getByRole('button', { name: 'Fechar formulário', exact: true }).count(), 1, 'saída superior nomeada ausente');
-          await assertReflow('[role=dialog]');
-          await page.keyboard.press('Tab');
-          require(await dialog.evaluate((node) => node.contains(document.activeElement)), 'Tab escapou da casca modal');
-          await attachUnmountWatch(dialog);
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await btn(dialog, 'Cancelar').click();
-          const point = await closed(dialog);
-          points.push({ how, matched: sameFocus(before, point.focus), focus: point.focus });
-        }
-        same((await calls()).filter((c) => c.method !== 'GET'), [], 'Escape/Cancelar gravou');
-
-        // Falha HTTP e transporte preservam diálogo aberto e rascunho sem GET de sucesso
-        await opener.click();
-        const dialog = page.getByRole('dialog', { name: 'Novo Plano de Parcelas', exact: true });
-        await dialog.waitFor();
-        await dialog.getByLabel('Descrição', { exact: true }).fill('Plano C');
-        await dialog.getByLabel('Valor Total (R$)', { exact: true }).fill('600');
-        await dialog.getByLabel('Nº de Parcelas', { exact: true }).fill('2');
-        for (const mode of ['http', 'transport']) {
-          const beforeWrites = (await calls()).length;
-          await page.evaluate((m) => { window.qa.mode = m; }, mode);
-          await btn(dialog, 'Criar Plano').click();
-          await page.locator('[data-sonner-toast][data-type=error]').first().waitFor({ state: 'attached' });
-          require(await dialog.isVisible(), `POST ${mode}: fechou diálogo`);
-          same(await dialog.getByLabel('Descrição', { exact: true }).inputValue(), 'Plano C', `POST ${mode}: perdeu rascunho`);
-          same((await calls()).slice(beforeWrites).map((c) => [c.method, c.url]), [['POST', '/api/installments']], `POST ${mode}: disparou GET`);
-        }
-
-        // Sucesso fecha diálogo e retorna foco ao acionador
-        await page.evaluate(() => { window.qa.mode = null; });
-        await attachUnmountWatch(dialog);
-        await btn(dialog, 'Criar Plano').click();
-        const okClose = await closed(dialog);
-        await btn(page, 'Abrir plano: Plano C').waitFor();
-        const afterRead = await page.evaluate(() => window.qa.focus());
-        const openerFocus = await opener.evaluate((node) => window.qa.focus(node));
-        const violations = (points.some((p) => !p.matched) || !sameFocus(openerFocus, okClose.focus) || !sameFocus(openerFocus, afterRead))
-          ? ['foco não retornou ao acionador Novo plano']
-          : [];
-        return { points, okClose, afterRead, violations };
-      });
-
-      // 3. Parcelas: plano confirmado mantém Excluir focável (Tab) e bloqueado (aria-disabled, Enter não abre/muta) durante releitura e erro
-      await scenario('parcelas/detalhe/confirmed-refresh-error', 'installments', async () => {
-        await btn(page, 'Abrir plano: Plano A').click();
-        await heading('Plano A').waitFor();
-        await btn(page, 'Excluir plano').waitFor();
-        await btn(page, 'Pagar parcela 1 de 2').waitFor();
-
-        if (variant === 'candidate') {
-          // #17 & #18: filtro Todas/Pendentes/Pagas, salto Ir para próxima pendente e alvos táteis >= 44px
-          const touchProbe = await page.evaluate(() => {
-            return Array.from(document.querySelectorAll('main button')).map((b) => {
-              const r = b.getBoundingClientRect();
-              return { label: b.getAttribute('aria-label') || b.textContent?.trim() || '', w: r.width, h: r.height };
-            }).filter((b) => b.w > 0 && b.h > 0 && (b.w < 43.5 || b.h < 43.5));
+      for (const input of ['Enter', 'Space', 'click']) {
+        await focus(origin);
+        if (input === 'click') {
+          // Playwright não clica por locator em aria-disabled. Exigir hit test e
+          // entrega real do ponteiro ao mesmo nó, sem ignorar uma sobreposição.
+          const center = await origin.evaluate(node => {
+            const rect = node.getBoundingClientRect();
+            const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+            return node.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
           });
-          require(touchProbe.length === 0, `Parcelas detalhe touch target <44px (#17): ${JSON.stringify(touchProbe)}`);
-          await btn(page, 'Pagas').click();
-          await page.getByText('Nenhuma parcela neste filtro.', { exact: true }).waitFor();
-          await btn(page, 'Ir para próxima pendente').click();
-          same(await btn(page, 'Todas').getAttribute('aria-pressed'), 'true', 'Ir para próxima pendente não voltou para Todas (#18)');
-          require(await btn(page, 'Pagar parcela 1 de 2').evaluate((el) => el === document.activeElement), 'Ir para próxima pendente não focou Pagar parcela 1 (#18)');
-        }
-
-        // Iniciar pagamento com refresh do detalhe retido
-        await page.evaluate(() => { window.qa.mode = 'hold-detail-refresh'; });
-        await btn(page, 'Pagar parcela 1 de 2').click();
-        await page.waitForFunction(() => Boolean(window.qa.pending.detail));
-
-        const backBtn = btn(page, 'Voltar aos planos');
-        const deleteBtn = btn(page, 'Excluir plano');
-        await tabTo(backBtn, deleteBtn);
-        same(await deleteBtn.getAttribute('aria-disabled'), 'true', 'Excluir não ficou aria-disabled durante releitura');
-        same(await page.locator('[aria-labelledby="plan-entries-title"]').count(), 0, 'detalhe antigo visível durante releitura');
-        const callsBeforeEnter = (await calls()).length;
-        await page.keyboard.press('Enter');
-        await frame();
-        same(await page.locator('[role=alertdialog]').count(), 0, 'Enter abriu confirmação durante releitura');
-        same((await calls()).length, callsBeforeEnter, 'Enter disparou mutação durante releitura');
-
-        // Liberar refresh do detalhe com erro 503
-        await page.evaluate(() => window.qa.reply('detail', 'http'));
-        await page.getByText('Não foi possível carregar os detalhes do plano.', { exact: true }).waitFor();
-        await tabTo(backBtn, deleteBtn);
-        same(await deleteBtn.getAttribute('aria-disabled'), 'true', 'Excluir não ficou aria-disabled após erro');
-        same(await page.locator('[aria-labelledby="plan-entries-title"]').count(), 0, 'detalhe antigo visível após erro');
-        const callsBeforeErrorEnter = (await calls()).length;
-        await page.keyboard.press('Enter');
-        await frame();
-        same(await page.locator('[role=alertdialog]').count(), 0, 'Enter abriu confirmação após erro');
-        same((await calls()).length, callsBeforeErrorEnter, 'Enter disparou mutação após erro');
-        return { ariaDisabled: 'true', violations: [] };
-      });
-
-      // 4. Parcelas: exclusão no detalhe (Cancelar/Escape, 503, sucesso com GET retido)
-      await scenario('parcelas/detalhe/exclusao', 'installments', async () => {
-        await btn(page, 'Abrir plano: Plano A').click();
-        await heading('Plano A').waitFor();
-        const opener = btn(page, 'Excluir plano');
-        const cancelPoints = [];
-        for (const how of ['Escape', 'Cancelar']) {
-          await opener.focus();
-          const before = await opener.evaluate((node) => window.qa.focus(node));
-          await page.keyboard.press('Enter');
-          const dialog = page.getByRole('alertdialog', { name: 'Excluir plano', exact: true });
-          await dialog.waitFor();
-          same(await page.locator('[role=dialog]').count(), 0, 'papel incorreto');
-          await assertReflow('[role=alertdialog]');
-          await attachUnmountWatch(dialog);
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await btn(dialog, 'Cancelar').click();
-          const point = await closed(dialog);
-          cancelPoints.push({ how, matched: sameFocus(before, point.focus), focus: point.focus });
-        }
-
-        // Falha 503 mantém alerta aberto sem GET
-        await opener.click();
-        const dialog = page.getByRole('alertdialog', { name: 'Excluir plano', exact: true });
-        await dialog.waitFor();
-        const beforeHttp = (await calls()).length;
-        await page.evaluate(() => { window.qa.mode = 'http'; });
-        await btn(dialog, 'Excluir').click();
-        await page.locator('[data-sonner-toast][data-type=error]').first().waitFor({ state: 'attached' });
-        require(await dialog.isVisible(), 'DELETE 503 fechou alerta');
-        same((await calls()).slice(beforeHttp).map((c) => [c.method, c.url]), [['DELETE', '/api/installments']], 'DELETE 503 disparou GET');
-
-        // Sucesso com DELETE + GET retido -> fecha e foca #installments-title antes e depois do GET
-        await page.evaluate(() => { window.qa.mode = 'delete-plan-late'; });
-        await attachUnmountWatch(dialog);
-        await btn(dialog, 'Excluir').click();
-        await page.waitForFunction(() => Boolean(window.qa.pending.write));
-        require(await dialog.isVisible(), 'DELETE pendente fechou alerta antes do servidor');
-        await page.evaluate(() => window.qa.reply('write', 'ok'));
-        const closePoint = await closed(dialog);
-        await page.waitForFunction(() => Boolean(window.qa.pending['read-plans']));
-        const focusBeforeGet = await page.evaluate(() => window.qa.focus());
-        await page.evaluate(() => window.qa.reply('read-plans', 'ok'));
-        await btn(page, 'Abrir plano: Plano A').waitFor({ state: 'detached' });
-        await btn(page, 'Abrir plano: Plano B').waitFor();
-        await frame();
-        const focusAfterGet = await page.evaluate(() => window.qa.focus());
-        const violations = [];
-        if (cancelPoints.some((p) => !p.matched)) violations.push('cancelamento de exclusão não retornou à origem');
-        if (closePoint.focus.id !== 'installments-title' || focusBeforeGet.id !== 'installments-title' || focusAfterGet.id !== 'installments-title') {
-          violations.push('foco pós-exclusão não permaneceu em #installments-title');
-        }
-        return { cancelPoints, closeFocus: closePoint.focus, focusBeforeGet, focusAfterGet, violations };
-      });
+          ensure(center, 'Novo plano inacessível ao ponteiro');
+          await page.mouse.click(center.x, center.y);
+        } else await page.keyboard.press(input);
+        await frames();
+        same(await page.locator('[role=dialog]').count(), 0, `Reabertura por ${input}`);
+        same(await trace(), [...expected, { key: planList }], `Reenvio por ${input}`);
+      }
+      same(await page.evaluate(() => window.qa.activations), [0, 0, 1], 'Ativações reais no acionador');
+      await focus(origin);
+      if (mode === 'tab') {
+        await page.keyboard.press('Tab');
+        await focus(await control('searchbox', text('Buscar em Parcelas', 'Buscar en Cuotas', 'Search installments')));
+      }
+      await reply(planList, mode === 'retry' ? 503 : 200);
+      if (mode === 'retry') {
+        expected.push(get(planList, 503));
+        const retry = await button(refresh);
+        await settled();
+        await focus(origin);
+        same(await origin.getAttribute('aria-disabled'), 'true', 'Falha de leitura liberou nova criação');
+        await retry.click();
+        await wait(planList);
+        same(await trace(), [...expected, { key: planList }], 'Recuperação deve apenas reler');
+        await reply(planList);
+      }
     }
-
-    if (phase === 'caixinhas-dialogs') {
-      // 5. Caixinhas: Cancelar / Escape de edição, aporte, criação e alerta de exclusão sem gravação + retorno
-      await scenario('caixinhas/Cancel-Escape', 'savings', async () => {
-        const points = [];
-        // Criação (#savings-create)
-        const createBtn = btn(page, 'Nova meta');
-        for (const how of ['Escape', 'Cancelar']) {
-          await createBtn.focus();
-          const before = await createBtn.evaluate((node) => window.qa.focus(node));
-          await page.keyboard.press('Enter');
-          const dialog = page.getByRole('dialog', { name: 'Nova Meta de Poupança', exact: true });
-          await dialog.waitFor();
-          await assertReflow('[role=dialog]');
-          await attachUnmountWatch(dialog);
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await btn(dialog, 'Cancelar').click();
-          const point = await closed(dialog);
-          points.push({ action: 'Criar', how, matched: sameFocus(before, point.focus), focus: point.focus });
-        }
-
-        // Aporte direto (Depositar em Meta A)
-        const depositBtn = btn(page, 'Depositar em Meta A');
-        for (const how of ['Escape', 'Cancelar']) {
-          await depositBtn.focus();
-          const before = await depositBtn.evaluate((node) => window.qa.focus(node));
-          await page.keyboard.press('Enter');
-          const dialog = page.getByRole('dialog', { name: 'Depositar', exact: true });
-          await dialog.waitFor();
-          await assertReflow('[role=dialog]');
-          await attachUnmountWatch(dialog);
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await btn(dialog, 'Cancelar').click();
-          const point = await closed(dialog);
-          points.push({ action: 'Depositar', how, matched: sameFocus(before, point.focus), focus: point.focus });
-        }
-
-        // Edição e Exclusão pelo menu (Mais ações de Meta A)
-        const menuBtn = btn(page, 'Mais ações de Meta A');
-        for (const [item, role, title] of [
-          ['Editar', 'dialog', 'Editar Meta'],
-          ['Excluir', 'alertdialog', 'Excluir meta de poupança?'],
-        ]) {
-          for (const how of ['Escape', 'Cancelar']) {
-            await menuBtn.focus();
-            const before = await menuBtn.evaluate((node) => window.qa.focus(node));
-            await page.keyboard.press('Enter');
-            await page.getByRole('menuitem', { name: item, exact: true }).click();
-            const dialog = page.getByRole(role, { name: title, exact: true });
-            await dialog.waitFor();
-            await assertReflow(`[role=${role}]`);
-            await attachUnmountWatch(dialog);
-            if (how === 'Escape') await page.keyboard.press('Escape');
-            else await btn(dialog, 'Cancelar').click();
-            const point = await closed(dialog);
-            points.push({ action: item, how, matched: sameFocus(before, point.focus), focus: point.focus });
-          }
-        }
-        same((await calls()).filter((c) => c.method !== 'GET'), [], 'Escape/Cancelar em Caixinhas gravou');
-        return { points, violations: points.some((p) => !p.matched) ? ['cancelamento não retornou à origem'] : [] };
-      });
-
-      // 6. Caixinhas: editores (PUT edição e POST aporte) em HTTP não OK/transporte e sucesso
-      await scenario('caixinhas/editores-falhas-e-sucesso', 'savings', async () => {
-        const menuBtn = btn(page, 'Mais ações de Meta A');
-        await menuBtn.click();
-        await page.getByRole('menuitem', { name: 'Editar', exact: true }).click();
-        const editDialog = page.getByRole('dialog', { name: 'Editar Meta', exact: true });
-        await editDialog.waitFor();
-        await editDialog.getByLabel('Nome da meta *', { exact: true }).fill('Meta A editada');
-        await editDialog.getByLabel('Descrição', { exact: true }).fill('   ');
-
-        for (const mode of ['http', 'transport']) {
-          const before = (await calls()).length;
-          await page.evaluate((m) => { window.qa.mode = m; }, mode);
-          await btn(editDialog, 'Salvar Alterações').click();
-          await page.locator('[data-sonner-toast][data-type=error]').first().waitFor({ state: 'attached' });
-          require(await editDialog.isVisible(), `PUT ${mode}: fechou editor`);
-          same(await editDialog.getByLabel('Nome da meta *', { exact: true }).inputValue(), 'Meta A editada', `PUT ${mode}: perdeu rascunho`);
-          same((await calls()).slice(before).map((c) => [c.method, c.url]), [['PUT', '/api/savings']], `PUT ${mode}: disparou GET`);
-        }
-
-        await page.evaluate(() => { window.qa.mode = null; });
-        await attachUnmountWatch(editDialog);
-        await btn(editDialog, 'Salvar Alterações').click();
-        const editClose = await closed(editDialog);
-        await page.getByRole('heading', { name: 'Meta A editada', exact: true }).waitFor();
-
-        // Aporte com falha HTTP e sucesso
-        const depositBtn = btn(page, 'Depositar em Meta A editada');
-        await depositBtn.click();
-        const depositDialog = page.getByRole('dialog', { name: 'Depositar', exact: true });
-        await depositDialog.waitFor();
-        await depositDialog.getByLabel('Valor do depósito (R$) *', { exact: true }).fill('50');
-        const beforeDeposit = (await calls()).length;
-        await page.evaluate(() => { window.qa.mode = 'http'; });
-        await btn(depositDialog, 'Depositar').click();
-        await page.locator('[data-sonner-toast][data-type=error]').first().waitFor({ state: 'attached' });
-        require(await depositDialog.isVisible(), 'Depositar HTTP 503 fechou diálogo');
-        same(await depositDialog.getByLabel('Valor do depósito (R$) *', { exact: true }).inputValue(), '50', 'Depositar HTTP 503 perdeu valor');
-        same((await calls()).slice(beforeDeposit).map((c) => [c.method, c.url]), [['POST', '/api/savings/deposit']], 'Depositar HTTP 503 disparou GET');
-
-        await page.evaluate(() => { window.qa.mode = null; });
-        await attachUnmountWatch(depositDialog);
-        await btn(depositDialog, 'Depositar').click();
-        const depositClose = await closed(depositDialog);
-        const violations = (editClose.focus.name !== 'Mais ações de Meta A editada' && editClose.focus.name !== 'Mais ações de Meta A')
-          || !depositClose.focus.connected
-          ? ['foco não retornou à origem nos editores de Caixinhas']
-          : [];
-        if (variant === 'candidate') {
-          // #15: meta concluída oculta Depositar também no menu Mais ações
-          await page.evaluate((skin) => window.qa.mount('savings', skin, { completedGoalMode: true }), theme);
-          await btn(page, 'Mais ações de Meta A').click();
-          await page.getByRole('menuitem', { name: 'Editar', exact: true }).waitFor();
-          same(await page.getByRole('menuitem', { name: 'Depositar', exact: true }).count(), 0, 'Meta concluída exibiu Depositar no menu Mais ações (#15)');
-          await page.keyboard.press('Escape');
-        }
-        return { editClose: editClose.focus, depositClose: depositClose.focus, violations };
-      });
-    }
-
-    if (phase === 'caixinhas-exclusao') {
-      // 7. Caixinhas exclusão: DELETE pendente -> Action fecha alerta -> DELETE OK com GET pendente -> GET sem A
-      await scenario('caixinhas/exclusao/late', 'savings', async () => {
-        const menuBtn = btn(page, 'Mais ações de Meta A');
-        await menuBtn.focus();
-        const before = await menuBtn.evaluate((node) => window.qa.focus(node));
-        await page.keyboard.press('Enter');
-        await page.getByRole('menuitem', { name: 'Excluir', exact: true }).click();
-        const dialog = page.getByRole('alertdialog', { name: 'Excluir meta de poupança?', exact: true });
-        await dialog.waitFor();
-        await attachUnmountWatch(dialog);
-        await page.evaluate(() => { window.qa.mode = 'delete-goal-late'; });
-
-        const offset = (await calls()).length;
-        await btn(dialog, 'Excluir').click();
-        // Radix Action fecha o alerta imediatamente mesmo com DELETE pendente!
-        const closePoint = await closed(dialog);
-        await page.waitForFunction(() => Boolean(window.qa.pending.write));
-        require(closePoint.pendingWrite && !closePoint.writeSettled && closePoint.aGoalInList, `Fechamento não ocorreu com DELETE pendente: ${JSON.stringify(closePoint)}`);
-
-        // Liberar DELETE OK mantendo GET pendente
-        await page.evaluate(() => window.qa.reply('write', 'ok'));
-        await page.waitForFunction(() => Boolean(window.qa.pending['read-goals']));
-        const whileReadPending = await page.evaluate(() => ({
-          focus: window.qa.focus(),
-          aGoalInList: !!Array.from(document.querySelectorAll('h4')).find((el) => el.textContent?.trim() === 'Meta A'),
-        }));
-        require(whileReadPending.aGoalInList, 'A foi removida antes de liberar GET');
-
-        // Liberar GET sem A e capturar foco novamente
-        await page.evaluate(() => window.qa.reply('read-goals', 'ok'));
-        await btn(page, 'Depositar em Meta A').waitFor({ state: 'detached' });
-        await btn(page, 'Depositar em Meta B').waitFor();
-        await frame();
-        const afterReadFocus = await page.evaluate(() => window.qa.focus());
-        const trace = (await calls()).slice(offset).map(({ method, url: u, body }) => ({ method, url: u, ...(body ? { body } : {}) }));
-        same(trace, [{ method: 'DELETE', url: '/api/savings', body: { id: 'a' } }, { method: 'GET', url: '/api/savings' }], 'sequência DELETE+GET');
-
-        const violations = [];
-        if (!sameFocus(before, closePoint.focus)) violations.push('fechamento sem origem conectada');
-        if (!afterReadFocus.connected || !afterReadFocus.focused || afterReadFocus.role === 'body') {
-          violations.push('foco não sobreviveu à remoção da linha');
-        }
-        return { before, closePoint: closePoint.focus, whileReadPending, afterReadFocus, violations };
-      });
-
-      // 8. Caixinhas exclusão: falha de DELETE (alerta fecha via Action, exibe erro, sem GET por aquele envio)
-      await scenario('caixinhas/exclusao/falha-delete', 'savings', async () => {
-        const menuBtn = btn(page, 'Mais ações de Meta A');
-        await menuBtn.focus();
-        const before = await menuBtn.evaluate((node) => window.qa.focus(node));
-        await page.keyboard.press('Enter');
-        await page.getByRole('menuitem', { name: 'Excluir', exact: true }).click();
-        const dialog = page.getByRole('alertdialog', { name: 'Excluir meta de poupança?', exact: true });
-        await dialog.waitFor();
-        await attachUnmountWatch(dialog);
-        await page.evaluate(() => { window.qa.mode = 'delete-goal-hold'; });
-
-        const offset = (await calls()).length;
-        await btn(dialog, 'Excluir').click();
-        const closePoint = await closed(dialog);
-        await page.waitForFunction(() => Boolean(window.qa.pending.write));
-        await page.evaluate(() => window.qa.reply('write', 'http'));
-        await page.locator('[data-sonner-toast][data-type=error]').first().waitFor({ state: 'attached' });
-        await frame();
-        const afterErrorFocus = await page.evaluate(() => window.qa.focus());
-        const trace = (await calls()).slice(offset).map(({ method, url: u, body }) => ({ method, url: u, ...(body ? { body } : {}) }));
-        same(trace, [{ method: 'DELETE', url: '/api/savings', body: { id: 'a' } }], 'falha DELETE disparou GET');
-        const violations = !sameFocus(before, closePoint.focus) || !sameFocus(before, afterErrorFocus)
-          ? ['foco não preservado após falha de DELETE']
-          : [];
-        return { closePoint: closePoint.focus, afterErrorFocus, violations };
-      });
-
-      // 9. Caixinhas exclusão: GET rápido
-      await scenario('caixinhas/exclusao/early', 'savings', async () => {
-        const menuBtn = btn(page, 'Mais ações de Meta A');
-        await menuBtn.focus();
-        const before = await menuBtn.evaluate((node) => window.qa.focus(node));
-        await page.keyboard.press('Enter');
-        await page.getByRole('menuitem', { name: 'Excluir', exact: true }).click();
-        const dialog = page.getByRole('alertdialog', { name: 'Excluir meta de poupança?', exact: true });
-        await dialog.waitFor();
-        await attachUnmountWatch(dialog);
-        await page.evaluate(() => { window.qa.mode = null; });
-
-        const offset = (await calls()).length;
-        await btn(dialog, 'Excluir').click();
-        const closePoint = await closed(dialog);
-        await btn(page, 'Depositar em Meta A').waitFor({ state: 'detached' });
-        await btn(page, 'Depositar em Meta B').waitFor();
-        await frame();
-        const afterReadFocus = await page.evaluate(() => window.qa.focus());
-        const fallbackFocus = await btn(page, 'Nova meta').evaluate((node) => window.qa.focus(node));
-        const trace = (await calls()).slice(offset).map(({ method, url: u, body }) => ({ method, url: u, ...(body ? { body } : {}) }));
-        same(trace, [{ method: 'DELETE', url: '/api/savings', body: { id: 'a' } }, { method: 'GET', url: '/api/savings' }], 'sequência DELETE+GET rápido');
-
-        const violations = [];
-        if (closePoint.aGoalInList) {
-          if (!sameFocus(before, closePoint.focus)) violations.push('fechamento rápido com origem conectada não retornou à origem');
-        } else if (!sameFocus(fallbackFocus, closePoint.focus) || closePoint.focus.id !== 'savings-create') {
-          violations.push('fechamento rápido sem origem conectada não retornou ao fallback #savings-create');
-        }
-        if (!afterReadFocus.connected || !afterReadFocus.focused || afterReadFocus.role === 'body') {
-          violations.push('foco não sobreviveu à remoção da linha');
-        }
-        return { aGoalInListAtClose: closePoint.aGoalInList, closePoint: closePoint.focus, afterReadFocus, violations };
-      });
-    }
-
-    return results;
-  } finally {
-    page.off('pageerror', onError);
-    await page.unroute('**/*', routeAll);
+    expected.push(get(planList));
+    await button(openPlan('C'));
+    const calls = await settled();
+    same(await rows(), ['Plano C', 'Plano A', 'Plano B'], 'Plano criado');
+    same(await origin.getAttribute('aria-disabled'), 'false', 'Origem ainda travada');
+    ensure(await origin.evaluate(node => node === window.qa.creator && node.isConnected), 'Origem recriada no GET');
+    if (mode === 'tab') await focus(await control('searchbox', text('Buscar em Parcelas', 'Buscar en Cuotas', 'Search installments')));
+    else if (mode !== 'retry') await focus(origin);
+    return { close: point.target, statuses: calls.slice(3).map(call => call.status),
+      active: await page.evaluate(() => document.activeElement.dataset.quietFocus || document.activeElement.localName) };
   }
-}
 
-const { QUIET_QA_SCRATCH, HOME, TMPDIR, CI } = process.env;
-assert(isAbsolute(QUIET_QA_SCRATCH ?? '') && CI === '1',
-  'Forneça scratch privado e CI=1 no sandbox aprovado; não execute no host.');
-for (const { env } of baselineSpecs) {
-  assert(isAbsolute(process.env[env] ?? ''), `Forneça ${env} absoluto com a fonte RO do ref ${baseRef}`);
-}
-const scratch = await realpath(QUIET_QA_SCRATCH);
-for (const key of ['HOME', 'TMPDIR', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR']) {
-  const val = process.env[key];
-  assert(val && (await realpath(val)).startsWith(`${scratch}/`), `${key} fora do scratch privado`);
-}
-assert(HOME !== TMPDIR);
-for (const forbidden of ['.git', '.env', 'prisma/.env', 'db']) {
-  await assert.rejects(access(join(root, forbidden)), { code: 'ENOENT' }, `${forbidden} não deve ser montado`);
-}
-assert(!('DATABASE_URL' in process.env), 'Fixture não usa banco');
-
-const digest = (contents) => createHash('sha256').update(contents).digest('hex');
-const baselineFiles = new Map();
-for (const spec of baselineSpecs) {
-  const contents = await readFile(process.env[spec.env], 'utf8');
-  assert.equal(digest(contents), spec.hash, `SHA-256 inválido em ${spec.env} (${spec.file})`);
-  baselineFiles.set(join(financeDir, spec.file), contents);
-}
-
-const dir = await mkdtemp(join(scratch, 'quiet-installments-savings-'));
-const session = `quiet-installments-savings-${randomUUID()}`;
-const failures = [];
-let attemptedOpen = false;
-let daemonPid;
-const deadline = Date.now() + 720_000;
-
-async function cli(...args) {
-  const cleanup = ['close', 'list'].includes(args[0]);
-  const timeout = cleanup ? 5000 : Math.min(120_000, deadline - Date.now());
-  assert(timeout > 0, 'Prazo do controlador encerrado');
-  const cmd = Bun.spawn(['playwright-cli', `-s=${session}`, ...args], {
-    cwd: dir, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout,
+  await scenario('testemunha do tema e viewport', async () => {
+    // Controles negativos isolam cada eixo e o token; não são observações de UI.
+    for (const [viewport, min, token] of [[360, 44, 'max(44px,2.75rem)'], [390, 44, 'max(44px,2.75rem)'], [1440, 39, '2.4375rem']]) {
+      for (const [error, w, h, observed] of [[null, 44, min, token], ['largura', 43.99, min, token],
+        ['altura', 44, min - 0.01, token], ['token', 44, min, '1rem']]) {
+        same(targetProblem(viewport, '16px', observed, w, h), error, `Contraprova #17 ${viewport}`);
+      }
+    }
+    await mount('plans');
+    const witness = await page.locator('main').evaluate(node => ({ width: innerWidth, theme: document.documentElement.className,
+      color: getComputedStyle(node).backgroundColor, background: getComputedStyle(document.body).backgroundColor }));
+    same(witness.width, width, 'Viewport');
+    same(witness.theme, theme, 'Tema');
+    same(witness.color, witness.background, 'Fundo da superfície');
+    await money(page.locator('tr').filter({ has: page.locator('#plan-row-a') }).locator('td:first-child .quiet-amount'), 1000);
+    const list = await targets({
+      'plan-new': newPlan, 'plan-row-a': openPlan('A'), 'plan-row-b': openPlan('B'),
+      'filter-panel': text('Filtros', 'Filtros', 'Filters'), 'filter-all': text('Todos', 'Todos', 'All'),
+      'filter-active': text('Ativos', 'Activos', 'Active'), 'filter-completed': text('Concluídos', 'Completados', 'Completed'),
+      'filter-overdue': text('Atrasados', 'Vencidos', 'Overdue'), 'filter-cancelled': text('Cancelado', 'Cancelado', 'Cancelled'),
+    });
+    return { width: witness.width, rows: await rows(), list };
   });
-  const [stdout, stderr, exit] = await Promise.all([
-    new Response(cmd.stdout).text(), new Response(cmd.stderr).text(), cmd.exited,
-  ]);
-  assert(exit === 0 && !/^### Error\b/m.test(stdout), `${args[0]} (exit ${exit}): ${stdout}\n${stderr}`);
-  return stdout;
+
+  const failures = [503, 'transport', 202, 422];
+  await scenario('parcelas/criacao/cancelamento-falhas-sucesso', async () => {
+    const points = await cancellations(newPlan, planTitle, 'plan-new');
+    const attempts = [];
+    for (const status of failures) {
+      attempts.push(await failure(await planForm(), status));
+      await mount('plans');
+    }
+    const created = { natural: await confirmedPlan('natural') };
+    for (const mode of ['held', 'tab', 'retry']) {
+      await mount('plans');
+      created[mode] = await confirmedPlan(mode);
+    }
+    return { points, attempts, created, rows: await rows() };
+  });
+
+  await scenario('parcelas/detalhe/confirmed-refresh-error', async () => {
+    await mount('plans');
+    await openDetail();
+    const agenda = text('Agenda completa', 'Calendario completo', 'Full schedule');
+    await page.locator('summary').and(exact(page, agenda)).click();
+    const entries = await control('region', text('Parcelas', 'Cuotas', 'Installments'));
+    const sizes = await targets({
+      'plans-back': text('Voltar aos planos', 'Volver a planes', 'Back to plans'),
+      'plan-edit': text('Editar plano', 'Editar plan', 'Edit plan'), 'plan-delete': deletePlan,
+      'register-a-1': text('Registrar pagamento já efetuado', 'Registrar un pago ya realizado', 'Record a payment already made'),
+      'filter-all': text('Todas', 'Todas', 'All'), 'filter-pending': text('Pendentes', 'Pendientes', 'Pending'),
+      'filter-paid': text('Pagas', 'Pagadas', 'Paid'), 'filter-overdue': text('Em atraso', 'Vencidas', 'Overdue'),
+      'filter-jump': text('Ir para próxima pendente', 'Ir a la próxima pendiente', 'Go to next pending'),
+      'pay-a-1': text('Registrar pagamento da parcela 1 de 2', 'Registrar pago de la cuota 1 de 2', 'Record payment for installment 1 of 2'),
+      'pay-a-2': text('Registrar pagamento da parcela 2 de 2', 'Registrar pago de la cuota 2 de 2', 'Record payment for installment 2 of 2'),
+    });
+    await (await button(text('Pendentes', 'Pendientes', 'Pending'), entries)).click();
+    const ids = () => entries.locator('li').evaluateAll(nodes => nodes.map(n => n.id));
+    same(await ids(), ['entry-a-1', 'entry-a-2'], 'Ordem de pendências');
+    await (await button(text('Pagas', 'Pagadas', 'Paid'), entries)).click();
+    await exact(entries, text('Nenhuma parcela neste filtro.', 'No hay cuotas en este filtro.', 'No installments in this filter.')).waitFor();
+    same(await ids(), [], 'Filtro Pagas');
+    await (await button(text('Ir para próxima pendente', 'Ir a la próxima pendiente', 'Go to next pending'), entries)).click();
+    same(await (await button(text('Todas', 'Todas', 'All'), entries)).getAttribute('aria-pressed'), 'true', 'Salto para Todas');
+    const first = entries.locator('#entry-a-1');
+    await focus(first);
+    const order = await ids();
+    same(order, ['entry-a-1', 'entry-a-2'], 'Ordem após salto');
+    await money(first.locator('.quiet-amount'), 500);
+    const pay = text('Registrar pagamento da parcela 1 de 2', 'Registrar pago de la cuota 1 de 2', 'Record payment for installment 1 of 2');
+    await (await button(pay, first)).click();
+    const dialog = await opened(text('Registrar pagamento já efetuado', 'Registrar un pago ya realizado', 'Record a payment already made'));
+    await exact(dialog, 'Plano A').waitFor();
+    await field(dialog, text('Data do Pagamento', 'Fecha de Pago', 'Payment Date')).fill('2026-05-01');
+    await settled();
+    await setup(200, detail);
+    await (await button(text('Confirmar Pagamento', 'Confirmar Pago', 'Confirm Payment'), dialog)).click();
+    await wait(detail);
+    await closed(dialog, 'plan-detail-title', page.locator('#plan-detail-title'));
+    expected.push({ key: 'POST /api/installments/pay', body: { installmentId: 'a-1', paidDate: '2026-05-01' }, status: 200 },
+      { key: detail }, get(planList));
+    const back = await button(text('Voltar aos planos', 'Volver a planes', 'Back to plans'));
+    const del = await button(deletePlan);
+    async function guarded() {
+      await back.focus();
+      for (let i = 0; i < 8; i++) {
+        await page.keyboard.press('Tab');
+        if (await del.evaluate(el => el === document.activeElement)) break;
+      }
+      await focus(del);
+      ensure(await del.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none' &&
+        parseFloat(getComputedStyle(el).outlineWidth) > 0), 'Excluir sem foco visível');
+      same(await del.getAttribute('aria-disabled'), 'true', 'Excluir não bloqueado');
+      same(await page.locator('details, #selected-payment, #entry-a-1').count(), 0, 'Detalhe obsoleto');
+      await page.keyboard.press('Enter');
+      await frames();
+      same(await page.locator('[role=alertdialog]').count(), 0, 'Enter abriu alerta');
+      same(await trace(), expected, 'Enter gerou chamada');
+      return del.getAttribute('data-quiet-focus');
+    }
+    const pending = await guarded();
+    await reply(detail, 503);
+    expected[expected.length - 2] = get(detail, 503);
+    await exact(page, text('Não foi possível carregar os detalhes do plano.', 'No fue posible cargar los detalles del plan.',
+      'Could not load plan details.')).waitFor();
+    const failed = await guarded();
+    await setup(200);
+    await (await button(refresh)).click();
+    expected.push(get(planList), get(detail));
+    await page.locator('[data-quiet-focus="register-a-2"]').waitFor();
+    ensure(await del.isEnabled(), 'Detalhe não recuperado');
+    const calls = (await settled()).slice(3);
+    return { order, pending, failed, targets: sizes, paid: calls[1].body, statuses: calls.map(call => call.status) };
+  });
+
+  await scenario('parcelas/detalhe/exclusao', async () => {
+    await mount('plans');
+    await openDetail();
+    const points = await cancellations(deletePlan, deletePlan, 'plan-delete');
+    const attempts = [];
+    for (const status of failures) {
+      attempts.push(await failure(await deletion(true), status));
+      await mount('plans');
+      await openDetail();
+    }
+    return { points, attempts, late: await removeConfirmed(true, true) };
+  });
+
+  await scenario('caixinhas/Cancel-Escape', async () => {
+    await mount('goals');
+    const createTitle = text('Nova Meta de Poupança', 'Nueva Meta de Ahorro', 'New Savings Goal');
+    return {
+      create: await cancellations(newGoal, createTitle, 'savings-create'),
+      contribution: await cancellations(`${deposit} · Meta A`, depositTitle, 'deposit-a'),
+      edit: await cancellations(`${menu} Meta A`, editTitle, 'more-a', edit),
+      remove: await cancellations(`${menu} Meta A`, deleteGoal, 'more-a', remove),
+      calls: await settled(),
+    };
+  });
+
+  await scenario('caixinhas/editores-falhas-e-sucesso', async () => {
+    const edits = [], contributions = [];
+    for (const status of failures) {
+      await mount('goals');
+      edits.push(await failure(await editForm(), status));
+    }
+    await mount('goals');
+    const updated = await success({ ...await editForm(), origin: byName(page, `${menu} Meta A editada`) });
+    same(await rows(), ['Meta A editada', 'Meta B'], 'Edição por identidade');
+    for (const status of failures) {
+      contributions.push(await failure(await contribution(), status));
+      await goalMoney('a', 200);
+    }
+    const saved = await success(await contribution());
+    await goalMoney('a', 250);
+    await goalMoney('b', 400);
+    await mount('goals', true);
+    const trigger = await button(`${menu} Meta A`);
+    await trigger.click();
+    await control('menuitem', edit);
+    const available = await page.getByRole('menuitem', { name: deposit, exact: true }).count();
+    same(available, 0, 'Meta concluída com aporte no menu');
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'detached' });
+    await settled();
+    await focus(trigger);
+    same(await byName(page, `${deposit} · Meta A`).count(), 0, 'Meta concluída com aporte direto');
+    return { edits, updated, contributions, saved, available };
+  });
+
+  await scenario('caixinhas/exclusao/late', async () => {
+    await mount('goals');
+    return removeConfirmed(false, true);
+  });
+  await scenario('caixinhas/exclusao/falha-delete', async () => {
+    const attempts = [];
+    for (const status of failures) {
+      await mount('goals');
+      attempts.push(await failure(await deletion(false), status));
+      await goalMoney('a', 200);
+    }
+    return { attempts, rows: await rows() };
+  });
+  await scenario('caixinhas/exclusao/early', async () => {
+    await mount('goals');
+    return removeConfirmed(false, false);
+  });
 }
 
-try {
-  assert.equal(JSON.parse(await cli('--version', '--json')).version, '0.1.22', 'Versão do CLI exige revisão de capacidades');
-  assert.match(await cli('open', '--help'), /--idle-timeout/);
-
-  const { default: postcss } = await import('postcss');
-  const { default: tailwindcss } = await import('@tailwindcss/postcss');
-  const cssFile = join(root, 'src/app/globals.css');
-  const { css } = await postcss([tailwindcss({ base: root })]).process(await readFile(cssFile, 'utf8'), { from: cssFile, map: false });
-  assert(css.includes('--ds-focus') && css.includes('.bg-background'), 'CSS compilado sem tokens/utilitários');
-
-  const entry = `import { InstallmentsView } from ${JSON.stringify(installmentsViewPath)};
-    import { SavingsView } from ${JSON.stringify(savingsViewPath)};
-    import { AppIntlProvider } from ${JSON.stringify(join(root, 'src/i18n/provider.tsx'))};
-    import { getMessagesForLocale } from ${JSON.stringify(join(root, 'src/i18n/messages.ts'))};
-    import { createElement } from 'react';
-    import { createRoot } from 'react-dom/client';
-    import { ThemeProvider } from 'next-themes';
-    import { Toaster } from 'sonner';
-    (${installFixture.toString()})(InstallmentsView, SavingsView, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster);`;
-
-  async function htmlFor(label, useBaseline) {
-    const intercepted = new Set();
-    const bundle = await Bun.build({
-      entrypoints: [source],
-      target: 'browser',
-      format: 'iife',
-      minify: true,
-      define: { 'process.env.NODE_ENV': '"production"' },
-      plugins: [{
-        name: 'fixture-installments-savings-dialogs',
-        setup(build) {
-          build.onLoad({ filter: /quiet-installments-savings-dialogs\.qa\.mjs$/ }, () => ({ contents: entry, loader: 'ts' }));
-          if (useBaseline) {
-            build.onLoad(
-              { filter: /\/(installments-view|savings-view)\.tsx$/ },
-              (args) => {
-                const contents = baselineFiles.get(args.path);
-                if (!contents) return undefined;
-                intercepted.add(args.path);
-                return { contents, loader: 'tsx' };
-              },
-            );
-          }
-        },
-      }],
-    });
-    assert(bundle.success && bundle.outputs.length === 1, `Bundle incompleto: ${label}`);
-    if (useBaseline) {
-      assert.equal(intercepted.size, baselineSpecs.length, `Baseline não interceptou todos os 2 módulos (${intercepted.size}/${baselineSpecs.length})`);
-    }
-    const file = join(dir, `${label}.html`);
-    const script = (await bundle.outputs[0].text()).replace(/<\/script/gi, '<\\/script');
-    await writeFile(
-      file,
-      `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><style>${css.replace(/<\/style/gi, '<\\/style')}</style><body class="antialiased bg-background text-foreground"><div id="root"></div><script>${script}</script></body></html>`,
-    );
-    return file;
-  }
-
-  const html = { baseline: await htmlFor('baseline', true), candidate: await htmlFor('candidate', false) };
-  const candidateHashes = {};
-  for (const file of [
-    'installments-view.tsx',
-    'installment-plan-editor.tsx',
-    'installment-delete-confirmation.tsx',
-    'savings-view.tsx',
-    'savings-goal-editor.tsx',
-    'savings-contribution-dialog.tsx',
-  ]) {
-    candidateHashes[file] = digest(await readFile(join(financeDir, file)));
-  }
-  console.log(JSON.stringify({ session, baseRef, candidateHashes }));
-
-  attemptedOpen = true;
-  const opened = JSON.parse(await cli('open', 'about:blank', '--browser=chrome', '--idle-timeout=120000', '--json'));
-  assert.equal(opened.session, session);
-  assert(Number.isInteger(opened.pid) && opened.pid > 1, 'Daemon sem PID verificável');
-  daemonPid = opened.pid;
-  await cli('snapshot');
-
-  const gaps = [];
-  let count = 0;
-  const phases = ['parcelas', 'caixinhas-dialogs', 'caixinhas-exclusao'];
-  const expectedCount = 9;
-  const withoutRemediatedLate = (entries) => entries.filter(({ name }) => name !== 'caixinhas/exclusao/late');
-
-  for (const width of [360, 390, 1440]) {
-    const backgrounds = [];
-    for (const theme of ['light', 'dark']) {
-      const observed = { baseline: [], candidate: [] };
-      for (const phase of phases) {
-        for (const label of ['baseline', 'candidate']) {
-          const outcome = await cli('run-code', `(page) => (${runCases.toString()})(page, ${JSON.stringify(html[label])}, ${width}, ${JSON.stringify(theme)}, ${JSON.stringify(phase)}, ${JSON.stringify(label)})`);
-          const result = outcome.match(/^### Result\s*\n([^\n]+)/m)?.[1];
-          assert(result, `${label}/${phase}: ausência de resultado do DOM`);
-          observed[label].push(...JSON.parse(result));
-        }
-      }
-      assert.equal(observed.baseline.length, expectedCount, `baseline: cenário incompleto (${observed.baseline.length} vs ${expectedCount})`);
-      assert.equal(observed.candidate.length, expectedCount, `candidate: cenário incompleto (${observed.candidate.length} vs ${expectedCount})`);
-
-      count += observed.candidate.length;
-      console.log(JSON.stringify({ session, baseRef, width, theme, scenarios: observed.candidate.length }));
-
-      const cellParity = Bun.deepEquals(
-        withoutRemediatedLate(observed.baseline),
-        withoutRemediatedLate(observed.candidate),
-      );
-      if (!cellParity) gaps.push(`${width}/${theme}: divergência de paridade`);
-
-      for (const entryResult of observed.candidate) {
-        const baseEntry = observed.baseline.find(({ name }) => name === entryResult.name);
-        for (const violation of entryResult.violations) {
-          gaps.push(`${width}/${theme} ${entryResult.name}: ${baseEntry?.violations.includes(violation) ? 'preexistente: ' : ''}${violation}`);
-        }
-      }
-
-      const lateEntry = observed.candidate.find(({ name }) => name === 'caixinhas/exclusao/late');
-      if (!lateEntry || lateEntry.violations.length > 0 || lateEntry.afterReadFocus?.id !== 'savings-create') {
-        gaps.push(`${width}/${theme} caixinhas/exclusao/late: foco pós-exclusão não restaurou #savings-create`);
-      }
-
-      const witness = observed.candidate.find(({ name }) => name === 'testemunha do tema e viewport')?.witness;
-      assert(witness && witness.width === width && witness.theme === theme && !witness.overflow, `Testemunha inválida em ${width}/${theme}`);
-      backgrounds.push(witness.background);
-    }
-    if (backgrounds[0] === backgrounds[1]) gaps.push(`${width}: fundo claro/escuro idêntico`);
-  }
-
-  assert.deepEqual(gaps, [], 'Falha no contrato Quiet/paridade');
-  console.log(`${count} cenários pareados; 0 skips.`);
-} catch (error) {
-  failures.push(error);
-} finally {
-  const cleanup = async (label, action) => {
-    try { await action(); } catch (error) { failures.push(new Error(`${label}: ${error.message}`, { cause: error })); }
-  };
-  if (attemptedOpen) {
-    const beforeCleanup = failures.length;
-    await cleanup('close', async () => {
-      const closed = JSON.parse(await cli('close', '--json'));
-      assert.equal(closed.session, session);
-      assert.equal(closed.status, 'closed', 'Fechamento da sessão não comprovado');
-    });
-    await cleanup('list', async () => {
-      const { browsers } = JSON.parse(await cli('list', '--json'));
-      assert(Array.isArray(browsers) && !browsers.some(({ name }) => name === session), 'Sessão ainda ativa');
-    });
-    await cleanup('daemon', async () => {
-      assert(Number.isInteger(daemonPid), 'PID não observado ao abrir');
-      for (let attempt = 0; attempt < 20; attempt++) {
-        try { await access(`/proc/${daemonPid}`); } catch (error) {
-          if (error.code === 'ENOENT') return;
-          throw error;
-        }
-        await delay(50);
-      }
-      throw new Error('Daemon ainda presente');
-    });
-    if (failures.length === beforeCleanup) console.log(`Sessão exclusiva encerrada: ${session}`);
-  }
-  await cleanup('scratch', () => rm(dir, { recursive: true, force: true }));
-}
-
-if (failures.length) throw new AggregateError(failures, 'QA de diálogos de Parcelas e Caixinhas não concluído');
+await runQuiet({ cases, entry, run });

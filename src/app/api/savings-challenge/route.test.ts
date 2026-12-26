@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
 import { formatServerCurrencyBRL } from "@/lib/server-i18n";
 
 describe("GET /api/savings-challenge - i18n (pt/es/en) e BRL", () => {
@@ -24,6 +25,7 @@ describe("GET /api/savings-challenge - i18n (pt/es/en) e BRL", () => {
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET } = await import("./route"));
   });
@@ -105,8 +107,8 @@ describe("GET /api/savings-challenge - i18n (pt/es/en) e BRL", () => {
   });
 
   test("retorna erro 500 localizado com code e X-Error-Code em falha inesperada", async () => {
-    const originalAggregate = localDb.transaction.aggregate;
-    localDb.transaction.aggregate = (() => Promise.reject(new Error("db down"))) as typeof originalAggregate;
+    const failing = localDb.$extends({ query: { transaction: { aggregate() { throw new Error("db down"); } } } });
+    mock.module("@/lib/db", () => ({ db: failing }));
     try {
       const resEs = await GET(new NextRequest("http://localhost/api/savings-challenge?locale=es"));
       expect(resEs.status).toBe(500);
@@ -116,7 +118,7 @@ describe("GET /api/savings-challenge - i18n (pt/es/en) e BRL", () => {
         code: "INTERNAL_ERROR",
       });
     } finally {
-      localDb.transaction.aggregate = originalAggregate;
+      mock.module("@/lib/db", () => ({ db: localDb }));
     }
   });
 });

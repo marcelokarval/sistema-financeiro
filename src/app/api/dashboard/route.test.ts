@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
 
 describe("GET /api/dashboard - filtro de data civil", () => {
   let tempDir: string;
@@ -28,6 +29,7 @@ describe("GET /api/dashboard - filtro de data civil", () => {
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET } = await import("./route"));
   });
@@ -45,6 +47,22 @@ describe("GET /api/dashboard - filtro de data civil", () => {
   afterAll(async () => {
     await localDb?.$disconnect();
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test('R2 F4 atividade recente projeta o dia do servidor para transferências sem reinterpretar Compra', async () => {
+    const midnight = new Date('2026-12-01T00:00:00.000Z');
+    await localDb.transaction.createMany({ data: [
+      { id: 'nova', type: 'TRANSFER', amount: 15, description: 'Nova', date: new Date(2026, 11, 1) },
+      { id: 'legado', type: 'TRANSFER', amount: 10, description: 'Legado', date: midnight },
+    ] });
+    await localDb.purchase.create({ data: { id: 'compra', merchant: 'Loja', date: midnight, totalAmount: 8 } });
+    const response = await GET(new NextRequest('http://localhost/api/dashboard?from=2026-11-30&to=2026-12-01'));
+    const { recentTransactions, recentPurchases } = await response.json();
+    expect(recentTransactions).toContainEqual(expect.objectContaining({ id: 'nova', civilDay: '2026-12-01', date: new Date(2026, 11, 1).toISOString() }));
+    expect(recentTransactions).toContainEqual(expect.objectContaining({ id: 'legado', date: midnight.toISOString(),
+      civilDay: midnight.getDate() === 1 ? '2026-12-01' : '2026-11-30' }));
+    expect(recentPurchases[0].date).toBe(midnight.toISOString());
+    expect(recentPurchases[0]).not.toHaveProperty('civilDay');
   });
 
   test("inclui transações e compras às 23:30 local no último dia do filtro YYYY-MM-DD", async () => {
@@ -97,11 +115,25 @@ describe("GET /api/dashboard - filtro de data civil", () => {
 
     expect(data.monthIncome).toBe(1200);
     expect(data.monthExpense).toBe(450);
+    expect(data.expenseTransactions).toBe(300);
+    expect(data.expensePurchases).toBe(150);
     expect(data.recentTransactions.map((t: { id: string }) => t.id).sort()).toEqual([
       "tx-in-day",
       "tx-out-day",
     ]);
     expect(data.recentPurchases.map((p: { id: string }) => p.id)).toEqual(["pur-in-day"]);
+  });
+
+  test("só crédito ativo compõe os limites e saldos de crédito; recorte vazio mantém bases numéricas", async () => {
+    await localDb.card.createMany({ data: [
+      { name: "Crédito", lastFourDigits: "0001", creditLimit: 500, currentBalance: 80 },
+      { name: "Débito legado", type: "DEBIT", lastFourDigits: "0002", creditLimit: 200, currentBalance: 50 },
+      { name: "Inativo", isActive: false, lastFourDigits: "0003", creditLimit: 400, currentBalance: 40 },
+    ] });
+    const response = await GET(new NextRequest("http://fixture.invalid/api/dashboard?from=2026-10-01&to=2026-10-31"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ totalCardLimit: 500, totalCardBalance: 80,
+      monthExpense: 0, expenseTransactions: 0, expensePurchases: 0 });
   });
 
   test("rejeita datas inválidas em from/to com HTTP 400", async () => {

@@ -5,6 +5,7 @@ import React, { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { QuickStatsOverview, QuickStatsPanel } from './quick-stats-overview';
+import { SavingsChallengeContent } from './savings-challenge';
 import { SmartInsightsContent } from './smart-insights';
 import { InvestmentEntries } from './investments-view';
 import { AdvisorComposer } from './advisor-composer';
@@ -219,6 +220,69 @@ describe('Wave 1 — remoção de framer-motion e residuais do core', () => {
       expect(entriesHtml).toContain(`aria-label="${expected[locale].editTx}"`);
     }
   });
+});
+
+test('Quick Stats identifica o intervalo de fluxo, mantém posição atual e mascara valores em pt/es/en', () => {
+  const flowData = {
+    current: { totalBalance: 1000, cardDebt: 90, investments: 0, savingsGoals: 0, netWorth: 910, monthlyIncome: 600, monthlyExpense: 45, monthlySavings: 555, savingsRate: 92.5 },
+    sparklines: { balance: [1000, 910], income: [0, 600], expense: [20, 25] },
+    changes: { incomeVsLastMonth: 0, expenseVsLastMonth: 0, savingsVsLastMonth: 0 },
+    flowPeriod: { monthKeys: ['2027-01', '2027-02'], localMonth: '2027-02', recurringMonth: '2027-01' },
+  } satisfies Parameters<typeof QuickStatsPanel>[0]['data'];
+  const labels = {
+    pt: ['Fluxo:', 'janeiro', 'fevereiro', 'Posição atual'],
+    es: ['Flujo:', 'enero', 'febrero', 'Posición actual'],
+    en: ['Cash flow:', 'January', 'February', 'Current position'],
+  } as const;
+  for (const locale of CANONICAL_LOCALES) {
+    const [flow, first, last, position] = labels[locale];
+    for (const showValues of [true, false]) {
+      const html = renderWithIntl(<QuickStatsPanel data={flowData} showValues={showValues} />, locale);
+      expect(html).toContain(flow);
+      expect(html).toMatch(new RegExp(`${first}[^<]+${last}`));
+      expect(html).toContain(position);
+      expect(html).not.toContain('2027-02');
+      if (showValues) expect(html).toMatch(locale === 'es' ? /910,00\sBRL/ : /R\$\s?910[,.]00/);
+      else expect(html).not.toMatch(/910[,.]00|92[,.]5/);
+    }
+    const same = { ...flowData, flowPeriod: { monthKeys: ['2027-02'], localMonth: '2027-02', recurringMonth: '2027-02' } };
+    expect(renderWithIntl(<QuickStatsPanel data={same} />, locale)).not.toContain(flow);
+  }
+});
+
+test('Desafio renderiza o mês do servidor, o resumo distinto e um único conjunto de metas', () => {
+  const data = {
+    activeMonthKey: '2027-02', localCutoffDay: '2027-02-01', recurringCutoffDay: '2027-01-31',
+    otherMonth: { monthKey: '2027-01', income: 600, expense: 310, savings: 290 },
+    currentMonthSavings: 180, dailyAverageExpense: 20, projectedMonthExpense: 560, projectedSavings: -360,
+    savingsRate: 90, daysRemaining: 27, daysInMonth: 28, daysElapsed: 1,
+    income: 200, totalExpenses: 20, todaySpending: 20, dailyTarget: 16,
+    challengeTargets: [{ id: 'monthly-save', title: 'Meta ativa', description: 'Meta BRL', current: 180, target: 500, progress: 36, unit: 'currency' as const }],
+  } satisfies NonNullable<Parameters<typeof SavingsChallengeContent>[0]['data']>;
+  const months = { pt: ['janeiro', 'fevereiro'], es: ['enero', 'febrero'], en: ['January', 'February'] } as const;
+  for (const locale of CANONICAL_LOCALES) {
+    const render = (value: typeof data | (Omit<typeof data, 'otherMonth'> & { otherMonth: null }), showValues: boolean) => renderWithIntl(
+      <SavingsChallengeContent data={value} loading={false} onRetry={() => {}} showValues={showValues} />, locale,
+    );
+    const [other, active] = months[locale];
+    const shown = render(data, true);
+    expect(shown).toContain(active);
+    expect(shown).toContain(other);
+    expect(shown).toMatch(locale === 'en' ? /02\/01\/2027[^<]+01\/31\/2027/ : /01\/02\/2027[^<]+31\/01\/2027/);
+    expect(shown).toMatch(locale === 'es' ? /290,00\sBRL/ : /R\$\s?290[,.]00/);
+    expect(shown.match(/role="progressbar"/g)).toHaveLength(2);
+    expect(shown).toMatch(/36\s?%/);
+    expect(shown).not.toMatch(/94\s?%/);
+    const masked = render(data, false);
+    expect(masked).toContain(other);
+    expect(masked).toContain('R$ ••••••');
+    expect(masked).not.toMatch(/290[,.]00|180[,.]00|36\s?%/);
+
+    const differentDays = { ...data, otherMonth: null, localCutoffDay: '2027-02-11', recurringCutoffDay: '2027-02-10' };
+    const different = render(differentDays, true);
+    expect(different).toMatch(locale === 'en' ? /02\/10\/2027[^<]+02\/11\/2027/ : /10\/02\/2027[^<]+11\/02\/2027/);
+    expect(render({ ...differentDays, recurringCutoffDay: '2027-02-11' }, true)).not.toMatch(/10\/02\/2027|02\/10\/2027/);
+  }
 });
 
 describe('Task 0017 — SmartInsights e QuickStatsOverview com QueryPanel preservando cálculos, zero e sparkline', () => {

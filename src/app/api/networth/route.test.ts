@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
 
 describe("GET /api/networth - dívidas reais e passivos históricos negativos", () => {
   let tempDir: string;
@@ -29,6 +30,7 @@ describe("GET /api/networth - dívidas reais e passivos históricos negativos", 
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET } = await import("./route"));
   });
@@ -150,6 +152,16 @@ describe("GET /api/networth - dívidas reais e passivos históricos negativos", 
     expect(oct.liabilities).toBe(2500);
     expect(oct.assets).toBe(0);
     expect(oct.assets - oct.liabilities).toBe(oct.netWorth);
+  });
+
+  test('F1 patrimônio deduz somente crédito ativo', async () => {
+    await localDb.card.createMany({ data: [
+      { name: 'Crédito', lastFourDigits: '1111', currentBalance: 258 },
+      { name: 'Legado', lastFourDigits: '2222', type: 'DEBIT', currentBalance: 987.65 },
+      { name: 'Inativo', lastFourDigits: '3333', isActive: false, currentBalance: 70 },
+    ] });
+    const data = await (await GET(new Request('http://localhost/api/networth?months=2'))).json();
+    expect(data.monthlyData.at(-1)).toMatchObject({ liabilities: 258, netWorth: -258 });
   });
 
   test("emite monthKey ISO aditivo e rótulos localizados em en e es", async () => {

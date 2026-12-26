@@ -1,29 +1,16 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, setSystemTime, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { createRecurringSqlite } from "@/test-utils/recurring-sqlite";
 
 describe("GET /api/forecast - normalização mensal de recorrências", () => {
-  let tempDir: string;
+  let fixture: Awaited<ReturnType<typeof createRecurringSqlite>>;
   let localDb: PrismaClient;
   let GET: typeof import("./route").GET;
 
   beforeAll(async () => {
-    tempDir = mkdtempSync(join(tmpdir(), "forecast-test-"));
-    const dbPath = join(tempDir, "test.sqlite");
-    localDb = new PrismaClient({ datasources: { db: { url: `file:${dbPath}` } } });
-
-    const ddl = [
-      `CREATE TABLE "Category" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "icon" TEXT NOT NULL DEFAULT 'tag', "type" TEXT NOT NULL DEFAULT 'EXPENSE', "color" TEXT NOT NULL DEFAULT '#6b7280', "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-      `CREATE TABLE "Transaction" ("id" TEXT NOT NULL PRIMARY KEY, "type" TEXT NOT NULL, "amount" REAL NOT NULL, "description" TEXT NOT NULL, "date" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "notes" TEXT NOT NULL DEFAULT '', "categoryId" TEXT REFERENCES "Category"("id"), "accountId" TEXT, "cardId" TEXT, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-      `CREATE TABLE "Purchase" ("id" TEXT NOT NULL PRIMARY KEY, "merchant" TEXT NOT NULL, "totalAmount" REAL NOT NULL, "date" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "notes" TEXT NOT NULL DEFAULT '', "installmentNumber" INTEGER NOT NULL DEFAULT 1, "installmentTotal" INTEGER NOT NULL DEFAULT 1, "cardId" TEXT, "accountId" TEXT, "categoryId" TEXT REFERENCES "Category"("id"), "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-      `CREATE TABLE "RecurringTransaction" ("id" TEXT NOT NULL PRIMARY KEY, "description" TEXT NOT NULL, "amount" REAL NOT NULL, "type" TEXT NOT NULL, "frequency" TEXT NOT NULL, "nextDate" DATETIME NOT NULL, "categoryId" TEXT REFERENCES "Category"("id"), "accountId" TEXT, "cardId" TEXT, "isActive" BOOLEAN NOT NULL DEFAULT true, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-    ];
-    for (const sql of ddl) {
-      await localDb.$executeRawUnsafe(sql);
-    }
+    fixture = await createRecurringSqlite({ schema: "current" });
+    localDb = fixture.db;
 
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET } = await import("./route"));
@@ -39,8 +26,7 @@ describe("GET /api/forecast - normalização mensal de recorrências", () => {
 
   afterAll(async () => {
     setSystemTime();
-    await localDb?.$disconnect();
-    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    await fixture?.close();
   });
 
   test("normaliza recorrências WEEKLY, BIWEEKLY, QUARTERLY e YEARLY para base mensal", async () => {

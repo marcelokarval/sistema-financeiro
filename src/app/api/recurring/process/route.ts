@@ -1,125 +1,80 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import {
-  apiErrorResponse,
-  resolveRequestLocale,
-  translateApiMessage,
-} from "@/lib/server-i18n";
+  createRecurringProcessor, isRecurringCommandId, parseRecurringCommand, RecurringProcessingError,
+  type RecurringClosure, type RecurringReceipt,
+} from "@/lib/recurring-processing";
+import { apiErrorResponse, resolveRequestLocale, translateApiMessage, type SupportedLocale } from "@/lib/server-i18n";
 
-// Helper: advance nextDate based on frequency
-function advanceDate(currentDate: Date, frequency: string): Date {
-  const next = new Date(currentDate);
-  switch (frequency) {
-    case "WEEKLY":
-      next.setDate(next.getDate() + 7);
-      break;
-    case "BIWEEKLY":
-      next.setDate(next.getDate() + 14);
-      break;
-    case "MONTHLY":
-      next.setMonth(next.getMonth() + 1);
-      break;
-    case "QUARTERLY":
-      next.setMonth(next.getMonth() + 3);
-      break;
-    case "YEARLY":
-      next.setFullYear(next.getFullYear() + 1);
-      break;
-  }
-  return next;
+const noStore = { "Cache-Control": "no-store" };
+
+function invalidConfirmation(locale: SupportedLocale) {
+  return apiErrorResponse("VALIDATION_ERROR", translateApiMessage(locale, "crud.recurring.invalidConfirmation"), 400, { headers: noStore });
 }
 
-// POST /api/recurring/process - Process due recurring transactions
-export async function POST(request?: NextRequest) {
+function outcomeResponse(locale: SupportedLocale, outcome: RecurringReceipt | RecurringClosure) {
+  if ("code" in outcome) {
+    const { code, commandId, cutoffDay, selection } = outcome;
+    return apiErrorResponse(code, translateApiMessage(locale, "crud.recurring.intentClosed"), 409, {
+      headers: noStore, extra: { commandId, cutoffDay, selection },
+    });
+  }
+  return NextResponse.json({ ...outcome,
+    message: translateApiMessage(locale, "crud.recurring.processedCount", { count: outcome.processed }),
+  }, { headers: noStore });
+}
+
+function processError(locale: SupportedLocale, error: unknown) {
+  const options = { headers: noStore };
+  if (error instanceof RecurringProcessingError) {
+    switch (error.code) {
+      case "RECURRING_BUSY":
+        return apiErrorResponse(error.code, translateApiMessage(locale, "crud.recurring.busy"), 503, options);
+      case "RECURRING_COMMAND_CONFLICT":
+        return apiErrorResponse(error.code, translateApiMessage(locale, "crud.recurring.commandConflict"), 409, options);
+      case "RECURRING_CUTOFF_MISMATCH":
+        return apiErrorResponse(error.code, translateApiMessage(locale, "crud.recurring.cutoffMismatch"), 409, options);
+    }
+  }
+  return apiErrorResponse("INTERNAL_ERROR", translateApiMessage(locale, "crud.recurring.processFailed"), 500, options);
+}
+
+export async function GET(request: NextRequest) {
   const locale = resolveRequestLocale(request);
+  const commandIds = request.nextUrl.searchParams.getAll("commandId");
+  const processor = createRecurringProcessor({ db, now: () => new Date() });
+  try {
+    if (!commandIds.length) return NextResponse.json(await processor.preview(), { headers: noStore });
+    const [commandId] = commandIds;
+    if (commandIds.length !== 1 || !isRecurringCommandId(commandId)) return invalidConfirmation(locale);
+    const outcome = await processor.lookup(commandId);
+    return outcome ? outcomeResponse(locale, outcome) : apiErrorResponse(
+      "NOT_FOUND", translateApiMessage(locale, "crud.recurring.outcomeNotFound"), 404, { headers: noStore },
+    );
+  } catch (error) {
+    return processError(locale, error);
+  }
+}
+
+export async function POST(request: NextRequest) {
+  const locale = resolveRequestLocale(request);
+  const recovery = request.headers.get("X-Recurring-Recovery");
+  if (recovery !== null && recovery !== "retry") return invalidConfirmation(locale);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return invalidConfirmation(locale);
+  }
+  const command = parseRecurringCommand(body);
+  if (!command) return invalidConfirmation(locale);
 
   try {
-    const today = new Date();
-    today.setHours(23, 59, 59, 999);
-
-    const processedCount = await db.$transaction(async (tx) => {
-      // Find all active recurring transactions where nextDate <= today
-      const dueTransactions = await tx.recurringTransaction.findMany({
-        where: {
-          isActive: true,
-          nextDate: {
-            lte: today,
-          },
-        },
-        include: {
-          category: true,
-          account: true,
-          card: true,
-        },
-      });
-
-      let count = 0;
-
-      for (const recurring of dueTransactions) {
-        const newNextDate = advanceDate(recurring.nextDate, recurring.frequency);
-        const claimed = await tx.recurringTransaction.updateMany({
-          where: {
-            id: recurring.id,
-            isActive: true,
-            nextDate: recurring.nextDate,
-          },
-          data: { nextDate: newNextDate },
-        });
-
-        if (claimed.count !== 1) {
-          continue;
-        }
-
-        // Create actual transaction
-        await tx.transaction.create({
-          data: {
-            type: recurring.type,
-            amount: recurring.amount,
-            description: `${recurring.description} (Recorrente)`,
-            date: recurring.nextDate,
-            categoryId: recurring.categoryId,
-            accountId: recurring.accountId,
-            cardId: recurring.cardId,
-          },
-        });
-
-        // Update account balance if account is specified
-        if (recurring.accountId) {
-          if (recurring.type === "INCOME") {
-            await tx.account.update({
-              where: { id: recurring.accountId },
-              data: { balance: { increment: recurring.amount } },
-            });
-          } else if (recurring.type === "EXPENSE") {
-            await tx.account.update({
-              where: { id: recurring.accountId },
-              data: { balance: { decrement: recurring.amount } },
-            });
-          }
-        }
-
-        count++;
-      }
-
-      return count;
-    });
-
-    return NextResponse.json({
-      success: true,
-      processed: processedCount,
-      message:
-        processedCount > 0
-          ? translateApiMessage(locale, "crud.recurring.processedCount", {
-              count: processedCount,
-            })
-          : translateApiMessage(locale, "crud.recurring.nonePending"),
-    });
+    const processor = createRecurringProcessor({ db, now: () => new Date() });
+    const outcome = await processor.confirm(command, recovery === "retry" ? "retry" : "initial");
+    return outcomeResponse(locale, outcome);
   } catch (error) {
-    console.error("Error processing recurring transactions:", error);
-    return apiErrorResponse(
-      "INTERNAL_ERROR",
-      translateApiMessage(locale, "crud.recurring.processFailed"),
-      500
-    );
+    return processError(locale, error);
   }
 }

@@ -63,7 +63,7 @@ test('Parcelas e Investimentos mantêm o destaque tipográfico apenas na primeir
   for (const html of htmls) {
     const values = ddWithClasses(html).filter((tag) => tag.includes('tabular-nums'));
     expect(values).toHaveLength(4);
-    const base = 'mt-1 break-words font-mono font-semibold tabular-nums';
+    const base = 'mt-1 break-words wrap-anywhere font-mono font-semibold tabular-nums';
     expectClasses(values[0], base + ' text-xl');
     for (const tag of values.slice(1)) expectClasses(tag, base + ' text-base');
   }

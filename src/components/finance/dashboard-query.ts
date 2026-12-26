@@ -1,32 +1,88 @@
 import { format, startOfMonth, startOfYear, subMonths } from 'date-fns';
 import { z } from 'zod';
+import type { QuietTarget } from '@/lib/store';
 
 const amount = z.number().finite();
+const transactionSchema = z.object({
+  id: z.string(), type: z.string(), description: z.string(), date: z.string(), civilDay: z.iso.date().optional(), amount,
+  accountId: z.string().nullish(), account: z.object({ name: z.string() }).nullish(),
+  category: z.object({ name: z.string() }).nullish(),
+});
+const purchaseSchema = z.object({
+  id: z.string(), merchant: z.string(), date: z.string(), totalAmount: amount,
+  card: z.object({ name: z.string() }).nullish(),
+  items: z.array(z.object({ id: z.string(), name: z.string(), quantity: amount, totalPrice: amount })),
+});
 const dashboardSchema = z.object({
   totalBalance: amount,
   totalCardBalance: amount,
   totalCardLimit: amount,
   monthIncome: amount,
   monthExpense: amount,
-  recentTransactions: z.array(z.object({
-    id: z.string(), type: z.string(), description: z.string(), date: z.string(), amount,
-    category: z.object({ name: z.string() }).nullish(),
-  })),
-  recentPurchases: z.array(z.object({
-    id: z.string(), merchant: z.string(), date: z.string(), totalAmount: amount,
-    card: z.object({ name: z.string() }).nullish(),
-    items: z.array(z.object({ id: z.string(), name: z.string(), quantity: amount, totalPrice: amount })),
-  })),
+  expenseTransactions: amount.optional(),
+  expensePurchases: amount.optional(),
+  recentTransactions: z.array(transactionSchema),
+  recentPurchases: z.array(purchaseSchema),
   expenseByCategory: z.array(z.object({ categoryId: z.string(), categoryName: z.string(), categoryColor: z.string(), total: amount })),
-  monthlyTrend: z.array(z.object({ month: z.string(), income: amount, expense: amount })),
+  monthlyTrend: z.array(z.object({ month: z.string(), monthKey: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(), income: amount, expense: amount })),
   accountBalances: z.array(z.object({ accountId: z.string(), accountName: z.string(), accountColor: z.string(), balance: amount })),
 });
 
 export type DashboardData = z.infer<typeof dashboardSchema>;
 export type DashboardRange = { from: string; to: string };
+export interface PurchaseRangeTarget extends QuietTarget, DashboardRange {
+  view: 'purchases';
+}
+
+const civilDate = z.iso.date();
+export function isPurchaseRangeTarget(value: unknown): value is PurchaseRangeTarget {
+  if (!value || typeof value !== 'object' || !('view' in value) || value.view !== 'purchases') return false;
+  if (!('from' in value) || !('to' in value)) return false;
+  const { from, to } = value;
+  return typeof from === 'string' && typeof to === 'string' && from <= to
+    && civilDate.safeParse(from).success && civilDate.safeParse(to).success;
+}
 export type DashboardRequest = { range: DashboardRange };
 export type SettledQuery<T> = { status: 'ready'; data: T } | { status: 'error' };
 export type QueryResult<T> = SettledQuery<T> | { status: 'loading' };
+
+export interface ActivityRow {
+  id: string;
+  type: 'income' | 'expense' | 'transfer' | 'purchase';
+  description: string;
+  date: string;
+  civilDay?: string;
+  amount: number;
+  context?: string;
+  target: QuietTarget | null;
+}
+
+export function activityRows(transactions: DashboardData['recentTransactions'], purchases: DashboardData['recentPurchases']): ActivityRow[] {
+  const rows: ActivityRow[] = transactions.map(({ id, accountId, account, category, date, civilDay, type, description, amount }) => ({
+    id, date, civilDay, description, amount, context: account?.name ?? category?.name,
+    type: type === 'INCOME' ? 'income' : type === 'EXPENSE' ? 'expense' : 'transfer',
+    target: accountId?.trim() && id.trim() ? { view: 'accounts', id: accountId, childId: id } : null,
+  }));
+  for (const { id, date, merchant, totalAmount, card } of purchases) {
+    rows.push({ id, date, description: merchant, amount: totalAmount, type: 'purchase', context: card?.name,
+      target: id.trim() ? { view: 'purchases', id } : null });
+  }
+  return rows.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+}
+
+/** A janela é a do servidor. O dia civil de exibição de uma compra não redefine sua inclusão. */
+export async function fetchActivity(range: DashboardRange, signal: AbortSignal, fetcher = fetch) {
+  const read = async (url: string) => {
+    const response = await fetcher(url, { signal });
+    if (!response.ok) throw new Error(`Activity unavailable (${response.status})`);
+    return response.json();
+  };
+  const params = new URLSearchParams({ from: range.from, to: range.to });
+  const [transactions, purchases] = await Promise.all([
+    read(`/api/transactions?${params}`), read(`/api/purchases?${params}`),
+  ]);
+  return activityRows(z.array(transactionSchema).parse(transactions), z.array(purchaseSchema).parse(purchases));
+}
 
 export const QUICK_FILTERS = [
   { key: 'month' },

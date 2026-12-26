@@ -73,7 +73,7 @@ export function currentFinancialReports(
   return settled?.request === request ? settled.result : { status: 'loading' };
 }
 
-export function FinancialReportsWidget({ showValues = true }: { showValues?: boolean } = {}) {
+export function FinancialReportsWidget({ showValues = true, refreshCounter }: { showValues?: boolean; refreshCounter?: number } = {}) {
   const locale = useSafeLocale();
   const [request, setRequest] = useState<FinancialReportsRequest>(() => ({}));
   const [settled, setSettled] = useState<FinancialReportsResult | null>(null);
@@ -91,7 +91,7 @@ export function FinancialReportsWidget({ showValues = true }: { showValues?: boo
     const controller = new AbortController();
     void requestFinancialReports(request, controller.signal, setSettled);
     return () => controller.abort();
-  }, [request, locale]);
+  }, [request, locale, refreshCounter]);
 
   return (
     <FinancialReportsContent
@@ -164,16 +164,24 @@ export function FinancialReportsContent({
           </div>
         </CardHeader>
         <CardContent className="min-w-0 px-4 sm:px-5">
-          <Tabs value={activeTab} onValueChange={onTabChange}>
+          <Tabs value={activeTab} onValueChange={onTabChange}
+            className="min-w-0 max-[540px]:[&_[role=listitem]]:grid-cols-1 max-[540px]:[&_dl]:grid-cols-1 max-[540px]:[&_.tabular-nums]:whitespace-nowrap max-[540px]:[&_[data-slot=card-header]>div]:flex-wrap">
             <TabsList className="grid w-full grid-cols-2">
               <TabsTrigger value="monthly" className="min-h-9 text-xs">{t('reports.tabs.monthly')}</TabsTrigger>
               <TabsTrigger value="analysis" className="min-h-9 text-xs">{t('reports.tabs.analysis')}</TabsTrigger>
             </TabsList>
-            <FinancialReportsMonthlyTab monthlyData={data.monthlyData} showValues={showValues} />
-            <FinancialReportsAnalysisTab data={data} showValues={showValues} />
+            {showValues ? <>
+              <FinancialReportsMonthlyTab monthlyData={data.monthlyData} />
+              <FinancialReportsAnalysisTab data={data} />
+            </> : <HiddenReport />}
           </Tabs>
         </CardContent>
       </Card>
     </section>
   );
+}
+
+function HiddenReport() {
+  const t = useSafeTranslations('shared');
+  return <p className="quiet-amount">{t('maskedValue')}</p>;
 }

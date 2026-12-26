@@ -48,7 +48,7 @@ export function currentSpendingTimeline(
   return settled?.request === request ? settled.result : { status: 'loading' };
 }
 
-export function SpendingTimeline({ showValues = true }: { showValues?: boolean } = {}) {
+export function SpendingTimeline({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
   const locale = useSafeLocale();
   const [request, setRequest] = useState<SpendingTimelineRequest>({ days: 30 });
   const [settled, setSettled] = useState<SpendingTimelineResult | null>(null);
@@ -63,7 +63,7 @@ export function SpendingTimeline({ showValues = true }: { showValues?: boolean }
     const controller = new AbortController();
     void requestSpendingTimeline(request, controller.signal, setSettled);
     return () => controller.abort();
-  }, [request, locale]);
+  }, [request, locale, refreshCounter]);
 
   return (
     <SpendingTimelineContent

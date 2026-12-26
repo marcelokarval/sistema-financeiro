@@ -1,970 +1,722 @@
-// Execute somente dentro do preflight de navegador de 0017. O executor prova
-// a fronteira do SO, não este script. Disponibilize QUIET_QA_SCRATCH (tmpfs privado)
-// e as 2 fontes RO do ref e59cad8e7c6ddd897b558c278abb6f46516681dc:
-// QUIET_QA_BASELINE_GOALS e QUIET_QA_BASELINE_BUDGET.
-// Não monte .git, o checkout inteiro, HOME do host, .env ou banco.
-import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+// Comparação PT e59cad8e → 938d867: quiet-qa.py control. Aqui só a UI atual.
+import { runQuiet } from './quiet-qa-support.mjs';
 
-const baseRef = 'e59cad8e7c6ddd897b558c278abb6f46516681dc';
-const baselineSpecs = [
-  {
-    env: 'QUIET_QA_BASELINE_GOALS',
-    file: 'budget-goals.tsx',
-    hash: '815723cafbf4c74615875ccc7ce2e575401c036d702ab641a6a00cc2e6d7c5bb',
-  },
-  {
-    env: 'QUIET_QA_BASELINE_BUDGET',
-    file: 'monthly-budget-tracker.tsx',
-    hash: '55c4a9e1352b165d5a59a83dcac5ad16109c8dc4bf4f86863d2f9ead13ecc045',
-  },
+const failures = ['http-json', 'transport', 'invalid-json', '422', '202'];
+const cases = [
+  'testemunha do tema e viewport',
+  'metas/Tab-Enter-Escape-Cancelar', 'metas/retry-teclado',
+  'orcamento/Tab-Enter-Escape-Cancelar', 'orcamento/retry-teclado',
+  ...['metas', 'orcamento'].flatMap(domain => ['POST','PUT'].flatMap(method =>
+    failures.map(mode => `${domain}/gravacao/${method}/${mode}`))),
+  'metas/exclusao/fallback', 'metas/exclusao/foco-sobrevivente',
+  'orcamento/exclusao/fechamento-e-releitura', 'orcamento/exclusao/invalid-json',
+  'orcamento/exclusao/destino-mes-ano',
+  'metas/gravacao/confirmada-releitura', 'orcamento/gravacao/confirmada-releitura',
 ];
 
-const source = fileURLToPath(import.meta.url);
-const financeDir = dirname(source);
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const goalsPath = join(financeDir, 'budget-goals.tsx');
-const goalEditorPath = join(financeDir, 'budget-goal-editor.tsx');
-const budgetPath = join(financeDir, 'monthly-budget-tracker.tsx');
-const budgetEditorPath = join(financeDir, 'monthly-budget-editor.tsx');
-const shellPath = join(root, 'src/components/shared/finance-dialog-shell.tsx');
-
-function installFixture(BudgetGoalsWidget, MonthlyBudgetTracker, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster) {
-  const initialGoals = [
-    {
-      id: 'g-a',
-      name: 'Meta A',
-      description: 'Reserva inicial',
-      targetAmount: 1000,
-      currentAmount: 200,
-      categoryId: 'cat-1',
-      category: { id: 'cat-1', name: 'Moradia', color: '#8b5cf6' },
-      startDate: '2026-01-01',
-      endDate: null,
-      isCompleted: false,
-    },
-    {
-      id: 'g-b',
-      name: 'Meta B',
-      description: 'Viagem',
-      targetAmount: 2000,
-      currentAmount: 500,
-      categoryId: null,
-      category: null,
-      startDate: '2026-01-01',
-      endDate: null,
-      isCompleted: false,
-    },
-  ];
-
-  const initialBudgets = [
-    {
-      id: 'mb-a',
-      categoryId: 'cat-1',
-      categoryName: 'Moradia',
-      categoryColor: '#8b5cf6',
-      categoryIcon: 'home',
-      amount: 1000,
-      spent: 400,
-      remaining: 600,
-      percentage: 40,
-      isOverBudget: false,
-    },
-    {
-      id: 'mb-b',
-      categoryId: 'cat-2',
-      categoryName: 'Transporte',
-      categoryColor: '#0ea5e9',
-      categoryIcon: 'car',
-      amount: 500,
-      spent: 100,
-      remaining: 400,
-      percentage: 20,
-      isOverBudget: false,
-    },
-  ];
+const entry = `
+  import { createRoot } from 'react-dom/client';
+  import { AppIntlProvider } from '@/i18n/provider';
+  import { getMessagesForLocale } from '@/i18n/messages';
+  import { BudgetGoalsWidget } from './budget-goals';
+  import { MonthlyBudgetTracker } from './monthly-budget-tracker';
+  import { FinanceToaster } from './finance-toaster';
+  import { useAppStore } from '@/lib/store';
 
   const categories = [
-    { id: 'cat-1', name: 'Moradia', color: '#8b5cf6', icon: 'home', type: 'EXPENSE' },
-    { id: 'cat-2', name: 'Transporte', color: '#0ea5e9', icon: 'car', type: 'EXPENSE' },
+    {id:'cat-1', name:'Moradia', color:'#8b5cf6', icon:'home', type:'EXPENSE'},
+    {id:'cat-2', name:'Transporte', color:'#0ea5e9', icon:'car', type:'EXPENSE'},
   ];
-
-  const qa = window.qa = {
-    calls: [],
-    pending: {},
-    unexpected: [],
-    goalsReadMode: null,
-    budgetReadMode: null,
-    writeMode: null,
-    goalsDeleted: false,
-    budgetDeleted: false,
-    readReleased: false,
-    closePoint: null,
+  const goals = [
+    {id:'g-a', name:'Meta A', description:'Reserva inicial', targetAmount:1000, currentAmount:200,
+      categoryId:'cat-1', category:categories[0], startDate:'2026-01-01', endDate:null, isCompleted:false},
+    {id:'g-b', name:'Meta B', description:'Viagem', targetAmount:2000, currentAmount:500,
+      categoryId:null, category:null, startDate:'2026-01-01', endDate:null, isCompleted:false},
+  ];
+  const budgets = [
+    {id:'mb-a', categoryId:'cat-1', categoryName:'Moradia', categoryColor:'#8b5cf6', categoryIcon:'home',
+      amount:1000, spent:400, remaining:600, percentage:40, isOverBudget:false},
+    {id:'mb-b', categoryId:'cat-2', categoryName:'Transporte', categoryColor:'#0ea5e9', categoryIcon:'car',
+      amount:500, spent:100, remaining:400, percentage:20, isOverBudget:false},
+  ];
+  const qa = window.qa = {calls:[],unexpected:[],pending:{}};
+  const periods = {
+    'month=1&year=2025': [{...budgets[0],id:'jan-25',categoryName:'Moradia 25'}],
+    'month=1&year=2026': [{...budgets[0],id:'jan-26',categoryName:'Moradia 26'}],
+    'month=2&year=2026': [{...budgets[1],id:'feb-26',amount:735,remaining:635,percentage:10000/735}],
   };
-
-  const held = (label) => new Promise((resolve, reject) => {
-    qa.pending[label] = { resolve, reject };
+  const hold = key => new Promise(resolve => {
+    if (qa.pending[key]) throw new Error('Resposta duplicada: ' + key);
+    qa.pending[key] = resolve;
   });
-
-  const currentGoals = () => initialGoals.filter(({ id }) => !qa.goalsDeleted || id !== 'g-a');
-  const currentBudgets = () => initialBudgets.filter(({ id }) => !qa.budgetDeleted || id !== 'mb-a');
-
-  qa.reply = (label, outcome) => {
-    const slot = qa.pending[label];
-    if (!slot) throw new Error(`Sem resposta pendente: ${label}`);
-    delete qa.pending[label];
-    if (outcome === 'transport') return slot.reject(new Error('Rejeição sintética'));
-    if (outcome === 'http-json') return slot.resolve(Response.json({ error: 'Falha HTTP sintética' }, { status: 503 }));
-    if (label === 'write-goal-delete') {
-      qa.goalsDeleted = true;
-      return slot.resolve(Response.json({ success: true }, { status: 200 }));
-    }
-    if (label === 'write-budget-delete') {
-      qa.budgetDeleted = true;
-      return slot.resolve(Response.json({ success: true }, { status: 200 }));
-    }
-    if (label === 'read-goals') {
-      qa.readReleased = true;
-      return slot.resolve(Response.json(currentGoals()));
-    }
-    if (label === 'read-budget') {
-      qa.readReleased = true;
-      return slot.resolve(Response.json({ budgets: currentBudgets() }));
-    }
-    throw new Error(`Reply não tratado: ${label}`);
+  qa.reply = (key, result) => {
+    const resolve = qa.pending[key];
+    delete qa.pending[key];
+    resolve(result);
   };
-
   window.fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
-    qa.calls.push({
-      method,
-      url,
-      ...(init?.body ? { rawBody: init.body, body: JSON.parse(init.body) } : {}),
-    });
-
-    if (url === '/api/categories' && method === 'GET') {
-      return Response.json(categories);
+    const body = init?.body && JSON.parse(init.body);
+    qa.calls.push([method,url,...(body ? [body] : [])]);
+    if (method === 'GET' && url === '/api/categories') return Response.json(categories);
+    if (url.split('?')[0] !== qa.endpoint || !['GET','POST','PUT','DELETE'].includes(method)) {
+      qa.unexpected.push(method+' '+url);
+      throw new Error('Requisição inesperada');
     }
-
-    if (url === '/api/budgets' && method === 'GET') {
-      if (qa.goalsReadMode === 'fail-once') {
-        qa.goalsReadMode = null;
-        return new Response(null, { status: 503 });
-      }
-      if (qa.goalsReadMode === 'hold') {
-        return held('read-goals');
-      }
-      if (qa.goalsDeleted) qa.readReleased = true;
-      return Response.json(currentGoals());
+    if (method === 'GET') {
+      const mode = qa.readMode;
+      qa.readMode = null;
+      const result = mode === 'hold' ? await hold('read') : mode;
+      if (result === 'fail') return new Response(null,{status:503});
+      if (qa.calendar) return Response.json({budgets:periods[url.split('?')[1]]});
+      return Response.json(qa.goals ? goals : {budgets});
     }
-
-    if (url.startsWith('/api/monthly-budgets') && method === 'GET') {
-      if (qa.budgetReadMode === 'fail-once') {
-        qa.budgetReadMode = null;
-        return new Response(null, { status: 503 });
-      }
-      if (qa.budgetReadMode === 'hold') {
-        return held('read-budget');
-      }
-      if (qa.budgetDeleted) qa.readReleased = true;
-      return Response.json({ budgets: currentBudgets() });
-    }
-
-    if ((url === '/api/budgets' || url.startsWith('/api/monthly-budgets')) && ['POST', 'PUT', 'DELETE'].includes(method)) {
-      if (qa.writeMode === 'http-json') {
-        return Response.json({ error: 'Falha HTTP sintética' }, { status: 503 });
-      }
-      if (qa.writeMode === 'invalid-json') {
-        return new Response('não JSON', { status: 503 });
-      }
-      if (qa.writeMode === 'transport') {
-        throw new Error('Falha sintética de transporte');
-      }
-      if (qa.writeMode === 'hold' && method === 'DELETE') {
-        return held(url === '/api/budgets' ? 'write-goal-delete' : 'write-budget-delete');
-      }
-      if (method === 'DELETE') {
-        if (url === '/api/budgets') qa.goalsDeleted = true;
-        else qa.budgetDeleted = true;
-      }
-      return Response.json({ success: true }, { status: method === 'POST' ? 201 : 200 });
-    }
-
-    qa.unexpected.push(`${method} ${url}`);
-    throw new Error(`Requisição inesperada na fixture: ${method} ${url}`);
+    const result = await hold('write');
+    if (result === 'transport') throw new Error('Falha sintética de transporte');
+    if (result === 'invalid-json') return new Response('não JSON',{status:503});
+    if (result !== 'ok') return Response.json({error:'Falha HTTP sintética'},{status:result === 'http-json' ? 503 : Number(result)});
+    if (method === 'DELETE') {
+      const id = body?.id ?? new URL(url,location.origin).searchParams.get('id');
+      const list = qa.calendar ? periods['month=1&year=2026'] : qa.goals ? goals : budgets;
+      const index = list.findIndex(row => row.id === id);
+      if (index < 0) throw new Error('Identidade desconhecida');
+      list.splice(index,1);
+    } else if (method === 'POST' && qa.goals) {
+      goals.push({...body,id:'g-c',startDate:'2026-12-01',category:null,isCompleted:false});
+    } else if (method === 'PUT' && !qa.goals) {
+      const row = budgets.find(item => item.id === body.id);
+      row.amount = body.amount;
+      row.remaining = row.amount - row.spent;
+      row.percentage = row.spent / row.amount * 100;
+    } else throw new Error('Confirmação não prevista');
+    return Response.json({success:true},{status:method === 'POST' ? 201 : 200});
   };
-
-  qa.mount = (domain, theme, options = {}) => {
-    qa.calls = [];
-    qa.pending = {};
-    qa.unexpected = [];
-    qa.goalsReadMode = options.goalsReadMode ?? null;
-    qa.budgetReadMode = options.budgetReadMode ?? null;
-    qa.writeMode = options.writeMode ?? null;
-    qa.goalsDeleted = false;
-    qa.budgetDeleted = false;
-    qa.readReleased = false;
-    qa.closePoint = null;
-
-    const Widget = domain === 'goals' ? BudgetGoalsWidget : MonthlyBudgetTracker;
-    createRoot(document.getElementById('root')).render(
-      createElement(
-        ThemeProvider,
-        { attribute: 'class', forcedTheme: theme, disableTransitionOnChange: true },
-        createElement(
-          AppIntlProvider,
-          { locale: 'pt', messages: getMessagesForLocale('pt') },
-          createElement(
-            'main',
-            { className: 'min-h-screen bg-background p-3', id: 'fixture' },
-            createElement(Widget),
-            domain === 'goals'
-              ? createElement('button', { type: 'button', id: 'qa-surviving-control', className: 'mt-2 text-xs' }, 'Controle sobrevivente')
-              : null,
-            createElement(Toaster, { theme }),
-          ),
-        ),
-      ),
+  const root = createRoot(document.getElementById('root'));
+  qa.mount = (isGoals, readMode, calendar = false, showValues = true) => {
+    qa.goals = isGoals;
+    qa.calendar = calendar;
+    useAppStore.getState().setShowValues(showValues);
+    qa.readMode = readMode;
+    qa.endpoint = isGoals ? '/api/budgets' : '/api/monthly-budgets';
+    const {locale} = window.quietCell;
+    root.render(
+      <AppIntlProvider locale={locale} messages={getMessagesForLocale(locale)}>
+        <main id="fixture" className="min-h-screen bg-background p-3">
+          {isGoals ? <BudgetGoalsWidget /> : <MonthlyBudgetTracker showValues={showValues} />}
+        </main>
+        <FinanceToaster />
+      </AppIntlProvider>
     );
   };
+`;
 
-  qa.focus = (node = document.activeElement) => ({
-    role: node?.getAttribute('role') || (node?.tagName === 'BUTTON' ? 'button'
-      : /^H[1-6]$/.test(node?.tagName) ? 'heading' : node?.tagName === 'BODY' ? 'body' : node?.tagName.toLowerCase() ?? null),
-    name: node === document.body ? '' : (node?.getAttribute('aria-label') ?? node?.textContent ?? '').trim(),
-    connected: !!node?.isConnected,
-    focused: !!node && document.activeElement === node,
-  });
-}
-
-// Serializado pelo CLI no sandbox. Não depende de globals Node na VM.
-async function runCases(page, html, width, theme, phase, variant = 'candidate') {
-  const url = 'https://finance-qa.invalid/';
-  const rejected = [];
-  const errors = [];
-  const onError = (error) => errors.push(error.message);
-  const routeAll = (route) => {
-    const req = route.request();
-    if (req.url() === url && req.method() === 'GET' && req.isNavigationRequest()) {
-      return route.fulfill({ path: html, contentType: 'text/html; charset=utf-8' });
+await runQuiet({ cases, entry, data:{failures}, run: async (page, {locale, lang, width, theme, data}, {scenario, ensure, control, money, focus}) => {
+  const tr = (pt, es, en) => ({pt,es,en})[locale];
+  const edit = tr('Editar','Editar','Edit');
+  const remove = tr('Excluir','Eliminar','Delete');
+  const more = tr('Mais ações de','Más acciones de','More actions for');
+  const createGoal = tr('Nova Meta','Nueva Meta','New Goal');
+  const createBudget = tr('Novo limite','Nuevo límite','New limit');
+  const close = tr('Fechar formulário','Cerrar formulario','Close form');
+  const cancel = tr('Cancelar','Cancelar','Cancel');
+  const retry = tr('Tentar novamente','Intentar de nuevo','Try again');
+  const check = tr('Conferir registro','Comprobar registro','Check record');
+  const refresh = tr('Atualizar lista','Actualizar lista','Refresh list');
+  const saved = tr('Gravado. Lista atualizada.', 'Guardado. Lista actualizada.', 'Saved. List updated.');
+  const uncertain = tr('Não foi possível confirmar a gravação. Confira o registro antes de repetir.', 'No se pudo confirmar la operación. Comprueba el registro antes de repetirla.', 'Could not confirm the operation. Check the record before trying again.');
+  const rejected = tr('Não foi possível gravar. Confira os dados e tente novamente.', 'No se pudo guardar. Revisa los datos e inténtalo de nuevo.', 'Could not save. Check the details and try again.');
+  const checked = tr('Lista atualizada. Confira se a operação foi registrada antes de repetir.', 'Lista actualizada. Comprueba si la operación se registró antes de repetirla.', 'List updated. Check whether the operation was recorded before trying again.');
+  const connection = tr('Erro de conexão','Error de conexión','Connection error');
+  const total = tr('Orçamento total','Presupuesto total','Total budget');
+  const category = tr('Categoria','Categoría','Category');
+  const name = tr('Nome da meta *','Nombre de la meta *','Goal name *');
+  const goalTarget = tr('Valor alvo (R$) *','Valor objetivo (R$) *','Target amount (R$) *');
+  const limit = tr('Valor do Limite (R$)','Valor del Límite (R$)','Limit Amount (R$)');
+  const budgetLoading = tr('Carregando orçamento…','Cargando presupuesto…','Loading budget…');
+  const goalPath = '/api/budgets';
+  const budgetPath = '/api/monthly-budgets';
+  const [month,year] = await page.evaluate(() => [new Date().getMonth()+1,new Date().getFullYear()]);
+  const budgetRead = ['GET',`${budgetPath}?month=${month}&year=${year}`];
+  const goalReads = [['GET',goalPath],['GET','/api/categories']];
+  const initial = goals => goals ? goalReads : [budgetRead,['GET','/api/categories']];
+  const button = (label, scope = page) => scope.getByRole('button',{name:label,exact:true});
+  const text = (label, scope = page) => scope.getByText(label,{exact:true});
+  const field = (dialog,label) => dialog.getByLabel(label,{exact:true});
+  const same = (actual,expected,label) => ensure(JSON.stringify(actual) === JSON.stringify(expected), `${label}: ${JSON.stringify(actual)} ≠ ${JSON.stringify(expected)}`);
+  const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const calls = () => page.evaluate(() => window.qa.calls);
+  const held = key => page.waitForFunction(label => Boolean(window.qa.pending[label]),key);
+  const reply = (key,result) => page.evaluate(args => window.qa.reply(...args),[key,result]);
+  const setRead = mode => page.evaluate(value => { window.qa.readMode = value; },mode);
+  const toast = message => text(message,page.locator('[data-sonner-toast][data-type="error"]')).waitFor({state:'attached'});
+  const fixture = page.locator('#fixture');
+  const budgetTotal = () => fixture.locator('dl div').filter({has:text(total)}).locator('dd');
+  const reflow = async locator => {
+    await frame();
+    const box = await locator.evaluate(node => {
+      const {left,right} = node.getBoundingClientRect();
+      return {left,right,viewport:innerWidth,page:document.documentElement.scrollWidth,content:node.scrollWidth,client:node.clientWidth};
+    });
+    ensure(box.viewport === width && box.page <= width && box.left >= -1 && box.right <= width + 1 && box.content <= box.client + 1, `overflow: ${JSON.stringify(box)}`);
+  };
+  const ready = async goals => {
+    if (goals) {
+      for (const id of ['A','B']) await control('button',`${more} Meta ${id}`);
+      const current = tr('Atual','Actual','Current');
+      const row = fixture.locator('li').filter({has:text('Meta A')});
+      await money(row.locator('.quiet-metric').filter({has:text(current)}).locator('dd'),200);
+    } else {
+      for (const subject of ['Moradia','Transporte']) {
+        const row = fixture.locator('li').filter({has:text(subject)});
+        await control('button',`${edit}: ${subject}`,row);
+        await control('button',`${remove}: ${subject}`,row);
+      }
+      await money(budgetTotal(),1500);
     }
-    rejected.push(req.url());
-    return route.abort();
+    await reflow(fixture);
+  };
+  const start = async (goals, fail = false) => {
+    await page.reload();
+    await page.evaluate(args => window.qa.mount(...args), [goals,fail ? 'fail' : null]);
+    if (fail) {
+      const alert = fixture.getByRole('alert');
+      await alert.waitFor();
+      same(await alert.innerText(),goals ? tr('Não foi possível carregar as metas de orçamento.','No se pudieron cargar las metas de presupuesto.','Could not load budget goals.')
+        : tr('Não foi possível carregar o orçamento.','No se pudo cargar el presupuesto.','Could not load budget.'),'Erro de consulta');
+    } else await ready(goals);
+    same(await calls(),initial(goals),'Consultas iniciais');
+  };
+  const finish = async (goals,expected) => {
+    await reflow(fixture);
+    const trace = await calls();
+    same(trace,[...initial(goals),...expected],'Sequência de operações');
+    same(await page.evaluate(() => [...window.qa.unexpected,...Object.keys(window.qa.pending)]),[],'Pendências');
+    // A linha JSON agregada das 18 células precisa caber no pipe de saída.
+    // Só projetar os métodos depois de comparar URLs, parâmetros e corpos completos.
+    return trace.slice(initial(goals).length).map(([method]) => method).join('+');
+  };
+  const tabTo = async target => {
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('Tab');
+      if (await target.evaluate(node => node === document.activeElement)) {
+        await focus(target);
+        ensure(await target.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).outlineStyle !== 'none'
+          && parseFloat(getComputedStyle(node).outlineWidth) > 0),'Tab sem indicador visível');
+        return;
+      }
+    }
+    throw new Error('Tab não alcançou o acionador');
+  };
+  const watch = async (dialog,creator = null) => {
+    await dialog.evaluate((node,[loading,target]) => {
+      window.qa.closed = null;
+      node.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
+        const active = document.activeElement;
+        window.qa.closed = {
+          detached:!node.isConnected, connected:active.isConnected, tag:active.localName,
+          original:!target || (target.isConnected && target === active),
+          name:(active.getAttribute('aria-label') ?? active.textContent).trim(),
+          reading:!!window.qa.pending.read, loading:[...document.querySelectorAll('#budget [role=status]')].some(n => n.textContent === loading),
+          categories:[...document.querySelectorAll('#budget li button[aria-label]')].map(n => n.textContent).filter(Boolean),
+        };
+      }),{once:true});
+    },[budgetLoading,creator]);
+  };
+  const closed = async (dialog,expected,target) => {
+    await dialog.waitFor({state:'detached'});
+    await page.waitForFunction(() => window.qa.closed);
+    await frame();
+    const {name,...point} = await page.evaluate(() => window.qa.closed);
+    ensure(point.detached && point.connected && point.original && name === expected, `Foco ao fechar: ${name} ≠ ${expected}; ${JSON.stringify(point)}`);
+    await focus(target);
+    return point;
+  };
+  const open = async (goals,editing,keyboard = false) => {
+    const origin = goals ? editing ? `${more} Meta A` : createGoal : editing ? `${edit}: Moradia` : createBudget;
+    const trigger = await control('button',origin);
+    const handle = await trigger.elementHandle();
+    if (keyboard) {
+      await tabTo(trigger);
+      await page.keyboard.press('Enter');
+    } else await trigger.click();
+    if (goals && editing) {
+      const option = await control('menuitem',edit);
+      await reflow(page.getByRole('menu'));
+      if (keyboard) await option.press('Enter');
+      else await option.click();
+    }
+    const title = goals ? editing ? tr('Editar Meta','Editar Meta','Edit Goal') : tr('Nova Meta de Orçamento','Nueva Meta de Presupuesto','New Budget Goal')
+      : editing ? tr('Editar Orçamento','Editar Presupuesto','Edit Budget') : tr('Novo Orçamento','Nuevo Presupuesto','New Budget');
+    const dialog = await control('dialog',title);
+    await reflow(dialog);
+    await control('button',close,dialog);
+    ensure(await dialog.evaluate(node => node.contains(document.activeElement)), 'Foco inicial fora do diálogo');
+    if (editing) same(await field(dialog,goals ? goalTarget : limit).inputValue(),'1000','Origem incorreta');
+    return {dialog,origin,handle};
   };
 
-  await page.route('**/*', routeAll);
-  page.on('pageerror', onError);
+  const deletePending = async dialog => {
+    await held('write');
+    const status = dialog.locator('p[role=status][aria-atomic=true]');
+    await status.waitFor();
+    await focus(status);
+    same(await status.innerText(),tr('Registrando…','Guardando…','Saving…'),'Anúncio de DELETE');
+    ensure(await button(remove,dialog).isDisabled() && await button(cancel,dialog).isDisabled(),'DELETE sem trava');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Enter');
+    await frame();
+    await focus(status);
+    return status.evaluate(node => node.localName);
+  };
+  await scenario('testemunha do tema e viewport', async () => {
+    await start(true);
+    const witness = await fixture.evaluate(node => ({width:innerWidth,theme:document.documentElement.className,
+      background:getComputedStyle(node).backgroundColor,body:getComputedStyle(document.body).backgroundColor}));
+    ensure(witness.width === width && witness.theme === theme && witness.background === witness.body,JSON.stringify(witness));
+    await finish(true,[]);
+    return {width:witness.width,theme:witness.theme};
+  });
 
-  try {
-    await page.setViewportSize({ width, height: 900 });
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
-    page.setDefaultTimeout(4000);
-
-    const results = [];
-    const require = (value, message) => { if (!value) throw new Error(message); };
-    const same = (value, want, message) => require(JSON.stringify(value) === JSON.stringify(want), `${message}: ${JSON.stringify(value)}`);
-    const btn = (rootNode, name) => rootNode.getByRole('button', { name, exact: true });
-    const frame = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const calls = () => page.evaluate(() => window.qa.calls);
-    const sameFocus = (want, got) => want.role === got.role && want.name === got.name && got.connected && got.focused;
-
-    const geometry = (selector) => page.evaluate((sel) => {
-      const el = document.querySelector(sel);
-      if (!el) throw new Error(`Superfície ausente: ${sel}`);
-      const box = el.getBoundingClientRect();
-      return {
-        viewport: window.innerWidth,
-        page: document.documentElement.scrollWidth,
-        left: box.left,
-        right: box.right,
-        width: el.clientWidth,
-        content: el.scrollWidth,
-      };
-    }, selector);
-
-    const assertReflow = async (selector) => {
-      const box = await geometry(selector);
-      require(
-        box.viewport === width && box.page <= width && box.left >= -1 && box.right <= width + 1 && box.content <= box.width + 1,
-        `overflow: ${selector} ${JSON.stringify(box)}`,
-      );
-    };
-
-    const focused = async (locator) => await locator.count() === 1 && locator.evaluate((node) => node === document.activeElement);
-    const visibleFocus = (locator) => locator.evaluate((node) => {
-      const style = getComputedStyle(node);
-      return node.matches(':focus-visible') && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
-    });
-
-    const tabFromStartTo = async (target) => {
-      await page.evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      });
-      for (let step = 0; step < 8; step++) {
-        await page.keyboard.press('Tab');
-        if (await focused(target)) {
-          require(await visibleFocus(target), 'Acionador alcançado por Tab sem foco visível');
-          return;
+  for (const goals of [true,false]) {
+    const domain = goals ? 'metas' : 'orcamento';
+    await scenario(`${domain}/Tab-Enter-Escape-Cancelar`, async () => {
+      await start(goals);
+      const returns = [];
+      for (const editing of [false,true]) {
+        for (const way of ['Escape','Cancelar']) {
+          const {dialog,origin,handle} = await open(goals,editing,true);
+          await watch(dialog);
+          if (way === 'Escape') await page.keyboard.press('Escape');
+          else await button(cancel,dialog).click();
+          returns.push((await closed(dialog,origin,handle)).tag);
         }
       }
-      throw new Error('Tab não alcançou o acionador');
-    };
+      return {returns,trace:await finish(goals,[])};
+    });
+    await scenario(`${domain}/retry-teclado`, async () => {
+      await start(goals,true);
+      await tabTo(await control('button',retry));
+      await page.keyboard.press('Enter');
+      await ready(goals);
+      return {trace:await finish(goals,initial(goals))};
+    });
+  }
 
-    async function attachUnmountWatch(dialog) {
-      await dialog.evaluate((portal) => {
-        window.qa.closePoint = null;
-        portal.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
-          window.qa.closePoint = {
-            focus: window.qa.focus(),
-            portalConnected: portal.isConnected,
-            readReleased: window.qa.readReleased,
-            pendingRead: !!(window.qa.pending['read-goals'] || window.qa.pending['read-budget']),
-            goalAVisible: Array.from(document.querySelectorAll('h3')).some((el) => el.textContent?.trim() === 'Meta A'),
-            goalBVisible: Array.from(document.querySelectorAll('h3')).some((el) => el.textContent?.trim() === 'Meta B'),
-            budgetAVisible: Array.from(document.querySelectorAll('p')).some((el) => el.textContent?.trim() === 'Moradia'),
-            budgetBVisible: Array.from(document.querySelectorAll('p')).some((el) => el.textContent?.trim() === 'Transporte'),
-            budgetLoading: Array.from(document.querySelectorAll('[role=status]')).some((el) => el.textContent?.includes('Carregando orçamento')),
-          };
-        }), { once: true });
-      });
+  const draft = dialog => dialog.evaluate(node => [...node.querySelectorAll('input,textarea,[role=combobox]')]
+    .map(field => field.getAttribute('role') === 'combobox' ? field.innerText : field.value));
+  const prepare = async (goals,method) => {
+    const editing = method === 'PUT';
+    const opened = await open(goals,editing);
+    const {dialog} = opened;
+    const action = goals ? editing ? tr('Salvar Alterações','Guardar Cambios','Save Changes') : tr('Criar Meta','Crear Meta','Create Goal')
+      : editing ? tr('Atualizar','Actualizar','Update') : tr('Criar','Crear','Create');
+    if (goals) {
+      await field(dialog,name).fill('Rascunho Meta QA');
+      await field(dialog,goalTarget).fill('2500');
+    } else {
+      if (!editing) {
+        await field(dialog,category).click();
+        await (await control('option','Moradia')).click();
+      }
+      same(await field(dialog,category).innerText(),'Moradia','Categoria errada');
+      await field(dialog,limit).fill('777');
+      const preview = await dialog.locator('p[aria-live=polite]').innerText();
+      ensure(preview.includes(new Intl.NumberFormat(lang,{style:'currency',currency:'BRL'}).format(777)),`Prévia divergente: ${preview}`);
     }
+    const body = goals ? editing ? {id:'g-a',name:'Rascunho Meta QA',targetAmount:2500}
+      : {name:'Rascunho Meta QA',description:'',targetAmount:2500,currentAmount:0,categoryId:null,endDate:null}
+      : editing ? {id:'mb-a',amount:777} : {categoryId:'cat-1',amount:777,month,year};
+    const operation = [method,goals ? goalPath : budgetPath,body];
+    const before = await draft(dialog);
+    await button(action,dialog).click();
+    await held('write');
+    const status = dialog.locator('p[role=status][aria-atomic=true]');
+    await focus(status);
+    same(await status.innerText(),tr('Registrando…','Guardando…','Saving…'),'Pendência');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Enter');
+    await frame();
+    await focus(status);
+    same(await calls(),[...initial(goals),operation],'Escrita pendente');
+    return {...opened,action,operation,before};
+  };
 
-    async function closed(dialog) {
-      await dialog.waitFor({ state: 'detached' });
-      await page.waitForFunction(() => window.qa.closePoint !== null);
+  for (const goals of [true,false]) {
+    for (const method of ['POST','PUT']) {
+      for (const mode of data.failures) {
+        await scenario(`${goals ? 'metas' : 'orcamento'}/gravacao/${method}/${mode}`, async () => {
+          await start(goals);
+          const {dialog,origin,handle,action,operation,before} = await prepare(goals,method);
+          await reply('write',mode);
+          const refused = mode === '422';
+          const fallback = method === 'POST' ? tr('Erro ao criar','Error al crear','Error creating') : tr('Erro ao atualizar','Error al actualizar','Error updating');
+          await toast(goals ? refused ? 'Falha HTTP sintética' : connection
+            : mode === 'transport' ? connection : mode === 'invalid-json' ? fallback : 'Falha HTTP sintética');
+          await text(refused ? rejected : uncertain,dialog).waitFor();
+          await reflow(dialog);
+          ensure(await dialog.isVisible(),'Editor fechado na falha');
+          same(await draft(dialog),before,'Rascunho incompleto');
+          same(await field(dialog,goals ? goalTarget : limit).inputValue(),goals ? '2500' : '777','Valor alterado');
+          if (goals) same(await field(dialog,name).inputValue(),'Rascunho Meta QA','Nome perdido');
+          same(await calls(),[...initial(goals),operation],'GET prematuro ou envio duplicado');
+          const active = await dialog.evaluate(node => node.contains(document.activeElement) && document.activeElement.localName);
+          ensure(active,'Foco saiu do editor');
+          const expected = [operation];
+          let point;
+          if (refused) {
+            await focus(dialog.getByRole('alert'));
+            ensure(await button(action,dialog).isEnabled() && !await button(check,dialog).count(),'Correção indisponível');
+            await field(dialog,goals ? goalTarget : limit).fill('888');
+            same(await field(dialog,goals ? goalTarget : limit).inputValue(),'888','Campo bloqueado na recusa');
+            await watch(dialog);
+            await button(cancel,dialog).click();
+            point = await closed(dialog,origin,handle);
+          } else {
+            const verify = await control('button',check,dialog);
+            if (goals) {
+              await focus(verify);
+              same(await button(action,dialog).count(),0,'Envio ainda oferecido');
+              ensure(await field(dialog,name).evaluate(node => !!node.closest('[inert]')),'Rascunho sem trava');
+              await watch(dialog);
+            } else {
+              ensure(await button(action,dialog).isDisabled() && await field(dialog,limit).isDisabled(),'Limite sem trava');
+            }
+            await setRead('hold');
+            await verify.click();
+            await held('read');
+            await focus(dialog.locator('p[role=status][aria-atomic=true]'));
+            same(await draft(dialog),before,'Rascunho perdido durante conferência');
+            await reply('read','ok');
+            expected.push(...(goals ? goalReads : [budgetRead]));
+            if (goals) {
+              point = await closed(dialog,origin,handle);
+              await text(checked,fixture).waitFor();
+            } else {
+              await text(checked,dialog).waitFor();
+              same(await draft(dialog),before,'Conferência alterou limite');
+              ensure(await button(action,dialog).isDisabled(),'Conferência liberou reenvio');
+              await watch(dialog);
+              await button(cancel,dialog).click();
+              point = await closed(dialog,origin,handle);
+            }
+          }
+          await ready(goals);
+          const trace = await finish(goals,expected);
+          const body = (await calls())[2][2];
+          return {write:[trace,body.targetAmount ?? body.amount,`${active}>${point.tag}`]};
+        });
+      }
+    }
+  }
+
+  for (const survivor of [false,true]) {
+    await scenario(`metas/exclusao/${survivor ? 'foco-sobrevivente' : 'fallback'}`, async () => {
+      await start(true);
+      await button(`${more} Meta A`).click();
+      await setRead('hold');
+      await (await control('menuitem',remove)).click();
+      await held('write');
+      await page.getByRole('menu').waitFor({state:'detached'});
+      const operation = ['DELETE',goalPath,{id:'g-a'}];
+      same(await calls(),[...goalReads,operation],'DELETE pendente');
+      await reply('write','ok');
+      await held('read');
       await frame();
-      const point = await page.evaluate(() => window.qa.closePoint);
-      require(!point.portalConnected, `Portal ainda conectado em ${JSON.stringify(point)}`);
-      return point;
-    }
-
-    async function scenario(name, domain, options, run) {
-      try {
-        await page.goto(url);
-        await page.waitForFunction(() => Boolean(window.qa));
-        await page.evaluate(([d, t, opts]) => window.qa.mount(d, t, opts), [domain, theme, options]);
-        if (options.goalsReadMode === 'fail-once' || options.budgetReadMode === 'fail-once') {
-          await btn(page, 'Tentar novamente').waitFor();
-        } else if (domain === 'goals') {
-          await btn(page, 'Mais ações de Meta A').waitFor();
-          await btn(page, 'Mais ações de Meta B').waitFor();
-        } else {
-          await btn(page, 'Ações do limite de Moradia').waitFor();
-          await btn(page, 'Ações do limite de Transporte').waitFor();
-        }
-        const observation = await run();
-        same(await page.evaluate(() => window.qa.unexpected), [], 'requisições inesperadas');
-        same(errors, [], 'erros no DOM');
-        same(rejected, [], 'rede não autorizada');
-        results.push({ name, ...observation });
-      } catch (error) {
-        throw new Error(`${width}/${theme} ${name}: ${error.message}`);
+      const previous = await page.evaluate(() => document.activeElement.localName);
+      await text('Meta A',fixture).waitFor();
+      const target = survivor ? button(tr('Marcar como concluída','Marcar como completada','Mark as completed'),fixture.locator('li').filter({has:text('Meta B')})) : button(createGoal);
+      const handle = await target.elementHandle();
+      if (survivor) {
+        await tabTo(target);
+        await focus(handle);
       }
-    }
-
-    if (phase === 'core') {
-      // 1. Testemunha do tema e viewport
-      await scenario('testemunha do tema e viewport', 'goals', {}, async () => {
-        await assertReflow('#fixture');
-        const witness = await page.evaluate((selected) => {
-          const outer = document.getElementById('fixture');
-          const rendered = getComputedStyle(outer).backgroundColor;
-          const tokenProbe = document.createElement('i');
-          tokenProbe.style.backgroundColor = 'var(--background)';
-          outer.appendChild(tokenProbe);
-          const expected = getComputedStyle(tokenProbe).backgroundColor;
-          tokenProbe.remove();
-          if (!document.documentElement.classList.contains(selected) || rendered !== expected || ['transparent', 'rgba(0, 0, 0, 0)'].includes(rendered)) {
-            throw new Error('CSS real de tema não aplicado');
-          }
-          return {
-            width: window.innerWidth,
-            theme: selected,
-            background: rendered,
-            overflow: document.documentElement.scrollWidth > window.innerWidth,
-          };
-        }, theme);
-        return { witness, violations: [] };
-      });
-
-      // 2. Metas: Tab -> Enter, Escape/Cancelar com retorno explícito + Retry por teclado
-      await scenario('metas/Tab-Enter-Escape-Cancelar', 'goals', {}, async () => {
-        const observations = [];
-        const createTrigger = btn(page, 'Nova Meta');
-        for (const how of ['Escape', 'Cancelar']) {
-          await tabFromStartTo(createTrigger);
-          const before = await createTrigger.evaluate((node) => window.qa.focus(node));
-          await page.keyboard.press('Enter');
-          const dialog = page.getByRole('dialog', { name: 'Nova Meta de Orçamento', exact: true });
-          await dialog.waitFor();
-          await assertReflow('[role=dialog]');
-          await attachUnmountWatch(dialog);
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await btn(dialog, 'Cancelar').click();
-          const point = await closed(dialog);
-          observations.push({ origin: 'Nova Meta', how, matched: sameFocus(before, point.focus), focus: point.focus });
-        }
-
-        const menuTrigger = btn(page, 'Mais ações de Meta A');
-        for (const how of ['Escape', 'Cancelar']) {
-          await tabFromStartTo(menuTrigger);
-          const before = await menuTrigger.evaluate((node) => window.qa.focus(node));
-          await page.keyboard.press('Enter');
-          const editItem = page.getByRole('menuitem', { name: 'Editar', exact: true });
-          await editItem.waitFor();
-          await editItem.press('Enter');
-          const dialog = page.getByRole('dialog', { name: 'Editar Meta', exact: true });
-          await dialog.waitFor();
-          await assertReflow('[role=dialog]');
-          await attachUnmountWatch(dialog);
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await btn(dialog, 'Cancelar').click();
-          const point = await closed(dialog);
-          observations.push({ origin: 'Mais ações de Meta A', how, matched: sameFocus(before, point.focus), focus: point.focus });
-        }
-
-        same((await calls()).filter((c) => c.method !== 'GET'), [], 'Escape/Cancelar em Metas gravou');
-        return {
-          observations,
-          violations: observations.some((o) => !o.matched) ? ['Metas não retornou foco à origem'] : [],
-        };
-      });
-
-      await scenario('metas/retry-teclado', 'goals', { goalsReadMode: 'fail-once' }, async () => {
-        const retryBtn = btn(page, 'Tentar novamente');
-        await tabFromStartTo(retryBtn);
-        await page.keyboard.press('Enter');
-        await btn(page, 'Mais ações de Meta A').waitFor();
-        const gets = (await calls()).filter((c) => c.method === 'GET' && c.url === '/api/budgets').length;
-        same(gets, 2, 'retry de Metas não disparou segundo GET');
-        return { gets, violations: [] };
-      });
-
-      // 3. Orçamento mensal: Tab -> Enter, Escape/Cancelar (paridade activeElement) + Retry por teclado
-      await scenario('orcamento/Tab-Enter-Escape-Cancelar', 'budget', {}, async () => {
-        const observations = [];
-        const createTrigger = btn(page, 'Novo limite');
-        for (const how of ['Escape', 'Cancelar']) {
-          await tabFromStartTo(createTrigger);
-          await page.keyboard.press('Enter');
-          const dialog = page.getByRole('dialog', { name: 'Novo Orçamento', exact: true });
-          await dialog.waitFor();
-          if (variant === 'candidate') {
-            require((await dialog.getByRole('button', { name: 'Fechar formulário', exact: true }).count()) === 1, 'Novo Orçamento sem Fechar formulário (#8)');
-          }
-          await assertReflow('[role=dialog]');
-          await attachUnmountWatch(dialog);
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await btn(dialog, 'Cancelar').click();
-          const point = await closed(dialog);
-          const validReturn = variant === 'candidate'
-            ? point.focus.connected && point.focus.focused && point.focus.role === 'button' && point.focus.name === 'Novo limite'
-            : point.focus.connected && point.focus.focused && (
-                point.focus.role === 'body'
-                || (point.focus.role === 'button' && point.focus.name === 'Novo limite')
-              );
-          require(validReturn, `Orçamento criação ${how}: retorno de foco inesperado ${JSON.stringify(point.focus)}`);
-          observations.push({ origin: 'Novo limite', how, validReturn });
-        }
-
-        const menuTrigger = btn(page, 'Ações do limite de Moradia');
-        for (const how of ['Escape', 'Cancelar']) {
-          await tabFromStartTo(menuTrigger);
-          await page.keyboard.press('Enter');
-          const editItem = page.getByRole('menuitem', { name: 'Editar', exact: true });
-          await editItem.waitFor();
-          await editItem.press('Enter');
-          const dialog = page.getByRole('dialog', { name: 'Editar Orçamento', exact: true });
-          await dialog.waitFor();
-          if (variant === 'candidate') {
-            require((await dialog.getByRole('button', { name: 'Fechar formulário', exact: true }).count()) === 1, 'Editar Orçamento sem Fechar formulário (#8)');
-          }
-          await assertReflow('[role=dialog]');
-          await attachUnmountWatch(dialog);
-          if (how === 'Escape') await page.keyboard.press('Escape');
-          else await btn(dialog, 'Cancelar').click();
-          const point = await closed(dialog);
-          const validReturn = variant === 'candidate'
-            ? point.focus.connected && point.focus.focused && point.focus.role === 'button' && point.focus.name === 'Ações do limite de Moradia'
-            : point.focus.connected && point.focus.focused && (
-                point.focus.role === 'body'
-                || (point.focus.role === 'button' && point.focus.name === 'Ações do limite de Moradia')
-              );
-          require(validReturn, `Orçamento ${how}: retorno de foco inesperado ${JSON.stringify(point.focus)}`);
-          // Abertura via MenuItem em DropdownMenu fecha o menu em setTimeout(0) enquanto Dialog monta em useEffect.
-          // Ambos baseline e candidate aceitam body ou o botão de origem conectado após fechar o diálogo.
-          observations.push({ origin: 'Ações do limite de Moradia', how, validReturn });
-        }
-
-        same((await calls()).filter((c) => c.method !== 'GET'), [], 'Escape/Cancelar em Orçamento gravou');
-        return { observations, violations: [] };
-      });
-
-      await scenario('orcamento/retry-teclado', 'budget', { budgetReadMode: 'fail-once' }, async () => {
-        const retryBtn = btn(page, 'Tentar novamente');
-        await tabFromStartTo(retryBtn);
-        await page.keyboard.press('Enter');
-        await btn(page, 'Ações do limite de Moradia').waitFor();
-        const gets = (await calls()).filter((c) => c.method === 'GET' && c.url.startsWith('/api/monthly-budgets')).length;
-        same(gets, 2, 'retry de Orçamento não disparou segundo GET');
-        return { gets, violations: [] };
-      });
-    }
-
-    if (phase === 'goals-writes') {
-      // 4. Metas: 6 cenários de gravação (POST/PUT × http-json, transport, invalid-json)
-      for (const method of ['POST', 'PUT']) {
-        for (const failureMode of ['http-json', 'transport', 'invalid-json']) {
-          await scenario(`metas/gravacao/${method}/${failureMode}`, 'goals', { writeMode: failureMode }, async () => {
-            const isEdit = method === 'PUT';
-            const opener = isEdit ? btn(page, 'Mais ações de Meta A') : btn(page, 'Nova Meta');
-            await opener.focus();
-            const beforeOpener = await opener.evaluate((node) => window.qa.focus(node));
-
-            if (isEdit) {
-              await opener.click();
-              await page.getByRole('menuitem', { name: 'Editar', exact: true }).click();
-            } else {
-              await opener.click();
-            }
-
-            const dialog = page.getByRole('dialog', { name: isEdit ? 'Editar Meta' : 'Nova Meta de Orçamento', exact: true });
-            await dialog.waitFor();
-            await dialog.getByLabel('Nome da meta *', { exact: true }).fill('Rascunho Meta QA');
-            await dialog.getByLabel('Valor alvo (R$) *', { exact: true }).fill('2500');
-
-            const beforeCalls = (await calls()).length;
-            await btn(dialog, isEdit ? 'Salvar Alterações' : 'Criar Meta').click();
-            const expectedToast = failureMode === 'http-json' ? 'Falha HTTP sintética' : 'Erro de conexão';
-            await page.locator('[data-sonner-toast][data-type=error]').filter({ hasText: expectedToast }).waitFor({ state: 'attached' });
-            await frame();
-
-            const openAfter = await dialog.isVisible();
-            const draftName = await dialog.getByLabel('Nome da meta *', { exact: true }).inputValue();
-            const draftTarget = await dialog.getByLabel('Valor alvo (R$) *', { exact: true }).inputValue();
-            const trace = (await calls()).slice(beforeCalls).map((c) => [c.method, c.url]);
-
-            require(openAfter, `Metas ${method}/${failureMode}: fechou diálogo`);
-            same(draftName, 'Rascunho Meta QA', `Metas ${method}/${failureMode}: perdeu nome`);
-            same(draftTarget, '2500', `Metas ${method}/${failureMode}: perdeu alvo`);
-            same(trace, [[method, '/api/budgets']], `Metas ${method}/${failureMode}: disparou GET ou mais de um envio`);
-
-            const rawFocusOnError = await page.evaluate(() => window.qa.focus());
-            const focusOnError = rawFocusOnError && typeof rawFocusOnError.name === 'string'
-              ? { ...rawFocusOnError, name: rawFocusOnError.name.replace(/Close$/, '') }
-              : rawFocusOnError;
-            await attachUnmountWatch(dialog);
-            await btn(dialog, 'Cancelar').click();
-            const closePoint = await closed(dialog);
-
-            return {
-              openAfter,
-              draftName,
-              draftTarget,
-              trace,
-              focusOnError,
-              closeFocus: closePoint.focus,
-              violations: sameFocus(beforeOpener, closePoint.focus) ? [] : ['Metas: Cancelar após erro não retornou à origem'],
-            };
-          });
-        }
-      }
-    }
-
-    if (phase === 'budget-writes') {
-      // 5. Orçamento mensal: 6 cenários de gravação (POST/PUT × http-json, transport, invalid-json)
-      for (const method of ['POST', 'PUT']) {
-        for (const failureMode of ['http-json', 'transport', 'invalid-json']) {
-          await scenario(`orcamento/gravacao/${method}/${failureMode}`, 'budget', { writeMode: failureMode }, async () => {
-            const isEdit = method === 'PUT';
-            const opener = isEdit ? btn(page, 'Ações do limite de Moradia') : btn(page, 'Novo limite');
-            await opener.focus();
-
-            if (isEdit) {
-              await opener.click();
-              await page.getByRole('menuitem', { name: 'Editar', exact: true }).click();
-            } else {
-              await opener.click();
-            }
-
-            const dialog = page.getByRole('dialog', { name: isEdit ? 'Editar Orçamento' : 'Novo Orçamento', exact: true });
-            await dialog.waitFor();
-
-            if (!isEdit) {
-              await dialog.getByLabel('Categoria', { exact: true }).click();
-              await page.getByRole('option', { name: 'Moradia', exact: true }).click();
-            }
-            await dialog.getByLabel('Valor do Limite (R$)', { exact: true }).fill('777');
-
-            const beforeCalls = (await calls()).length;
-            if (failureMode === 'http-json' && variant === 'baseline') {
-              await attachUnmountWatch(dialog);
-              await page.evaluate(() => { window.qa.budgetReadMode = 'hold'; });
-            }
-
-            await btn(dialog, isEdit ? 'Atualizar' : 'Criar').click();
-            const expectedToast = failureMode === 'http-json'
-              ? 'Falha HTTP sintética'
-              : failureMode === 'invalid-json' && variant === 'candidate'
-                ? (isEdit ? 'Erro ao atualizar' : 'Erro ao criar')
-                : 'Erro de conexão';
-            await page.locator('[data-sonner-toast][data-type=error]').filter({ hasText: expectedToast }).waitFor({ state: 'attached' });
-
-            if (failureMode === 'http-json' && variant === 'baseline') {
-              const closePoint = await closed(dialog);
-              await page.waitForFunction(() => Boolean(window.qa.pending['read-budget']));
-              const focusDuringPendingGet = await page.evaluate(() => window.qa.focus());
-              await page.evaluate(() => window.qa.reply('read-budget', 'ok'));
-              await btn(page, 'Ações do limite de Moradia').waitFor();
-              await frame();
-              const focusAfterGet = await page.evaluate(() => window.qa.focus());
-              const trace = (await calls()).slice(beforeCalls).map((c) => [c.method, c.url.split('?')[0]]);
-              same(trace, [[method, '/api/monthly-budgets'], ['GET', '/api/monthly-budgets']], `Orçamento ${method}/http-json: sequência esperada`);
-              return {
-                closedOnHttpJson: true,
-                closeFocus: closePoint.focus,
-                focusDuringPendingGet,
-                focusAfterGet,
-                trace,
-                violations: [],
-              };
-            }
-
-            await frame();
-            const openAfter = await dialog.isVisible();
-            const draftAmount = await dialog.getByLabel('Valor do Limite (R$)', { exact: true }).inputValue();
-            const trace = (await calls()).slice(beforeCalls).map((c) => [c.method, c.url.split('?')[0]]);
-            require(openAfter, `Orçamento ${method}/${failureMode}: fechou diálogo na falha`);
-            same(draftAmount, '777', `Orçamento ${method}/${failureMode}: perdeu rascunho`);
-            same(trace, [[method, '/api/monthly-budgets']], `Orçamento ${method}/${failureMode}: disparou GET na falha`);
-
-            return {
-              openAfter,
-              draftAmount,
-              trace,
-              focusOnError: await page.evaluate(() => window.qa.focus()),
-              violations: [],
-            };
-          });
-        }
-      }
-    }
-
-    if (phase === 'deletes') {
-      // 6a. Metas DELETE fallback para Nova Meta quando activeElement cai em body após remoção
-      await scenario('metas/exclusao/fallback', 'goals', { writeMode: 'hold' }, async () => {
-        const menuTrigger = btn(page, 'Mais ações de Meta A');
-        await menuTrigger.click();
-        const beforeCalls = (await calls()).length;
-        await page.evaluate(() => { window.qa.goalsReadMode = 'hold'; });
-        await page.getByRole('menuitem', { name: 'Excluir', exact: true }).click();
-        await page.waitForFunction(() => Boolean(window.qa.pending['write-goal-delete']));
-        await page.evaluate(() => window.qa.reply('write-goal-delete', 'ok'));
-        await page.waitForFunction(() => Boolean(window.qa.pending['read-goals']));
-        const focusBeforeGet = await page.evaluate(() => window.qa.focus());
-        await page.evaluate(() => window.qa.reply('read-goals', 'ok'));
-        await btn(page, 'Mais ações de Meta A').waitFor({ state: 'detached' });
-        await frame();
-        const afterReadFocus = await page.evaluate(() => window.qa.focus());
-        const trace = (await calls()).slice(beforeCalls).map((c) => [c.method, c.url]);
-        same(trace, [['DELETE', '/api/budgets'], ['GET', '/api/budgets'], ['GET', '/api/categories']], 'Metas DELETE sequência');
-        const violations = afterReadFocus.name === 'Nova Meta' && afterReadFocus.focused && afterReadFocus.connected
-          ? []
-          : ['Metas DELETE não restaurou fallback Nova Meta'];
-        return { focusBeforeGet, afterReadFocus, trace, violations };
-      });
-
-      // 6b. Metas DELETE não rouba foco de outro controle sobrevivente
-      await scenario('metas/exclusao/foco-sobrevivente', 'goals', { writeMode: 'hold' }, async () => {
-        const menuTrigger = btn(page, 'Mais ações de Meta A');
-        await menuTrigger.click();
-        await page.evaluate(() => { window.qa.goalsReadMode = 'hold'; });
-        await page.getByRole('menuitem', { name: 'Excluir', exact: true }).click();
-        await page.waitForFunction(() => Boolean(window.qa.pending['write-goal-delete']));
-        await page.evaluate(() => window.qa.reply('write-goal-delete', 'ok'));
-        await page.waitForFunction(() => Boolean(window.qa.pending['read-goals']));
-
-        const surviving = btn(page, 'Controle sobrevivente');
-        await surviving.focus();
-        const beforeSurviving = await surviving.evaluate((node) => window.qa.focus(node));
-        await page.evaluate(() => window.qa.reply('read-goals', 'ok'));
-        await btn(page, 'Mais ações de Meta B').waitFor();
-        await btn(page, 'Mais ações de Meta A').waitFor({ state: 'detached' });
-        await frame();
-        const afterSurviving = await page.evaluate(() => window.qa.focus());
-
-        const violations = sameFocus(beforeSurviving, afterSurviving)
-          ? []
-          : ['Metas DELETE roubou foco de controle sobrevivente'];
-        return { beforeSurviving, afterSurviving, violations };
-      });
-
-      // 6c. Orçamento mensal DELETE: AlertDialog fecha após DELETE OK, troca query para loading antes de GET remover A
-      await scenario('orcamento/exclusao/fechamento-e-releitura', 'budget', { writeMode: 'hold' }, async () => {
-        const menuTrigger = btn(page, 'Ações do limite de Moradia');
-        await menuTrigger.click();
-        await page.getByRole('menuitem', { name: 'Excluir', exact: true }).click();
-        const alertDialog = page.getByRole('alertdialog', { name: 'Excluir orçamento?', exact: true });
-        await alertDialog.waitFor();
-        await attachUnmountWatch(alertDialog);
-
-        const beforeCalls = (await calls()).length;
-        await page.evaluate(() => { window.qa.budgetReadMode = 'hold'; });
-        await btn(alertDialog, 'Excluir').click();
-        await page.waitForFunction(() => Boolean(window.qa.pending['write-budget-delete']));
-        require(await alertDialog.isVisible(), 'DELETE pendente fechou confirmação do Orçamento');
-        require(await btn(alertDialog, 'Excluir').isDisabled(), 'Excluir não ficou desabilitado durante DELETE');
-        const pendingFocus = await page.evaluate(() => window.qa.focus());
-
-        await page.evaluate(() => window.qa.reply('write-budget-delete', 'ok'));
-        const closePoint = await closed(alertDialog);
-        await page.waitForFunction(() => Boolean(window.qa.pending['read-budget']));
-        require(closePoint.budgetLoading && !closePoint.budgetAVisible, `Query não trocou para loading no fechamento: ${JSON.stringify(closePoint)}`);
-        const focusWhileLoading = await page.evaluate(() => window.qa.focus());
-
-        await page.evaluate(() => window.qa.reply('read-budget', 'ok'));
-        await btn(page, 'Ações do limite de Transporte').waitFor();
-        await frame();
-        const focusAfterRead = await page.evaluate(() => window.qa.focus());
-        require(await btn(page, 'Ações do limite de Moradia').count() === 0, 'Moradia ainda presente após GET');
-        const trace = (await calls()).slice(beforeCalls).map((c) => [c.method, c.url.split('?')[0]]);
-        same(trace, [['DELETE', '/api/monthly-budgets'], ['GET', '/api/monthly-budgets']], 'Orçamento DELETE sequência');
-
-        return {
-          pendingFocus,
-          closePoint,
-          focusWhileLoading,
-          focusAfterRead,
-          trace,
-          violations: [],
-        };
-      });
-    }
-
-    return results;
-  } finally {
-    page.off('pageerror', onError);
-    await page.unroute('**/*', routeAll);
+      await reply('read','ok');
+      await button(`${more} Meta A`).waitFor({state:'detached'});
+      await control('button',`${more} Meta B`);
+      await text(saved,fixture).waitFor();
+      await frame();
+      await focus(handle);
+      const names = await fixture.locator('li h3').allTextContents();
+      same(names,['Meta B'],'Exclusão de meta incorreta');
+      return {previous,names,after:await handle.evaluate(node => node.localName),trace:await finish(true,[operation,...goalReads])};
+    });
   }
-}
 
-const { QUIET_QA_SCRATCH, HOME, TMPDIR, CI } = process.env;
-assert(isAbsolute(QUIET_QA_SCRATCH ?? '') && CI === '1',
-  'Forneça scratch privado e CI=1 no sandbox aprovado; não execute no host.');
-for (const spec of baselineSpecs) {
-  assert(isAbsolute(process.env[spec.env] ?? ''),
-    `Forneça ${spec.env} absoluto com a fonte RO do ref ${baseRef}`);
-}
-const scratch = await realpath(QUIET_QA_SCRATCH);
-for (const key of ['HOME', 'TMPDIR', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR']) {
-  const val = process.env[key];
-  assert(val && (await realpath(val)).startsWith(`${scratch}/`), `${key} fora do scratch privado`);
-}
-assert(HOME !== TMPDIR);
-for (const forbidden of ['.git', '.env', 'prisma/.env', 'db']) {
-  await assert.rejects(access(join(root, forbidden)), { code: 'ENOENT' }, `${forbidden} não deve ser montado`);
-}
-assert(!('DATABASE_URL' in process.env), 'Fixture não usa banco');
+  const deleteBudget = async mode => {
+      const invalid = mode === 'invalid-json';
+      await start(false);
+      const origin = `${remove}: Moradia`;
+      const creator = await button(createBudget).elementHandle();
+      const trigger = await button(origin).elementHandle();
+      await trigger.click();
+      const dialog = await control('alertdialog',tr('Excluir orçamento?','¿Eliminar presupuesto?','Delete budget?'));
+      await reflow(dialog);
+      ensure((await dialog.innerText()).includes('Moradia'),'Confirmação sem identidade');
+      await focus(button(cancel,dialog));
+      await watch(dialog,invalid ? null : creator);
+      const operation = ['DELETE',`${budgetPath}?id=mb-a`];
+      await button(remove,dialog).click();
+      const pendingFocus = await deletePending(dialog);
+      same(await calls(),[...initial(false),operation],'DELETE mensal pendente');
+      if (invalid) {
+        await reply('write','invalid-json');
+        await toast(tr('Erro ao excluir','Error al eliminar','Error deleting'));
+        await text(uncertain,dialog).waitFor();
+        ensure(await button(remove,dialog).isDisabled(),'DELETE incerto liberado');
+        same(await calls(),[...initial(false),operation],'Releitura automática na falha');
+        await button(check,dialog).click();
+        await text(checked,dialog).waitFor();
+        ensure(await button(remove,dialog).isDisabled(),'Reenvio após conferência');
+        await button(cancel,dialog).click();
+        const point = await closed(dialog,origin,trigger);
+        await ready(false);
+        return {after:point.tag,pendingFocus,trace:await finish(false,[operation,budgetRead])};
+      }
+      if (mode === 'immediate') {
+        await reply('write','ok');
+        const point = await closed(dialog,createBudget,creator);
+        await text(saved,fixture).waitFor();
+        await control('button',`${edit}: Transporte`);
+        await money(budgetTotal(),500);
+        same(await button(origin).count(),0,'Moradia após GET imediato');
+        await focus(creator);
+        ensure(await creator.isEnabled(),'Criador travado após leitura imediata');
+        await finish(false,[operation,budgetRead]);
+        return point.tag;
+      }
+      await setRead('hold');
+      await reply('write','ok');
+      await held('read');
+      const section = fixture.locator('#budget');
+      const point = await closed(dialog,createBudget,creator);
+      ensure(point.reading && !point.loading,'Releitura não preservou última consulta');
+      same(point.categories,['Moradia','Transporte'],'Leitura anterior indisponível');
+      await text(tr('Gravado. Atualizando a lista…','Guardado. Actualizando la lista…','Saved. Updating the list…'),section).waitFor();
+      ensure(await button(origin).isDisabled(),'Ação disponível na atualização');
+      ensure(await creator.evaluate(node => !node.disabled && node.getAttribute('aria-disabled') === 'true'),'Novo limite sem trava focável');
+      for (const key of ['Enter','Space','click']) {
+        if (key === 'click') {
+          await creator.scrollIntoViewIfNeeded();
+          const [x,y] = await creator.evaluate(node => {
+            const r = node.getBoundingClientRect();
+            const x = r.left + r.width/2, y = r.top + r.height/2;
+            if (!node.contains(document.elementFromPoint(x,y))) throw new Error('Novo limite não atingível');
+            return [x,y];
+          });
+          await page.mouse.click(x,y);
+        } else await page.keyboard.press(key);
+        await frame();
+        await focus(creator);
+        same(await page.getByRole('dialog').count(),0,`Criou limite via ${key}`);
+        same(await calls(),[...initial(false),operation,budgetRead],`Tráfego via ${key}`);
+      }
+      await reply('read','ok');
+      await text(saved,section).waitFor();
+      await control('button',`${edit}: Transporte`);
+      same(await button(origin).count(),0,'Moradia ainda presente');
+      await money(budgetTotal(),500);
+      await focus(creator);
+      await focus(await control('button',createBudget));
+      ensure(await creator.isEnabled(),'Criador travado após GET');
+      return {pendingFocus,after:point.tag,remaining:await section.locator('li').count(),trace:await finish(false,[operation,budgetRead])};
+  };
+  await scenario('orcamento/exclusao/fechamento-e-releitura', async () => ({
+    ...await deleteBudget('held'), immediate:await deleteBudget('immediate'),
+  }));
+  await scenario('orcamento/exclusao/invalid-json', () => deleteBudget('invalid-json'));
 
-const digest = (contents) => createHash('sha256').update(contents).digest('hex');
-const baselineContents = {};
-for (const spec of baselineSpecs) {
-  const contents = await readFile(process.env[spec.env], 'utf8');
-  assert.equal(digest(contents), spec.hash, `SHA-256 inválido em ${spec.env} (${spec.file})`);
-  baselineContents[spec.file] = contents;
-}
+  for (const goals of [true,false]) {
+    await scenario(`${goals ? 'metas' : 'orcamento'}/gravacao/confirmada-releitura`, async () => {
+      await start(goals);
+      const {dialog,operation,before} = await prepare(goals,goals ? 'POST' : 'PUT');
+      await watch(dialog);
+      await setRead('fail');
+      await reply('write','ok');
+      const readback = tr('Gravado. Não foi possível atualizar a lista.','Guardado. No se pudo actualizar la lista.','Saved. Could not update the list.');
+      let point;
+      if (goals) {
+        await text(readback,dialog).waitFor();
+        same(await draft(dialog),before,'GET frustrado perdeu rascunho');
+        await focus(button(refresh,dialog));
+        await page.keyboard.press('Escape');
+        point = await closed(dialog,refresh,button(refresh,fixture));
+      } else {
+        point = await closed(dialog,tr('Orçamento mensal','Presupuesto mensual','Monthly budget'),fixture.locator('#budget'));
+        await text(tr('Mostrando a última leitura.','Se muestra la última consulta.','Showing the last available data.'),fixture).waitFor();
+        await money(budgetTotal(),1500);
+      }
+      await text(readback,fixture).waitFor();
+      same(await button(check).count(),0,'Confirmação tratada como incerta');
+      const reads = goals ? goalReads : [budgetRead];
+      same(await calls(),[...initial(goals),operation,...reads],'Consulta frustrada');
+      await setRead('hold');
+      await (await control('button',refresh)).click();
+      await held('read');
+      await reply('read','ok');
+      await text(saved,fixture).waitFor();
+      if (goals) {
+        await control('button',`${more} Rascunho Meta QA`);
+        await focus(button(createGoal));
+      } else {
+        await money(budgetTotal(),1277);
+        ensure(await button(`${edit}: Moradia`).isEnabled(),'Edição bloqueada após recuperação');
+      }
+      return {after:point.tag,records:await fixture.locator('li').count(),trace:await finish(goals,[operation,...reads,...reads])};
+    });
+  }
 
-const dir = await mkdtemp(join(scratch, 'quiet-goals-widgets-'));
-const session = `quiet-goals-widgets-${randomUUID()}`;
-const failures = [];
-let attemptedOpen = false;
-let daemonPid;
-const deadline = Date.now() + 420_000;
-
-async function cli(...args) {
-  const cleanup = ['close', 'list'].includes(args[0]);
-  const timeout = cleanup ? 5000 : Math.min(120_000, deadline - Date.now());
-  assert(timeout > 0, 'Prazo do controlador encerrado');
-  const cmd = Bun.spawn(['playwright-cli', `-s=${session}`, ...args], {
-    cwd: dir, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout,
+  await scenario('orcamento/exclusao/destino-mes-ano', async () => {
+    // O mesmo tracker atravessa as viradas. Daqui em diante apenas o editor
+    // escolhe um período anterior: não navegar de fevereiro de volta a janeiro.
+    const january = tr('Janeiro','Enero','January');
+    const february = tr('Fevereiro','Febrero','February');
+    const monthLabel = tr('Mês','Mes','Month');
+    const yearLabel = tr('Ano','Año','Year');
+    const submit = tr('Criar','Crear','Create');
+    const get = (m,y) => ['GET',`${budgetPath}?month=${m}&year=${y}`];
+    const expected = [];
+    const exactTraffic = async () => same(await calls(),expected,'Tráfego por período');
+    const render = visible => page.evaluate(show => window.qa.mount(false,null,true,show),visible);
+    const advance = async (m,y) => {
+      await page.clock.setFixedTime(new Date(Date.UTC(y,m-1,15,15)));
+      expected.push(get(m,y),['GET','/api/categories']);
+      await render(true);
+      await control('button',`${edit}: ${m === 2 ? 'Transporte' : `Moradia ${String(y).slice(-2)}`}`);
+      await money(budgetTotal(),m === 2 ? 735 : 1000);
+      await exactTraffic();
+    };
+    await page.reload();
+    for (const y of [2025,2026]) {
+      await advance(1,y);
+      const id = `jan-${String(y).slice(-2)}`;
+      const creator = await button(createBudget).elementHandle();
+      await button(`${remove}: Moradia ${String(y).slice(-2)}`).click();
+      const dialog = await control('alertdialog',tr('Excluir orçamento?','¿Eliminar presupuesto?','Delete budget?'));
+      await watch(dialog,y === 2026 ? creator : null);
+      await button(remove,dialog).click();
+      await deletePending(dialog);
+      expected.push(['DELETE',`${budgetPath}?id=${id}`]);
+      await exactTraffic();
+      if (y === 2025) {
+        await reply('write','http-json');
+        await text(uncertain,dialog).waitFor();
+        await button(cancel,dialog).click();
+        await dialog.waitFor({state:'detached'});
+        await page.waitForFunction(() => window.qa.closed?.detached);
+        await control('button',check,fixture);
+      } else {
+        await setRead('fail');
+        await reply('write','ok');
+        expected.push(get(1,y));
+        await closed(dialog,createBudget,creator);
+        await control('button',refresh,fixture);
+        await money(budgetTotal(),1000);
+      }
+      await exactTraffic();
+    }
+    await advance(2,2026);
+    const choose = async (trigger,value) => {
+      await trigger.click();
+      await (await control('option',value)).click();
+      await page.getByRole('listbox').waitFor({state:'detached'});
+      await frame();
+      same(await trigger.innerText(),value,'Seleção não aplicada');
+      await focus(trigger);
+      await exactTraffic();
+    };
+    const begin = async value => {
+      const {dialog,handle} = await open(false,false);
+      const m = field(dialog,monthLabel), y = field(dialog,yearLabel), input = field(dialog,limit);
+      same([await m.innerText(),await y.innerText(),await input.inputValue()],[february,'2026',''],'Nova abertura de fevereiro');
+      await choose(field(dialog,category),'Moradia');
+      await input.fill(value);
+      const create = button(submit,dialog);
+      ensure(await create.isEnabled(),'Cadastro de fevereiro indevidamente bloqueado');
+      return {dialog,handle,m,y,input,create,notice:dialog.locator('p[id$="-destination-deletion"][role="status"]')};
+    };
+    const messages = {
+      readback:tr('A exclusão de Janeiro de 2026 foi confirmada, mas não foi possível atualizar a lista.', 'La eliminación de Enero de 2026 se confirmó, pero no se pudo actualizar la lista.', 'The deletion for January 2026 was confirmed, but the list could not be refreshed.'),
+      refreshing:tr('Atualizando a lista de Janeiro de 2026 após a exclusão.', 'Actualizando la lista de Enero de 2026 tras la eliminación.', 'Refreshing the list for January 2026 after the deletion.'),
+      uncertain:tr('A exclusão de Janeiro de 2025 ainda não foi confirmada.', 'La eliminación de Enero de 2025 aún no se ha confirmado.', 'The deletion for January 2025 has not been confirmed.'),
+      checking:tr('Conferindo a exclusão de Janeiro de 2025…', 'Comprobando la eliminación de Enero de 2025…', 'Checking the deletion for January 2025…'),
+    };
+    const editor = await begin('123');
+    const {dialog,handle,m,y,input,create,notice} = editor;
+    const verify = async status => {
+      await notice.waitFor();
+      same(await notice.innerText(),messages[status],'Motivo da trava');
+      ensure(await create.isDisabled() && await m.isEnabled() && await y.isEnabled() && await button(cancel,dialog).isEnabled(),'Trava de destino incorreta');
+      same(await input.inputValue(),'123','Valor perdido na troca');
+      same(await field(dialog,category).innerText(),'Moradia','Categoria perdida na troca');
+      same(await button(refresh,dialog).count(),Number(status === 'readback'),'Ação de atualização');
+      same(await button(check,dialog).count(),Number(status === 'uncertain'),'Ação de conferência');
+      await reflow(dialog);
+      await exactTraffic();
+    };
+    const recover = async year => {
+      await setRead('hold');
+      await button(year === 2026 ? refresh : check,dialog).click();
+      await held('read');
+      expected.push(get(1,year));
+      await verify(year === 2026 ? 'refreshing' : 'checking');
+      await focus(m);
+    };
+    const rejectRead = async year => {
+      await input.press('Enter');
+      await exactTraffic();
+      await recover(year);
+      await reply('read','fail');
+      await button(year === 2026 ? refresh : check,dialog).waitFor();
+      await verify(year === 2026 ? 'readback' : 'uncertain');
+      await focus(m);
+    };
+    await choose(m,january);
+    await verify('readback');
+    await rejectRead(2026);
+    await recover(2026);
+    await choose(y,'2025');
+    await verify('uncertain');
+    const selectedYear = await y.elementHandle();
+    await reply('read','ok');
+    await frame();
+    await verify('uncertain');
+    await focus(selectedYear);
+    await choose(y,'2026');
+    same(await notice.count(),0,'Janeiro de 2026 deveria estar liberado');
+    ensure(await create.isEnabled(),'GET válido não liberou o destino');
+    await choose(y,'2025');
+    await verify('uncertain');
+    await rejectRead(2025);
+    await recover(2025);
+    await watch(dialog,handle);
+    await button(cancel,dialog).click();
+    await closed(dialog,createBudget,handle);
+    await exactTraffic();
+    const next = await begin('321');
+    const selectedInput = await next.input.elementHandle();
+    await focus(selectedInput);
+    await reply('read','ok');
+    await frame();
+    await focus(selectedInput);
+    same([await next.m.innerText(),await next.y.innerText(),await next.input.inputValue()],[february,'2026','321'],'Resposta antiga alterou nova abertura');
+    await choose(next.m,january);
+    await choose(next.y,'2025');
+    ensure(await next.create.isEnabled() && !await next.notice.count(),'Conferência não liberou janeiro de 2025');
+    await watch(next.dialog,next.handle);
+    await button(cancel,next.dialog).click();
+    await closed(next.dialog,createBudget,next.handle);
+    await money(budgetTotal(),735);
+    await control('button',`${edit}: Transporte`);
+    await render(false);
+    await frame();
+    ensure(!/735|321|123|Moradia/.test(await fixture.innerText()),'Vazamento sob máscara');
+    await render(true);
+    await money(budgetTotal(),735);
+    const civil = await page.evaluate(() => [new Date().getFullYear(),new Date().getMonth()+1]);
+    same(civil,[2026,2],'Período civil mudou');
+    await exactTraffic();
+    same(await page.evaluate(() => Object.keys(window.qa.pending)),[],'Pendências por período');
+    const trace = await calls();
+    return {civil,reads:trace.filter(row => row[0] === 'GET').length,mutations:trace.filter(row => row[0] !== 'GET').length};
   });
-  const [stdout, stderr, exit] = await Promise.all([
-    new Response(cmd.stdout).text(), new Response(cmd.stderr).text(), cmd.exited,
-  ]);
-  assert(exit === 0 && !/^### Error\b/m.test(stdout), `${args[0]} (exit ${exit}): ${stdout}\n${stderr}`);
-  return stdout;
-}
-
-try {
-  assert.equal(JSON.parse(await cli('--version', '--json')).version, '0.1.22', 'Versão do CLI exige revisão de capacidades');
-  assert.match(await cli('open', '--help'), /--idle-timeout/);
-
-  const { default: postcss } = await import('postcss');
-  const { default: tailwindcss } = await import('@tailwindcss/postcss');
-  const cssFile = join(root, 'src/app/globals.css');
-  const { css } = await postcss([tailwindcss({ base: root })]).process(await readFile(cssFile, 'utf8'), { from: cssFile, map: false });
-  assert(css.includes('--ds-focus') && css.includes('.bg-background'), 'CSS compilado sem tokens/utilitários');
-
-  const entry = `import { BudgetGoalsWidget } from ${JSON.stringify(goalsPath)};
-    import { MonthlyBudgetTracker } from ${JSON.stringify(budgetPath)};
-    import { AppIntlProvider } from ${JSON.stringify(join(root, 'src/i18n/provider.tsx'))};
-    import { getMessagesForLocale } from ${JSON.stringify(join(root, 'src/i18n/messages.ts'))};
-    import { createElement } from 'react';
-    import { createRoot } from 'react-dom/client';
-    import { ThemeProvider } from 'next-themes';
-    import { Toaster } from 'sonner';
-    (${installFixture.toString()})(BudgetGoalsWidget, MonthlyBudgetTracker, AppIntlProvider, getMessagesForLocale, createElement, createRoot, ThemeProvider, Toaster);`;
-
-  async function htmlFor(label, useBaseline) {
-    let interceptedGoals = false;
-    let interceptedBudget = false;
-    const bundle = await Bun.build({
-      entrypoints: [source],
-      target: 'browser',
-      format: 'iife',
-      minify: true,
-      define: { 'process.env.NODE_ENV': '"production"' },
-      plugins: [{
-        name: 'fixture-goals-widgets',
-        setup(build) {
-          build.onLoad({ filter: /quiet-goals-widgets\.qa\.mjs$/ }, () => ({ contents: entry, loader: 'ts' }));
-          if (useBaseline) {
-            build.onLoad({ filter: /\/budget-goals\.tsx$/ }, (args) => {
-              if (args.path !== goalsPath) return undefined;
-              interceptedGoals = true;
-              return { contents: baselineContents['budget-goals.tsx'], loader: 'tsx' };
-            });
-            build.onLoad({ filter: /\/monthly-budget-tracker\.tsx$/ }, (args) => {
-              if (args.path !== budgetPath) return undefined;
-              interceptedBudget = true;
-              return { contents: baselineContents['monthly-budget-tracker.tsx'], loader: 'tsx' };
-            });
-          }
-        },
-      }],
-    });
-    assert(bundle.success && bundle.outputs.length === 1, `Bundle incompleto: ${label}`);
-    if (useBaseline) {
-      assert(interceptedGoals, 'Baseline não interceptou budget-goals.tsx');
-      assert(interceptedBudget, 'Baseline não interceptou monthly-budget-tracker.tsx');
-    }
-    const file = join(dir, `${label}.html`);
-    const script = (await bundle.outputs[0].text()).replace(/<\/script/gi, '<\\/script');
-    await writeFile(
-      file,
-      `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><style>${css.replace(/<\/style/gi, '<\\/style')}</style><body class="antialiased bg-background text-foreground"><div id="root"></div><script>${script}</script></body></html>`,
-    );
-    return file;
-  }
-
-  const html = { baseline: await htmlFor('baseline', true), candidate: await htmlFor('candidate', false) };
-  const candidateHashes = {
-    'budget-goals.tsx': digest(await readFile(goalsPath)),
-    'budget-goal-editor.tsx': digest(await readFile(goalEditorPath)),
-    'monthly-budget-tracker.tsx': digest(await readFile(budgetPath)),
-    'monthly-budget-editor.tsx': digest(await readFile(budgetEditorPath)),
-    'finance-dialog-shell.tsx': digest(await readFile(shellPath)),
-  };
-  console.log(JSON.stringify({ session, baseRef, candidateHashes }));
-
-  attemptedOpen = true;
-  const opened = JSON.parse(await cli('open', 'about:blank', '--browser=chrome', '--idle-timeout=120000', '--json'));
-  assert.equal(opened.session, session);
-  assert(Number.isInteger(opened.pid) && opened.pid > 1, 'Daemon sem PID verificável');
-  daemonPid = opened.pid;
-  await cli('snapshot');
-
-  const gaps = [];
-  let count = 0;
-
-  async function runPhase(width, theme, phase, expectedCount) {
-    const observed = {};
-    for (const label of ['baseline', 'candidate']) {
-      const outcome = await cli('run-code', `(page) => (${runCases.toString()})(page, ${JSON.stringify(html[label])}, ${width}, ${JSON.stringify(theme)}, ${JSON.stringify(phase)}, ${JSON.stringify(label)})`);
-      const result = outcome.match(/^### Result\s*\n([^\n]+)/m)?.[1];
-      assert(result, `${label}/${phase}: ausência de resultado do DOM`);
-      observed[label] = JSON.parse(result);
-      assert.equal(observed[label].length, expectedCount, `${label}/${phase}: cenário incompleto (${observed[label].length} vs ${expectedCount})`);
-    }
-
-    count += observed.candidate.length;
-    console.log(JSON.stringify({ session, baseRef, width, theme, phase, scenarios: observed.candidate.length }));
-
-    const isLegacyBudgetHttpDefect = (entry) =>
-      phase === 'budget-writes' && /^orcamento\/gravacao\/(POST|PUT)\/http-json$/.test(entry?.name ?? '');
-    const parityBaseline = observed.baseline.filter((entry) => !isLegacyBudgetHttpDefect(entry));
-    const parityCandidate = observed.candidate.filter((entry) => !isLegacyBudgetHttpDefect(entry));
-    if (!Bun.deepEquals(parityBaseline, parityCandidate)) {
-      const mismatched = parityCandidate
-        .filter((entry, idx) => !Bun.deepEquals(parityBaseline[idx], entry))
-        .map((entry) => entry?.name ?? '?');
-      gaps.push(`${width}/${theme}/${phase}: divergência de paridade (${mismatched.join(', ')})`);
-    }
-
-    for (const entryResult of observed.candidate) {
-      const baseEntry = observed.baseline.find(({ name }) => name === entryResult.name);
-      for (const violation of entryResult.violations) {
-        gaps.push(`${width}/${theme} ${entryResult.name}: ${baseEntry?.violations.includes(violation) ? 'preexistente: ' : ''}${violation}`);
-      }
-    }
-
-    return observed;
-  }
-
-  for (const width of [360, 390, 1440]) {
-    const backgrounds = [];
-    for (const theme of ['light', 'dark']) {
-      const observed = await runPhase(width, theme, 'core', 5);
-      const witness = observed.candidate.find(({ name }) => name === 'testemunha do tema e viewport')?.witness;
-      assert(witness && witness.width === width && witness.theme === theme && !witness.overflow, `Testemunha inválida em ${width}/${theme}`);
-      backgrounds.push(witness.background);
-    }
-    if (backgrounds[0] === backgrounds[1]) gaps.push(`${width}: fundo claro/escuro idêntico`);
-  }
-
-  for (const [width, theme] of [[390, 'light'], [1440, 'dark']]) {
-    await runPhase(width, theme, 'goals-writes', 6);
-    await runPhase(width, theme, 'budget-writes', 6);
-    await runPhase(width, theme, 'deletes', 3);
-  }
-
-  assert.deepEqual(gaps, [], 'Falha no contrato Quiet/paridade');
-  console.log(`${count} cenários pareados; 0 skips.`);
-} catch (error) {
-  failures.push(error);
-} finally {
-  const cleanup = async (label, action) => {
-    try { await action(); } catch (error) { failures.push(new Error(`${label}: ${error.message}`, { cause: error })); }
-  };
-  if (attemptedOpen) {
-    const beforeCleanup = failures.length;
-    await cleanup('close', async () => {
-      const closed = JSON.parse(await cli('close', '--json'));
-      assert.equal(closed.session, session);
-      assert.equal(closed.status, 'closed', 'Fechamento da sessão não comprovado');
-    });
-    await cleanup('list', async () => {
-      const { browsers } = JSON.parse(await cli('list', '--json'));
-      assert(Array.isArray(browsers) && !browsers.some(({ name }) => name === session), 'Sessão ainda ativa');
-    });
-    await cleanup('daemon', async () => {
-      assert(Number.isInteger(daemonPid), 'PID não observado ao abrir');
-      for (let attempt = 0; attempt < 20; attempt++) {
-        try { await access(`/proc/${daemonPid}`); } catch (error) {
-          if (error.code === 'ENOENT') return;
-          throw error;
-        }
-        await delay(50);
-      }
-      throw new Error('Daemon ainda presente');
-    });
-    if (failures.length === beforeCleanup) console.log(`Sessão exclusiva encerrada: ${session}`);
-  }
-  await cleanup('scratch', () => rm(dir, { recursive: true, force: true }));
-}
-
-if (failures.length) throw new AggregateError(failures, 'QA de Metas e Orçamento não concluído');
+} });

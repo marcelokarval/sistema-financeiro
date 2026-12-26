@@ -1,7 +1,7 @@
 {
   "eyebrow": "Movimientos",
   "title": "Categorías",
-  "subtitle": "Organiza tus ingresos y gastos.",
+  "subtitle": "Organiza ingresos, gastos y sus vínculos.",
   "loading": "Cargando categorías…",
   "actions": {
     "newCategory": "Nueva categoría",
@@ -48,9 +48,44 @@
     "editAria": "Editar categoría: {name}",
     "deleteAria": "Eliminar categoría: {name}"
   },
+  "filters": {
+    "search": "Buscar en Categorías",
+    "sort": "Ordenar",
+    "default": "Orden predeterminado",
+    "name": "Nombre",
+    "usage": "Mayor uso",
+    "basis": "Uso = transacciones + compras de todo el historial.",
+    "noResults": "Ninguna categoría coincide con los filtros."
+  },
+  "links": {
+    "category": "Categoría",
+    "action": "Acción",
+    "open": "Vínculos",
+    "openAria": "Vínculos: {name}",
+    "countAria": "{label}: {count} · {name}",
+    "viewTransactions": "Ver transacciones",
+    "viewPurchases": "Ver compras",
+    "edit": "Editar",
+    "close": "Cerrar vínculos",
+    "retry": "Comprobar vínculos",
+    "unknown": "No disponible",
+    "incomplete": "No se pudieron comprobar todos los vínculos. No se puede eliminar la categoría ni cambiar el tipo.",
+    "protected": "Hay vínculos. Ajusta los registros vinculados antes de eliminar la categoría o cambiar el tipo.",
+    "free": "Sin vínculos. Puedes cambiar el tipo o eliminar esta categoría.",
+    "missing": "Categoría no encontrada. Consulta la lista actualizada.",
+    "changed": "La categoría cambió. Revisa los datos actuales antes de continuar.",
+    "transactions": "Transacciones",
+    "purchases": "Compras",
+    "monthlyBudgets": "Límites mensuales",
+    "budgetGoals": "Metas de presupuesto",
+    "recurringTransactions": "Recurrencias",
+    "investments": "Inversiones",
+    "installmentPlans": "Planes de cuotas",
+    "consortiums": "Consorcios"
+  },
   "deleteDialog": {
     "title": "¿Eliminar categoría?",
-    "description": "Esta acción no se puede deshacer. Las transacciones y compras vinculadas perderán la categoría."
+    "description": "La categoría «{name}» no tiene vínculos. Se eliminará de forma permanente. Esta acción no se puede deshacer."
   },
   "editor": {
     "closeLabel": "Cerrar formulario",

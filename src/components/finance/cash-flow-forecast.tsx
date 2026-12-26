@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useQuietRefresh } from '@/hooks/use-quiet-refresh';
 import {
   TrendingUp,
   TrendingDown,
@@ -158,35 +158,9 @@ export function CashFlowForecastTooltip({
 }
 
 // ─── Main Component ────────────────────────────────────────────────
-export function CashFlowForecast({ showValues = true }: { showValues?: boolean } = {}) {
-  const locale = useSafeLocale();
-  const [data, setData] = useState<ForecastData | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const fetchForecast = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await fetch('/api/forecast?months=3');
-      if (res.ok) {
-        const json = await res.json();
-        setData(json);
-      } else {
-        setData(null);
-      }
-    } catch (e) {
-      console.error('Erro ao buscar previsão:', e);
-      setData(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void locale;
-    fetchForecast();
-  }, [fetchForecast, locale]);
-
-  return <CashFlowForecastContent data={data} loading={loading} onRetry={fetchForecast} showValues={showValues} />;
+export function CashFlowForecast({ showValues = true, refreshCounter = 0 }: { showValues?: boolean; refreshCounter?: number } = {}) {
+  const { data, loading, retry } = useQuietRefresh<ForecastData>('/api/forecast?months=3', refreshCounter);
+  return <CashFlowForecastContent data={data} loading={loading} onRetry={retry} showValues={showValues} />;
 }
 
 export function CashFlowForecastContent({

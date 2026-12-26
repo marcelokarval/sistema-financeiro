@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { DashboardContent } from './dashboard-view';
 import type { DashboardData, QueryResult } from './dashboard-query';
 import { currencyFmt } from '@/lib/helpers';
-import { UpcomingBillsPanel } from './upcoming-bills';
+import { AgendaDetails } from './upcoming-bills';
 import { BudgetHeader } from './monthly-budget-tracker';
 import { FinanceRow } from '@/components/shared/finance-row';
 import { FinanceMetric } from '@/components/shared/finance-metric';
@@ -22,6 +22,7 @@ function withPtIntlDispatcher<T>(fn: () => T): T {
   }).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   const previous = internals.H;
   internals.H = {
+    useState: (initial: unknown) => [typeof initial === 'function' ? initial() : initial, () => {}],
     useContext: (ctx: React.Context<unknown>) =>
       ctx === AppIntlBridgeContext
         ? { locale: 'pt', messages: getMessagesForLocale('pt') }
@@ -49,7 +50,8 @@ const data: DashboardData = {
 function renderDashboard(status: 'ready' | 'loading' | 'error', showValues = true, fixture = data, locale: CanonicalLocale = 'pt') {
   const query: QueryResult<DashboardData> = status === 'ready' ? { status, data: fixture } : { status };
   return renderWithIntl(
-    <DashboardContent query={query} showValues={showValues} retry={() => {}}>
+    <DashboardContent query={query} showValues={showValues} retry={() => {}}
+      range={{ from: fixture.monthlyTrend.length > 1 ? '2025-12-01' : '2026-01-01', to: '2026-01-31' }}>
       <p>Widget fornecido pela página</p>
     </DashboardContent>,
     locale,
@@ -58,7 +60,7 @@ function renderDashboard(status: 'ready' | 'loading' | 'error', showValues = tru
 
 test('organiza o saldo dominante, os quatro painéis e o acesso secundário', () => {
   const html = renderDashboard('ready');
-  const labels = ['Saldo em contas', 'Saldo do período', 'Despesas do período', 'Próximos vencimentos', 'Entradas e saídas', 'Atividade recente', 'Orçamento mensal', 'Mais detalhes financeiros', 'Widget fornecido pela página'];
+  const labels = ['Agora', 'Saldo em contas', 'A pagar', 'No período', 'Entradas e saídas', 'Resultado do período', 'Atividade do período', 'Orçamento mensal', 'Ferramentas', 'Mais detalhes financeiros', 'Widget fornecido pela página'];
   expect(html).toContain('Saldo em contas');
   let cursor = -1;
   for (const label of labels) {
@@ -66,11 +68,11 @@ test('organiza o saldo dominante, os quatro painéis e o acesso secundário', ()
     expect(next).toBeGreaterThan(cursor);
     cursor = next;
   }
-  expect(html).toContain(currencyFmt(9876.54));
+  expect(html.replace(/<[^>]*>/g, '').replaceAll(' ', ' ')).toContain('R$ 9.876,54');
   expect(html).toContain(currencyFmt(750));
   expect(html).toContain(currencyFmt(350));
   expect(html).toContain('Posição atual');
-  expect(html).toContain('Agregação mensal');
+  expect(html).toContain('Saldo atual em contas ativas');
   expect(html).toContain('Entrada de teste');
   expect(html).toContain('Compra de teste');
   expect(html).toContain('Item de teste');
@@ -97,7 +99,7 @@ test('não confunde erro, carregamento, listas vazias e totais realmente zerados
   expect(failed).toContain('Widget fornecido pela página');
   const empty = renderDashboard('ready', true, { ...data, totalBalance: 0, monthIncome: 0, monthExpense: 0, accountBalances: [], recentTransactions: [], recentPurchases: [] });
   expect(empty).toContain(currencyFmt(0));
-  expect(empty).toContain('Nenhuma transação no período');
+  expect(empty).toContain('Nenhuma transação ou compra no período');
   expect(empty).toContain('Nenhuma compra no período');
 });
 
@@ -121,9 +123,9 @@ test('restaura os agrupamentos expansíveis com os mesmos totais e critérios do
   const data = { bills: fixture, summary: { thisWeek: { count: 2, amount: 44.25 }, thisMonth: { count: 4, amount: 157.50 }, totalAmount: 247.50 } };
   const refDate = new Date(2026, 0, 15);
   const render = (showValues: boolean, customBills = fixture) => renderToStaticMarkup(
-    <UpcomingBillsPanel
-      query={{ status: 'ready', data: { ...data, bills: customBills } }}
-      refresh={() => {}}
+    <AgendaDetails
+      data={{ ...data, bills: customBills }}
+      navigate={() => {}}
       showValues={showValues}
       referenceDate={refDate}
     />,
@@ -214,21 +216,24 @@ test('encaminha o sinal realtime aos painéis sem remontá-los e limita a remont
     expect(find(first, name)?.key).toBeNull();
     expect(find(second, name)?.key).toBeNull();
   }
-  for (const name of ['FinancialHealthScore', 'FinancialReportsWidget', 'RecurringTransactionsWidget', 'BudgetGoalsWidget']) {
-    expect(find(first, name)?.key).toBe(`${name}-1`);
-    expect(find(second, name)?.key).toBe(`${name}-2`);
-    expect(find(first, name)?.props.showValues).toBe(false);
-    expect(find(second, name)?.props.showValues).toBe(false);
+  for (const name of ['FinancialHealthScore', 'BudgetGoalsWidget']) {
+    expect(find(first, name)).toBeUndefined();
+    expect(find(second, name)).toBeUndefined();
   }
   expect(second.find(({ type }) => type === 'details')?.key).toBeNull();
-  expect(second).toContain(children);
+  expect(second).not.toContain(children);
 
   const visibleNodes = withPtIntlDispatcher(() =>
     visit(DashboardContent({ query: { status: 'ready', data }, showValues: true, retry: () => {}, children, refreshCounter: 1 })),
   );
-  for (const name of ['FinancialHealthScore', 'FinancialReportsWidget', 'RecurringTransactionsWidget', 'BudgetGoalsWidget']) {
+  expect(visibleNodes).toContain(children);
+  for (const name of ['FinancialHealthScore', 'BudgetGoalsWidget']) {
     expect(find(visibleNodes, name)?.props.showValues).toBe(true);
   }
+  expect(find(visibleNodes, 'FinancialHealthScore')?.key).toBe('FinancialHealthScore-1');
+  expect(find(visibleNodes, 'BudgetGoalsWidget')?.key).toBeNull();
+  expect(find(visibleNodes, 'BudgetGoalsWidget')?.props.refreshCounter).toBe(1);
+  for (const name of ['FinancialReportsWidget', 'RecurringTransactionsWidget']) expect(find(visibleNodes, name)).toBeUndefined();
 });
 
 test('page.tsx e dashboard-view.tsx conectam showValues via useAppStore, min-w-0 e refetch por locale', () => {
@@ -242,21 +247,23 @@ test('page.tsx e dashboard-view.tsx conectam showValues via useAppStore, min-w-0
     'SpendingTimeline',
     'SavingsChallenge',
     'ExpenseBreakdown',
-    'BalanceProjection',
-    'FinancialCalendar',
     'NetworthEvolution',
     'DebtOverview',
     'TransactionAnalytics',
     'GoalsDashboard',
-    'ReceiptGenerator',
     'AchievementBadges',
   ]) {
     expect(pageSrc).toMatch(new RegExp(`<${widget}[^>]*showValues=\\{showValues\\}`));
   }
 
+  const summary = renderDashboard('ready');
+  for (const tool of ['reports', 'recurring', 'calendar', 'receipts', 'projection', 'advisor', 'csv']) {
+    expect(summary.split(`data-quiet-focus="summary-${tool}"`)).toHaveLength(2);
+  }
+
   const dashSrc = readFileSync(new URL('./dashboard-view.tsx', import.meta.url), 'utf8');
   expect(dashSrc).toContain('useAppStore((state) => state.showValues)');
-  expect(dashSrc).toContain('useAppStore((state) => state.toggleShowValues)');
+  expect(dashSrc).not.toContain('toggleShowValues');
   expect(dashSrc).toContain('[request, refreshCounter, locale]');
 });
 
@@ -313,8 +320,8 @@ test('atividade recente mantém ícones, tons, sinais e contexto de receitas e d
   };
   const html = renderDashboard('ready', true, fixture);
   for (const [description, icon, tone, amount, metadata] of [
-    ['Salário', 'arrow-up-right', 'positive', '+R$\u00a05.000,00', '12/01/2026'],
-    ['Mercado', 'arrow-down-right', 'danger', '−R$\u00a0250,00', '13/01/2026 · Alimentação'],
+    ['Salário', 'arrow-down-left', 'positive', '+R$\u00a05.000,00', '12/01/2026 · Receita'],
+    ['Mercado', 'arrow-up-right', 'danger', '−R$\u00a0250,00', '13/01/2026 · Despesa · Alimentação'],
   ]) {
     const rows = transactionRows(html, description);
     expect(rows).toHaveLength(1);
@@ -382,8 +389,7 @@ test('FinanceRow e FinanceMetric suportam variantes, semântica, ações opciona
 
   const dashHtml = renderDashboard('ready');
   expect(dashHtml).toMatch(/<dt[^>]*>Saldo em contas<\/dt><dd[^>]*text-4xl sm:text-5xl[^>]*>/);
-  const dashSrc = readFileSync(new URL('./dashboard-view.tsx', import.meta.url), 'utf8');
-  expect(dashSrc).toContain("from '@/components/shared/finance-row'");
+  expect(dashHtml).toContain('quiet-row');
 });
 
 test('renderiza DashboardContent em pt, es e en e oculta dígitos com showValues=false', () => {
@@ -412,12 +418,18 @@ test('#12 e #13: DashboardContent aceita série mensal aparada preservando totai
     ...data,
     monthIncome: 15000,
     monthExpense: 4200,
-    monthlyTrend: [{ month: 'nov. de 26', income: 1100, expense: 350 }],
+    monthlyTrend: [{ month: 'nov. de 26', monthKey: '2026-11', income: 1100, expense: 350 }],
   };
-  const html = renderDashboard('ready', true, trimmedData, 'pt');
+  const html = renderWithIntl(<DashboardContent query={{ status: 'ready', data: trimmedData }}
+    range={{ from: '2000-01-01', to: '2026-11-30' }} showValues retry={() => {}} />, 'pt');
   expect(html).toContain(currencyFmt(10800));
   expect(html).toContain(currencyFmt(4200));
+  expect(html).toContain('Resultado do período');
   expect(html).toContain('Agregação mensal');
+  expect(html).toContain('01/11/2026');
+  expect(html).toContain('Valores por mês');
+  expect(html).toContain('<table');
+  expect(html).not.toContain('<polyline');
 
   const btnRef = React.createRef<HTMLButtonElement>();
   const headerEl = withPtIntlDispatcher(() =>

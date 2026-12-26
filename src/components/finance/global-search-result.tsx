@@ -9,6 +9,9 @@ import {
   CreditCard,
   FileX,
   Loader2,
+  MapPin,
+  PiggyBank,
+  Repeat2,
   Search,
   ShoppingBag,
   Tag,
@@ -19,6 +22,9 @@ import { useSafeTranslations } from '@/i18n/provider';
 import { cn } from '@/lib/utils';
 
 export type SearchResultType =
+  | 'destinations'
+  | 'savings'
+  | 'recurring'
   | 'transactions'
   | 'purchases'
   | 'accounts'
@@ -45,6 +51,9 @@ export interface SearchGroup {
 }
 
 export const searchGroupMeta: Record<string, { title: string; icon: ElementType }> = {
+  destinations: { title: 'Destinos', icon: MapPin },
+  savings: { title: 'Caixinhas', icon: PiggyBank },
+  recurring: { title: 'Recorrências', icon: Repeat2 },
   transactions: { title: 'Transações', icon: ArrowLeftRight },
   purchases: { title: 'Compras', icon: ShoppingBag },
   accounts: { title: 'Contas', icon: Wallet },
@@ -80,15 +89,15 @@ export function GlobalSearchResult({
         data-result-index={index}
         data-active={active ? 'true' : undefined}
         onClick={() => onSelect(result.type, result.id, result.meta)}
-        onMouseEnter={() => onActivate(index)}
-        className="flex w-full min-w-0 items-center gap-2.5 rounded-md border-s-2 border-transparent px-2 py-2 text-left hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ds-focus) data-[active=true]:border-primary data-[active=true]:bg-muted"
+        onFocus={() => onActivate(index)}
+        className="flex min-h-11 w-full min-w-0 items-center gap-3 rounded-(--ds-radius-control) border-s-2 border-transparent px-3 py-2.5 text-left hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ds-focus) data-[active=true]:border-primary data-[active=true]:bg-(--ds-selected)"
       >
         <Icon aria-hidden="true" className={cn('size-4 shrink-0', result.iconTone ?? 'text-muted-foreground')} />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium">{result.label}</p>
-          <p className={cn('truncate text-xs text-muted-foreground', result.type !== 'categories' && 'font-mono tabular-nums')}>
+          <p className="text-sm font-medium wrap-anywhere">{result.label}</p>
+          {result.secondary && <p className={cn('text-xs wrap-anywhere text-muted-foreground', result.type !== 'categories' && 'font-mono tabular-nums')}>
             {result.secondary}
-          </p>
+          </p>}
         </div>
         <ArrowRight aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       </button>

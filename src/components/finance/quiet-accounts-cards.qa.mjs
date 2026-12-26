@@ -1,367 +1,564 @@
-// Run explicitly with Bun --no-env-file. Requires the installed Playwright CLI and Chrome.
-import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+// Executar somente via .zscripts/quiet-qa.py candidate --runner accounts-cards.
+import { runQuiet } from './quiet-qa-support.mjs';
 
-const dir = await mkdtemp(join(tmpdir(), "quiet-accounts-cards-"));
-const session = `quiet-accounts-cards-${process.pid}`;
-const sourceDir = fileURLToPath(new URL(".", import.meta.url));
-const rootDir = fileURLToPath(new URL("../../../", import.meta.url));
+const operations = ['POST lançamento', 'POST transferência', 'POST cartão', 'PUT cartão',
+  'DELETE conta', 'DELETE cartão', 'POST conta', 'PUT conta'];
+const cases = [
+  ...operations.map(op => `${op} 503`),
+  ...['conta', 'cartão'].flatMap(kind => [
+    ...['POST', 'PUT', 'DELETE'].map(method => `${method} ${kind} pendente não duplica`),
+    ...['A', 'B'].flatMap(id => [`PUT ${kind} A→${id} preserva a edição`, `DELETE ${kind} A→${id} preserva a confirmação`]),
+  ]),
+  'Transferência pendente não duplica', 'Transferência tardia preserva formulário reaberto',
+  'Transferência confirmada após cancelar limpa apenas o rascunho enviado', 'Lançamento pendente não duplica',
+  ...['A', 'B'].map(id => `POST lançamento A→${id} preserva rascunho e relê detalhe vigente`),
+  'GET compras A→B: renderização por ID e atraso', 'GET compras: reabertura A ignora sua consulta anterior',
+];
 
-async function cli(...args) {
-  const proc = Bun.spawn(["playwright-cli", `-s=${session}`, ...args], {
-    cwd: dir, stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: 120000,
-  });
-  const [stdout, stderr, exit] = await Promise.all([
-    new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
-  ]);
-  if (exit !== 0 || stdout.includes("### Error")) throw new Error(`${stdout}
-${stderr}`);
-  return stdout;
-}
+const entry = `
+  import { createRoot } from 'react-dom/client';
+  import { FinanceToaster } from './finance-toaster';
+  import { AppIntlProvider } from '@/i18n/provider';
+  import { getMessagesForLocale } from '@/i18n/messages';
+  import { useAppStore } from '@/lib/store';
+  import { AccountsView } from './accounts-view';
+  import { CardsView } from './cards-view';
 
-async function runCases(page, html) {
-  // All navigations are fulfilled locally; anything else is blocked.
-  await page.route("**/*", (route) => route.request().url() === "https://finance-qa.invalid/"
-    ? route.fulfill({ path: html, contentType: "text/html" }) : route.abort());
-  await page.goto("https://finance-qa.invalid/");
-  page.setDefaultTimeout(1500);
-  const failures = [];
-  const button = (name) => page.getByRole("button", { name, exact: true });
-  const field = (id) => page.locator(`#${id}`);
-  const dialog = (role = "dialog") => page.getByRole(role);
-  const ensure = (condition, message) => { if (!condition) throw new Error(message); };
-  const wait = (text) => page.getByText(text, { exact: true }).waitFor({ state: "visible" });
-  const state = () => page.evaluate(() => window.qa.mutations);
-  const checkBody = (actual, expected) => {
-    for (const [key, value] of Object.entries(expected)) {
-      ensure(actual[key] === value, `payload: ${key} deveria ser ${value}, veio ${actual[key]}`);
+  const { locale } = window.quietCell;
+  const qa = window.qa = { gets: [], writes: [], purchases: [], unexpected: [] };
+  const ids = ['a', 'b'];
+  const accounts = ids.map(id => ({ id, name: 'Conta ' + id.toUpperCase(), type: 'CASH',
+    balance: id === 'a' ? 100 : 250, icon: 'wallet', color: '#22c55e', isActive: true }));
+  const cards = ids.map(id => ({ id, name: 'Cartão ' + id.toUpperCase(), type: 'CREDIT', brand: 'VISA',
+    lastFourDigits: id === 'a' ? '1111' : '2222', creditLimit: 1000, currentBalance: 100,
+    color: '#8b5cf6', closingDay: 1, dueDay: 10, flag: '' }));
+  window.fetch = async (url, init) => {
+    const method = init?.method ?? 'GET';
+    if (method !== 'GET') {
+      const write = { method, url, body: JSON.parse(init.body) };
+      qa.writes.push(write);
+      if (!qa.reply) return new Promise((resolve, reject) => {
+        qa.reply = status => {
+          delete qa.reply;
+          write.result = status;
+          if (status === 'transport') reject(new TypeError('Rede indisponível'));
+          else resolve(new Response(null, { status }));
+        };
+      });
+    } else {
+      qa.gets.push(url);
+      if (url === qa.failNext) { delete qa.failNext; return new Response(null, { status: 503 }); }
+      if (url === qa.hold) {
+        delete qa.hold;
+        return new Promise(resolve => {
+          qa.release = () => {
+            delete qa.release;
+            const list = url === '/api/cards' ? cards : accounts;
+            resolve(Response.json(qa.stale ? [] : list));
+          };
+        });
+      }
+      if (url === '/api/accounts') return Response.json(accounts);
+      if (url === '/api/cards') return Response.json(cards);
+      if (url === '/api/categories' || url.startsWith('/api/transactions?from=') ||
+        ids.some(id => url === '/api/transactions?accountId=' + id)) return Response.json([]);
+      if (ids.some(id => url === '/api/purchases?cardId=' + id)) return new Promise(resolve => {
+        const cardId = url.split('=')[1];
+        const request = { cardId, reply: merchant => {
+          delete request.reply;
+          resolve(Response.json([{ id: 'p-' + cardId, cardId, merchant, totalAmount: 2, date: '2026-01-15', items: [] }]));
+        } };
+        qa.purchases.push(request);
+      });
     }
-    ensure(Object.keys(actual).length === Object.keys(expected).length, "payload tem campos inesperados");
+    qa.unexpected.push(method + ' ' + url);
+    throw Error('Requisição inesperada: ' + url);
   };
-  async function scenario(name, view, run) {
+  function Accounts() {
+    const refreshCounter = useAppStore(state => state.refreshVersion);
+    return <AccountsView refreshCounter={refreshCounter} onLaunchClose={() => {}} />;
+  }
+  qa.refresh = () => useAppStore.getState().refresh();
+  qa.mount = card => {
+    useAppStore.getState().setCurrentView(card ? 'cards' : 'accounts');
+    createRoot(document.getElementById('root')).render(
+      <AppIntlProvider locale={locale} messages={getMessagesForLocale(locale)}>
+        {card ? <CardsView /> : <Accounts />}<FinanceToaster />
+      </AppIntlProvider>);
+  };
+`;
+
+await runQuiet({ cases, entry, data: { operations }, run: async (page, { locale, data }, { control, focus: witnessFocus, money, scenario, ensure }) => {
+  const tr = (pt, es, en) => ({ pt, es, en })[locale];
+  const decimal = value => String(value).replace('.', locale === 'en' ? '.' : ',');
+  const text = (value, root = page) => root.getByText(value, { exact: true });
+  const button = (name, root) => control('button', name, root);
+  const field = id => page.locator(`#${id}`);
+  const date = '2026-01-15';
+  const cancel = tr('Cancelar', 'Cancelar', 'Cancel');
+  const remove = tr('Excluir', 'Eliminar', 'Delete');
+  const update = tr('Atualizar', 'Actualizar', 'Update');
+  const transfer = tr('Transferir', 'Transferir', 'Transfer');
+  const newTx = tr('Nova transação', 'Nueva transacción', 'New transaction');
+  const newCard = tr('Novo cartão', 'Nueva tarjeta', 'New card');
+  const newAccount = tr('Nova conta', 'Nueva cuenta', 'New account');
+  const saved = tr('Gravado. Lista atualizada.', 'Guardado. Lista actualizada.', 'Saved. List updated.');
+  const pending = tr('Registrando…', 'Guardando…', 'Saving…');
+  const rejected = tr('Não foi possível gravar. Confira os dados e tente novamente.', 'No se pudo guardar. Revisa los datos e inténtalo de nuevo.', 'Could not save. Check the details and try again.');
+  const uncertain = tr('Não foi possível confirmar a gravação. Confira o registro antes de repetir.', 'No se pudo confirmar la operación. Comprueba el registro antes de repetirla.', 'Could not confirm the operation. Check the record before trying again.');
+  const checked = tr('Lista atualizada. Confira se a operação foi registrada antes de repetir.', 'Lista actualizada. Comprueba si la operación se registró antes de repetirla.', 'List updated. Check whether the operation was recorded before trying again.');
+  const check = tr('Conferir registro', 'Comprobar registro', 'Check record');
+  const accountLabel = tr('Abrir conta', 'Abrir cuenta', 'Open account');
+  const cardLabel = tr('Abrir cartão', 'Abrir tarjeta', 'Open card');
+  const txDescription = 'Lançamento QA';
+  const transferDescription = 'Transferência QA';
+  const cardBody = { name: 'Cartão QA', lastFourDigits: '1234', creditLimit: 1500.25 };
+  const accountBody = { name: 'Conta QA', balance: 10.35 };
+  const txBody = { type: 'EXPENSE', description: txDescription, amount: 7.25, date, categoryId: '', notes: '', accountId: 'a' };
+  const transferBody = { fromAccountId: 'a', toAccountId: 'b', amount: 2.75, date, description: transferDescription };
+  const specs = {
+    'POST lançamento': { url: '/api/transactions', body: txBody, action: tr('Registrar', 'Registrar', 'Record'),
+      title: tr('Nova Transação', 'Nueva Transacción', 'New Transaction'),
+      error: tr('Erro ao registrar transação', 'Error al registrar la transacción', 'Error recording transaction'),
+      success: tr('Transação registrada!', '¡Transacción registrada!', 'Transaction recorded!') },
+    'POST transferência': { url: '/api/transfer', body: transferBody, action: transfer,
+      title: tr('Transferir entre Contas', 'Transferir entre Cuentas', 'Transfer between Accounts'),
+      error: tr('Erro na transferência', 'Error en la transferencia', 'Transfer error'),
+      success: tr('Transferência registrada.', 'Transferencia registrada.', 'Transfer recorded.') },
+    'POST conta': { url: '/api/accounts', action: tr('Criar', 'Crear', 'Create'),
+      body: { ...accountBody, type: 'CASH', color: '#22c55e', icon: 'wallet', isActive: true },
+      title: tr('Nova Conta', 'Nueva Cuenta', 'New Account'),
+      error: tr('Erro ao criar conta', 'Error al crear la cuenta', 'Error creating account'),
+      success: tr('Conta criada!', '¡Cuenta creada!', 'Account created!') },
+    'PUT conta': { url: '/api/accounts', action: update, body: { id: 'a', ...accountBody },
+      title: tr('Editar Conta', 'Editar Cuenta', 'Edit Account'),
+      error: tr('Erro ao atualizar conta', 'Error al actualizar la cuenta', 'Error updating account'),
+      success: tr('Conta atualizada!', '¡Cuenta actualizada!', 'Account updated!') },
+    'DELETE conta': { url: '/api/accounts', action: remove, body: { id: 'a' },
+      title: tr('Excluir conta?', '¿Eliminar cuenta?', 'Delete account?'),
+      error: tr('Erro ao excluir conta', 'Error al eliminar la cuenta', 'Error deleting account'),
+      success: tr('Conta excluída!', '¡Cuenta eliminada!', 'Account deleted!') },
+    'POST cartão': { url: '/api/cards', action: tr('Adicionar', 'Agregar', 'Add'),
+      body: { ...cardBody, type: 'CREDIT', brand: 'VISA', currentBalance: 0, closingDay: 1, dueDay: 10, color: '#8b5cf6', flag: '' },
+      title: tr('Novo Cartão', 'Nueva Tarjeta', 'New Card'),
+      error: tr('Erro ao salvar cartão', 'Error al guardar la tarjeta', 'Error saving card'),
+      success: tr('Cartão adicionado!', '¡Tarjeta añadida!', 'Card added!') },
+    'PUT cartão': { url: '/api/cards', action: update, body: { id: 'a', ...cardBody },
+      title: tr('Editar Cartão', 'Editar Tarjeta', 'Edit Card'),
+      error: tr('Erro ao salvar cartão', 'Error al guardar la tarjeta', 'Error saving card'),
+      success: tr('Cartão atualizado!', '¡Tarjeta actualizada!', 'Card updated!') },
+    'DELETE cartão': { url: '/api/cards', action: remove, body: { id: 'a' },
+      title: tr('Excluir cartão?', '¿Eliminar tarjeta?', 'Delete card?'),
+      error: tr('Erro ao excluir cartão', 'Error al eliminar la tarjeta', 'Error deleting card'),
+      success: tr('Cartão excluído!', '¡Tarjeta eliminada!', 'Card deleted!') },
+  };
+  const state = () => page.evaluate(() => {
+    const { gets, writes, reply, unexpected, purchases, release } = window.qa;
+    return { gets, writes, waiting: !!reply, heldRead: !!release, extra: unexpected, outstanding: purchases.filter(p => p.reply).length };
+  });
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  async function focus(target) {
+    // O retorno de foco do Radix acontece depois da remoção do Portal.
+    try {
+      await target.and(page.locator(':focus')).waitFor({ state: 'attached' });
+      await witnessFocus(target);
+    } catch (error) {
+      const active = await page.evaluate(() => document.activeElement.outerHTML.slice(0, 240));
+      throw Error(`Foco esperado em ${target}; ativo ${active}; ${JSON.stringify(await state())}; ${error.message}`);
+    }
+  }
+  const fit = async () => ensure(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Overflow horizontal');
+  async function reset(card) {
     await page.reload();
-    await page.evaluate((kind) => window.qa.mount(kind), view);
-    try { await run(); } catch (e) { failures.push(`${name}: ${e.message}`); }
+    await page.evaluate(value => window.qa.mount(value), card);
+    await control('heading', card ? tr('Cartões', 'Tarjetas', 'Cards') : tr('Contas', 'Cuentas', 'Accounts'));
+    const a = await button(card ? `${cardLabel} Cartão A` : `${accountLabel} Conta A`);
+    const row = a.locator('xpath=ancestor::tr');
+    await money(row.locator(card ? 'td:nth-child(3) .quiet-amount' : '.quiet-amount'), 100);
+    await fit();
   }
-  async function rejectAndRetry({ method, url, action, body, error, success, draft, role }) {
-    const before = await page.evaluate(() => window.qa.gets.length);
-    await dialog(role).getByRole("button", { name: action, exact: true }).click();
-    let calls = await state();
-    ensure(calls.length === 1 && calls[0].url === url && calls[0].method === method, "mutação incorreta");
-    checkBody(calls[0].body, body);
-    const feedback = page.locator("[data-sonner-toast]").first();
-    await feedback.waitFor();
-    const actual = { feedback: await feedback.innerText(), open: await dialog(role).isVisible() };
-    ensure(actual.feedback === error && actual.open, `HTTP 503: ${JSON.stringify(actual)}`);
-    ensure(await feedback.getAttribute("data-type") === "error", "feedback não é de erro");
-    if (draft) ensure(await field(draft[0]).inputValue() === draft[1], "rascunho perdido");
-    ensure(await page.evaluate(() => window.qa.gets.length) === before, "HTTP 503 disparou recarga");
-    await page.evaluate(() => { window.qa.ok = true; });
-    await dialog(role).getByRole("button", { name: action, exact: true }).click();
-    await wait(success);
-    await dialog(role).waitFor({ state: "hidden" });
-    calls = await state();
-    ensure(calls.length === 2 && calls[1].url === url && calls[1].method === method, "retry incorreto");
-    checkBody(calls[1].body, body);
-  }
-
-  await scenario("POST lançamento 503", "accounts", async () => {
-    await button("Abrir conta Conta A").click();
-    await button("Nova transação").click();
-    await field("tx-description").fill("Lançamento QA");
-    await field("tx-amount").fill("7.25");
-    await field("tx-date").fill("2026-01-15");
-    await rejectAndRetry({ method: "POST", url: "/api/transactions", action: "Registrar",
-      body: { type: "EXPENSE", description: "Lançamento QA", amount: 7.25, date: "2026-01-15",
-        categoryId: "", notes: "", accountId: "a" }, error: "Erro ao registrar transação",
-      success: "Transação registrada!", draft: ["tx-description", "Lançamento QA"] });
-  });
-
-  for (const method of ["POST", "PUT"]) {
-    const edit = method === "PUT";
-    await scenario(`${method} cartão 503`, "cards", async () => {
-      await button(edit ? "Editar cartão Cartão A" : "Novo cartão").click();
-      await field("card-name").fill("Cartão QA");
-      await field("card-digits").fill("1234");
-      await field("card-limit").fill("1500.25");
-      await rejectAndRetry({ method, url: "/api/cards", action: edit ? "Atualizar" : "Adicionar",
-        body: { ...(edit ? { id: "a" } : {}), name: "Cartão QA", type: "CREDIT", brand: "VISA",
-          lastFourDigits: "1234", creditLimit: 1500.25, closingDay: 1, dueDay: 10, color: "#8b5cf6", flag: "" },
-        error: "Erro ao salvar cartão", success: edit ? "Cartão atualizado!" : "Cartão adicionado!",
-        draft: ["card-name", "Cartão QA"] });
-    });
-    await scenario(`${method} conta 503`, "accounts", async () => {
-      await button(edit ? "Editar conta Conta A" : "Nova conta").click();
-      await field("account-name").fill("Conta QA");
-      await field("account-balance").fill("10.35");
-      await rejectAndRetry({ method, url: "/api/accounts", action: edit ? "Atualizar" : "Criar",
-        body: { ...(edit ? { id: "a" } : {}), name: "Conta QA", type: "CASH",
-          balance: 10.35, color: "#22c55e", icon: "wallet" },
-        error: edit ? "Erro ao atualizar conta" : "Erro ao criar conta",
-        success: edit ? "Conta atualizada!" : "Conta criada!", draft: ["account-name", "Conta QA"] });
-    });
-  }
-
-  for (const [view, type, label, success] of [
-    ["accounts", "conta", "Conta", "Conta excluída!"], ["cards", "cartão", "Cartão", "Cartão excluído!"],
-  ]) {
-    await scenario(`DELETE ${type} 503`, view, async () => {
-      await button(`Excluir ${type} ${label} A`).click();
-      await rejectAndRetry({ method: "DELETE", url: `/api/${view}`, action: "Excluir",
-        body: { id: "a" }, error: `Erro ao excluir ${type}`, success, role: "alertdialog" });
-    });
-  }
-
-  await scenario("POST transferência 503", "accounts", async () => {
-    await button("Transferir").click();
-    await field("transfer-from").click();
-    await page.getByRole("option", { name: /Conta A/ }).click();
-    await field("transfer-to").click();
-    await page.getByRole("option", { name: /Conta B/ }).click();
-    await field("transfer-amount").fill("2.75");
-    await field("transfer-date").fill("2026-01-15");
-    await field("transfer-description").fill("Transferência QA");
-    await rejectAndRetry({ method: "POST", url: "/api/transfer", action: "Transferir",
-      body: { fromAccountId: "a", toAccountId: "b", amount: 2.75, date: "2026-01-15",
-        description: "Transferência QA" }, error: "Erro na transferência",
-      success: "Transferência realizada com sucesso!", draft: ["transfer-amount", "2.75"] });
-  });
-
-  async function fillTransfer(amount) {
-    await button("Transferir").click();
-    for (const [id, account] of [["transfer-from", /Conta A/], ["transfer-to", /Conta B/]]) {
-      await field(id).click();
-      await page.getByRole("option", { name: account }).click();
+  async function originFor(kind, method, id) {
+    if (kind === 'transferência') return button(transfer);
+    if (kind === 'lançamento') {
+      const account = await button(`${accountLabel} Conta ${id}`);
+      ensure(await account.getAttribute('data-account-detail') === id.toLowerCase(), 'Conta trocada');
+      await account.click();
+      const h = await control('heading', tr('Extrato', 'Extracto', 'Statement'));
+      await focus(h);
+      await text(`Conta ${id} · ${tr('Dinheiro · Ativa', 'Efectivo · Activa', 'Cash · Active')}`, page.locator('header.quiet-heading')).waitFor();
+      return button(newTx);
     }
-    await field("transfer-amount").fill(amount);
+    const card = kind === 'cartão';
+    if (method === 'POST') return button(card ? newCard : newAccount);
+    const name = `${card ? 'Cartão' : 'Conta'} ${id}`;
+    const row = page.locator('tbody tr').filter({ has: page.locator(`[data-${card ? 'card' : 'account'}-detail="${id.toLowerCase()}"]`) });
+    if (card) {
+      const menu = row.locator(`summary[aria-label="${tr('Mais ações de', 'Más acciones de', 'More actions for')} ${name}"]`);
+      if (!await menu.evaluate(el => el.parentElement.open)) await menu.click();
+    }
+    const verb = method === 'DELETE' ? remove : tr('Editar', 'Editar', 'Edit');
+    return button(`${verb} ${card ? tr('cartão', 'tarjeta', 'card') : tr('conta', 'cuenta', 'account')} ${name}`, row);
   }
-  async function openTransaction(account, description) {
-    await button(`Abrir conta Conta ${account}`).click();
-    await button("Nova transação").click();
-    await field("tx-description").fill(description);
-    await field("tx-amount").fill("3.25");
+  async function open(op, id = 'A', draft = {}) {
+    const before = await state();
+    const [method, kind] = op.split(' ');
+    const spec = specs[op];
+    const origin = await originFor(kind, method, id);
+    await origin.evaluate(node => { window.qa.trigger = node; });
+    await origin.click();
+    const deleting = method === 'DELETE';
+    const card = kind === 'cartão';
+    const dialog = await control(deleting ? 'alertdialog' : 'dialog', spec.title);
+    await trackClose(dialog);
+    const body = { ...spec.body, ...draft };
+    const fields = {};
+    if (deleting) {
+      const name = `${card ? 'Cartão' : 'Conta'} ${id}`;
+      ensure((await dialog.innerText()).includes(name), `Confirmação incorreta: ${name}`);
+    } else if (kind === 'lançamento') {
+      Object.assign(fields, { 'tx-description': body.description, 'tx-amount': decimal(body.amount), 'tx-date': date });
+    } else if (kind === 'transferência') {
+      await selectPair();
+      Object.assign(fields, { 'transfer-amount': decimal(body.amount), 'transfer-date': date, 'transfer-description': body.description });
+    } else if (card) {
+      Object.assign(fields, { 'card-name': body.name, 'card-digits': body.lastFourDigits, 'card-limit': decimal(body.creditLimit) });
+    } else Object.assign(fields, { 'account-name': body.name, 'account-balance': decimal(body.balance) });
+    for (const [key, value] of Object.entries(fields)) await field(key).fill(value);
+    await fit();
+    const initial = await state();
+    ensure(same(initial.writes, before.writes), 'Escrita ao abrir');
+    return { ...spec, method, kind, card, deleting, origin, dialog, fields, body, initial, id };
   }
-  const hold = () => page.evaluate(() => { window.qa.hold = true; });
-  const respond = (status = 200, index = 0) => page.evaluate(([status, index]) => {
-    window.qa.replies[index](new Response(null, { status }));
-  }, [status, index]);
-  const action = (label, role) => dialog(role).getByRole("button", { name: label, exact: true });
-  const cancel = async (role) => {
-    await action("Cancelar", role).click();
-    await dialog(role).waitFor({ state: "hidden" });
-  };
-  const checkFocus = async (locator) => {
-    ensure(await locator.evaluate((el) => el === document.activeElement), "foco não voltou à origem");
-  };
-  const checkNoDuplicate = async (label, role) => {
-    await hold();
-    // Two synchronous clicks also exercise the gap before React commits its pending state.
-    await action(label, role).evaluate((el) => { el.click(); el.click(); });
-    const calls = await state();
-    ensure(calls.length === 1, `${calls.length} envios enquanto pendente`);
-  };
-  for (const [view, type, label, fieldId, createAction] of [
-    ["accounts", "conta", "Conta", "account-name", "Criar"],
-    ["cards", "cartão", "Cartão", "card-name", "Adicionar"],
-  ]) {
-    const edit = (id) => button(`Editar ${type} ${label} ${id}`);
-    const remove = (id) => button(`Excluir ${type} ${label} ${id}`);
-    await scenario(`POST ${type} pendente não duplica`, view, async () => {
-      await button(type === "conta" ? "Nova conta" : "Novo cartão").click();
-      await field(fieldId).fill("Rascunho");
-      if (type === "cartão") await field("card-digits").fill("1234");
-      await checkNoDuplicate(createAction);
+  async function trackClose(dialog) {
+    await dialog.evaluate(portal => {
+      const qa = window.qa;
+      const trigger = qa.trigger;
+      qa.closed = null;
+      portal.addEventListener('focusScope.autoFocusOnUnmount', () => queueMicrotask(() => {
+        qa.closed = { portal: portal.isConnected, sameNode: trigger.isConnected && document.activeElement === trigger,
+          connected: trigger.isConnected, disabled: trigger.disabled,
+          tag: document.activeElement.localName, held: !!qa.release };
+      }), { once: true });
     });
-    await scenario(`PUT ${type} pendente não duplica`, view, async () => {
-      await edit("A").click();
-      await field(fieldId).fill("Rascunho");
-      await checkNoDuplicate("Atualizar");
-    });
-    await scenario(`DELETE ${type} pendente não duplica`, view, async () => {
-      await remove("A").click();
-      await checkNoDuplicate("Excluir", "alertdialog");
-    });
-    for (const target of ["A", "B"]) {
-      await scenario(`PUT ${type} A→${target} preserva a edição`, view, async () => {
-        await hold();
-        await edit("A").click();
-        await field(fieldId).fill("Rascunho anterior");
-        await action("Atualizar").click();
-        await cancel();
-        await checkFocus(edit("A"));
-        await edit(target).click();
-        await field(fieldId).fill("Rascunho vigente");
-        await respond();
-        await wait(`${label} atualizad${type === "conta" ? "a" : "o"}!`);
-        ensure(await dialog().isVisible() && await field(fieldId).inputValue() === "Rascunho vigente", "a resposta antiga fechou ou sobrescreveu a edição");
-        ensure(await page.evaluate((url) => window.qa.gets.filter((get) => get === url).length === 2, `/api/${view}`), "lista não foi relida após confirmação antiga");
-        await cancel();
-        await checkFocus(edit(target));
-      });
-      await scenario(`DELETE ${type} A→${target} preserva a confirmação`, view, async () => {
-        await hold();
-        await remove("A").click();
-        await action("Excluir", "alertdialog").click();
-        await cancel("alertdialog");
-        await checkFocus(remove("A"));
-        await remove(target).click();
-        await respond(204);
-        await wait(`${label} excluíd${type === "conta" ? "a" : "o"}!`);
-        ensure(await dialog("alertdialog").isVisible(), "a resposta antiga fechou a confirmação reaberta");
-        await cancel("alertdialog");
-        await checkFocus(remove(target));
-      });
+  }
+  async function selectPair() {
+    for (const [key, name, balance] of [['from', 'Conta A', 100], ['to', 'Conta B', 250]]) {
+      const select = field(`transfer-${key}`);
+      await select.click();
+      const option = page.getByRole('option').filter({ has: text(name) });
+      await money(option.locator('.whitespace-nowrap'), balance);
+      await option.click();
+      await text(name, select).waitFor();
     }
   }
-  await scenario("Transferência pendente não duplica", "accounts", async () => {
-    await fillTransfer("1.25");
-    await checkNoDuplicate("Transferir");
-  });
-  await scenario("Transferência tardia preserva formulário reaberto", "accounts", async () => {
-    await hold();
-    await fillTransfer("1.25");
-    await action("Transferir").click();
-    await cancel();
-    await checkFocus(button("Transferir"));
-    await button("Transferir").click();
-    await field("transfer-amount").fill("2.75");
-    await respond();
-    await wait("Transferência realizada com sucesso!");
-    ensure(await dialog().isVisible() && await field("transfer-amount").inputValue() === "2.75", "a resposta antiga fechou ou limpou a transferência");
-    await cancel();
-    await checkFocus(button("Transferir"));
-  });
-  await scenario("Transferência confirmada após cancelar limpa apenas o rascunho enviado", "accounts", async () => {
-    await hold();
-    await fillTransfer("1.25");
-    await action("Transferir").click();
-    await cancel();
-    await respond();
-    await wait("Transferência realizada com sucesso!");
-    await button("Transferir").click();
-    ensure(await field("transfer-amount").inputValue() === "", "a próxima abertura recuperou o rascunho já confirmado");
-  });
-  await scenario("Lançamento pendente não duplica", "accounts", async () => {
-    await openTransaction("A", "Lançamento anterior");
-    await checkNoDuplicate("Registrar");
-  });
-  for (const target of ["A", "B"]) {
-    await scenario(`POST lançamento A→${target} preserva rascunho e relê detalhe vigente`, "accounts", async () => {
-      await hold();
-      await openTransaction("A", "Lançamento anterior");
-      await action("Registrar").click();
-      await cancel();
-      await checkFocus(button("Nova transação"));
-      await button("Voltar para contas").click();
-      await openTransaction(target, "Lançamento vigente");
-      const before = await page.evaluate(() => window.qa.gets.length);
-      await respond();
-      await wait("Transação registrada!");
-      ensure(await dialog().isVisible() && await field("tx-description").inputValue() === "Lançamento vigente", "a resposta antiga fechou ou limpou o rascunho");
-      const reread = await page.evaluate((index) => window.qa.gets.slice(index).filter((url) => url.includes("?accountId=")), before);
-      ensure(JSON.stringify(reread) === JSON.stringify([`/api/transactions?accountId=${target.toLowerCase()}`]), `releitura incorreta do detalhe: ${reread}`);
-      await cancel();
-      await checkFocus(button("Nova transação"));
-    });
+  async function assertDraft(ctx) {
+    ensure(await ctx.dialog.isVisible(), 'Diálogo fechado sem confirmação');
+    for (const [key, value] of Object.entries(ctx.fields)) ensure(await field(key).inputValue() === value, `Perda do campo ${key}`);
+    if (ctx.deleting) ensure((await ctx.dialog.innerText()).includes(`${ctx.card ? 'Cartão' : 'Conta'} ${ctx.id}`), 'Confirmação perdeu o registro');
+    if (ctx.kind === 'transferência') {
+      await text('Conta A', field('transfer-from')).waitFor();
+      await text('Conta B', field('transfer-to')).waitFor();
+    }
+    await fit();
   }
+  async function checkCalls(ctx, count, reads = 0, target = 'a') {
+    const actual = await state();
+    const { writes, gets, extra } = actual;
+    ensure(writes.length === count && !extra.length, `Contagem inválida: ${JSON.stringify(actual)}`);
+    for (const [index, write] of writes.entries()) {
+      const body = index === 0 && ctx.refused ? ctx.refused : ctx.body;
+      ensure(write.url === ctx.url && write.method === ctx.method &&
+        same(Object.keys(write.body).sort(), Object.keys(body).sort()) &&
+        Object.entries(body).every(([key, value]) => write.body[key] === value), `Payload: ${JSON.stringify(write)} ≠ ${JSON.stringify(body)}`);
+    }
+    const month = ctx.initial.gets.find(url => url.startsWith('/api/transactions?from='));
+    const cycle = ctx.card ? ['/api/cards'] : ['/api/accounts', month];
+    if (ctx.kind === 'lançamento') cycle.push(`/api/transactions?accountId=${target}`);
+    const expected = [...ctx.initial.gets, ...Array.from({ length: reads }, () => cycle).flat()];
+    ensure(same(gets, expected), `Releitura: ${JSON.stringify(gets)} ≠ ${JSON.stringify(expected)}`);
+    return actual;
+  }
+  const respond = (result, failNext) => page.evaluate(([code, failed]) => {
+    window.qa.failNext = failed;
+    window.qa.reply(code);
+  }, [result, failNext]);
+  async function submit(ctx, double = false, count = 1) {
+    const send = await button(ctx.action, ctx.dialog);
+    ensure(await send.isEnabled(), `Envio indisponível: ${ctx.action}`);
+    if (double) await send.evaluate(el => { el.click(); el.click(); });
+    else await send.click();
+    const status = text(pending, ctx.dialog);
+    await status.waitFor();
+    await focus(status);
+    ensure(await ctx.dialog.evaluate(d => d.querySelector('[data-slot$="-footer"]').inert), 'Rodapé ativo durante o envio');
+    await assertDraft(ctx);
+    const actual = await checkCalls(ctx, count);
+    ensure(actual.waiting, 'Escrita não ficou retida');
+    return actual.writes.length;
+  }
+  const localEntry = ctx => ctx.kind === 'transferência' || ctx.kind === 'lançamento';
+  async function closed(ctx) {
+    await ctx.dialog.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => !!window.qa.closed);
+    const point = await page.evaluate(() => window.qa.closed);
+    if (point.portal || ['body', 'html'].includes(point.tag)) {
+      // A captura de fechamento é obrigatória. Registrar também o estado
+      // terminal para distinguir um intervalo transitório de perda persistente.
+      const after = await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const el = window.qa.trigger;
+        return { tag: document.activeElement.localName, sameNode: el === document.activeElement,
+          connected: el.isConnected, disabled: el.disabled, name: el.getAttribute('aria-label'),
+          notice: document.querySelector('.quiet-feedback [role="status"]')?.innerText };
+      });
+      throw Error(`Perda de foco no fechamento: ${JSON.stringify({ point, after, ...await state() })}`);
+    }
+    return point;
+  }
+  async function complete(ctx, count = 1, retryRead = false, held = false) {
+    if (held) await page.evaluate(() => { window.qa.hold = '/api/accounts'; });
+    await respond(204, retryRead ? '/api/accounts' : null);
+    await text(ctx.success, page.locator('[data-sonner-toast][data-type="success"]')).waitFor();
+    const point = await closed(ctx);
+    if (localEntry(ctx)) ensure(point.sameNode && point.held === held, `Origem incorreta ao fechar: ${JSON.stringify(point)}`);
+    if (held) {
+      await focus(ctx.origin);
+      ensure(await ctx.origin.getAttribute('aria-disabled') === 'true', 'Reativação durante o GET');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Space');
+      ensure(!await ctx.dialog.isVisible(), 'Reabertura durante o GET');
+      await checkCalls(ctx, count, 1);
+      await page.evaluate(() => window.qa.release());
+    }
+    if (retryRead) {
+      await text(tr('Gravado. Não foi possível atualizar a lista.', 'Guardado. No se pudo actualizar la lista.', 'Saved. Could not update the list.')).waitFor();
+      await checkCalls(ctx, count, 1);
+      const retry = await button(tr('Atualizar lista', 'Actualizar lista', 'Refresh list'));
+      ensure(await ctx.origin.isDisabled(), 'Reenvio disponível sem recuperar a lista');
+      await retry.click();
+    }
+    await text(saved).waitFor();
+    const state = await checkCalls(ctx, count, retryRead ? 2 : 1);
+    ensure(!state.waiting && !state.heldRead, 'Confirmação não resolvida');
+    if (!retryRead) await focus(ctx.deleting ? await button(ctx.card ? newCard : newAccount) : ctx.origin);
+    if (localEntry(ctx) && !retryRead) ensure(await ctx.origin.evaluate(node => node === window.qa.trigger && node.isConnected && node === document.activeElement), 'Origem substituída após GET');
+    return { ...state, point };
+  }
+  async function inconclusive(ctx, code) {
+    await submit(ctx);
+    await respond(code);
+    await text(uncertain, ctx.dialog).waitFor();
+    await assertDraft(ctx);
+    const action = ctx.dialog.getByRole('button', { name: ctx.action, exact: true });
+    ensure(ctx.card ? await action.isDisabled() : await action.count() === 0, 'Reenvio liberado antes de conferir');
+    ensure(await page.locator('[data-sonner-toast]').count() === 0, 'Toast conclusivo indevido');
+    await checkCalls(ctx, 1);
+    await (await button(check, ctx.dialog)).click();
+    await text(checked).waitFor();
+    if (ctx.card) {
+      await assertDraft(ctx);
+      ensure(await action.isDisabled(), 'Mesmo envio liberado após conferência');
+      await (await button(cancel, ctx.dialog)).click();
+    }
+    await ctx.dialog.waitFor({ state: 'detached' });
+    await focus(ctx.origin);
+    const result = await checkCalls(ctx, 1, 1);
+    ensure(!result.waiting && result.writes[0].result === code, 'Resposta não processada');
+    return result;
+  }
+  async function refusal(ctx, correct = false) {
+    await submit(ctx);
+    await respond(422);
+    const alert = text(rejected, ctx.dialog);
+    await alert.waitFor();
+    await focus(alert);
+    await text(ctx.error, page.locator('[data-sonner-toast][data-type="error"]')).waitFor();
+    await checkCalls(ctx, 1);
+    await assertDraft(ctx);
+    ensure(await (await button(ctx.action, ctx.dialog)).isEnabled(), '422 reteve a trava');
+    if (correct) {
+      const key = ctx.kind === 'lançamento' ? 'tx-description' : 'transfer-description';
+      ctx.refused = ctx.body;
+      ctx.body = { ...ctx.body, description: 'Correção QA' };
+      ctx.fields[key] = 'Correção QA';
+      await field(key).fill('Correção QA');
+    }
+    await submit(ctx, false, 2);
+    return complete(ctx, 2, false, correct);
+  }
+  for (const op of data.operations) await scenario(`${op} 503`, async () => {
+    const start = async () => { await reset(op.endsWith('cartão')); return open(op); };
+    const outcomes = { uncertain503: await inconclusive(await start(), 503), refusal422: await refusal(await start()) };
+    if (op === 'POST lançamento' || op === 'POST transferência') outcomes.corrected422 = await refusal(await start(), true);
+    if (op === 'POST transferência') {
+      outcomes.transport = await inconclusive(await start(), 'transport');
+      outcomes.accepted202 = await inconclusive(await start(), 202);
+      const ctx = await start();
+      await field('transfer-amount').fill(decimal(100.01));
+      await text(tr('Saldo insuficiente na conta de origem.', 'Saldo insuficiente en la cuenta de origen.', 'Insufficient funds in the source account.'), ctx.dialog).waitFor();
+      ensure(await (await button(transfer, ctx.dialog)).isDisabled(), 'Saldo insuficiente não bloqueou');
+      await checkCalls(ctx, 0);
+      await field('transfer-amount').fill(decimal(2.75));
+      for (const [account, amount] of [['Conta A', 97.25], ['Conta B', 252.75]]) {
+        await money(ctx.dialog.locator('dl > div').filter({ has: text(account) }).locator('dd span:last-child'), amount);
+      }
+      await submit(ctx);
+      outcomes.readFailure = await complete(ctx, 1, true);
+    }
+    return outcomes;
+  });
 
   async function openCard(id, index) {
-    await button(`Abrir cartão Cartão ${id.toUpperCase()}`).click();
-    await page.waitForFunction(([id, index]) => window.qa.pending[index]?.id === id, [id, index]);
+    const origin = await button(`${cardLabel} Cartão ${id.toUpperCase()}`);
+    ensure(await origin.getAttribute('data-card-detail') === id, `Cartão incorreto: ${id}`);
+    await origin.click();
+    await page.waitForFunction(([key, i]) => window.qa.purchases[i]?.cardId === key, [id, index]);
+    const back = await button(tr('Voltar para cartões', 'Volver a tarjetas', 'Back to cards'));
+    await focus(back);
+    return async () => { await back.click(); await focus(origin); };
   }
-  async function reply(index, merchant) {
-    await page.evaluate(async ([index, merchant]) => {
-      window.qa.reply(index, merchant);
-      await new Promise(requestAnimationFrame);
-      await new Promise(requestAnimationFrame);
+  async function purchase(index, merchant) {
+    await page.evaluate(async ([i, name]) => {
+      window.qa.purchases[i].reply(name);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }, [index, merchant]);
   }
-  const back = () => button("Voltar para cartões").click();
-  const absent = async (text) => ensure(!(await page.getByText(text, { exact: true }).isVisible()), `compra indevida visível: ${text}`);
-
-  await scenario("GET compras A→B: renderização por ID e atraso", "cards", async () => {
-    await openCard("a", 0);
-    await reply(0, "Compra A anterior");
-    await wait("Compra A anterior");
+  async function verifyPurchases(ids, current, stale) {
+    await text(current).waitFor();
+    ensure(!await text(stale).isVisible(), `Compra antiga: ${stale}`);
+    const result = await state();
+    ensure(!result.outstanding && !result.extra.length && !result.writes.length &&
+      same(result.gets, ['/api/cards', ...ids.map(id => `/api/purchases?cardId=${id}`)]), JSON.stringify(result));
+    return { ...result, merchant: await text(current).innerText() };
+  }
+  await scenario('GET compras A→B: renderização por ID e atraso', async () => {
+    await reset(true);
+    const back = await openCard('a', 0);
+    await purchase(0, 'Compra A anterior');
+    await text('Compra A anterior').waitFor();
     await back();
-    await openCard("a", 1);
-    await back();
-    await openCard("b", 2);
-    const leakedBeforeReply = await page.getByText("Compra A anterior", { exact: true }).isVisible();
-    await reply(2, "Compra B vigente");
-    await wait("Compra B vigente");
-    await reply(1, "Compra A atrasada");
-    await absent("Compra A atrasada");
-    await wait("Compra B vigente");
-    ensure(!leakedBeforeReply, "compras de A ficaram visíveis em B antes da resposta");
+    await (await openCard('a', 1))();
+    await openCard('b', 2);
+    ensure(!await text('Compra A anterior').isVisible(), 'Vazamento de A antes da resposta de B');
+    await purchase(2, 'Compra B vigente');
+    await text('Compra B vigente').waitFor();
+    await purchase(1, 'Compra A atrasada');
+    return verifyPurchases(['a', 'a', 'b'], 'Compra B vigente', 'Compra A atrasada');
+  });
+  await scenario('GET compras: reabertura A ignora sua consulta anterior', async () => {
+    await reset(true);
+    await (await openCard('a', 0))();
+    await openCard('a', 1);
+    await purchase(1, 'Compra A vigente');
+    await text('Compra A vigente').waitFor();
+    await purchase(0, 'Compra A obsoleta');
+    return verifyPurchases(['a', 'a'], 'Compra A vigente', 'Compra A obsoleta');
   });
 
-  await scenario("GET compras: reabertura A ignora sua consulta anterior", "cards", async () => {
-    await openCard("a", 0);
-    await back();
-    await openCard("a", 1);
-    await reply(1, "Compra A vigente");
-    await wait("Compra A vigente");
-    await reply(0, "Compra A obsoleta");
-    await absent("Compra A obsoleta");
-    await wait("Compra A vigente");
-  });
+  function previous(op) {
+    if (op === 'POST transferência') return { amount: 1.25 };
+    if (op === 'POST lançamento') return { amount: 3.25, description: 'Lançamento anterior' };
+    return op.startsWith('DELETE') ? {} : { name: 'Rascunho anterior' };
+  }
+  for (const op of data.operations) {
+    const label = op === 'POST transferência' ? 'Transferência' : op === 'POST lançamento' ? 'Lançamento' : op;
+    await scenario(`${label} pendente não duplica`, async () => {
+      await reset(op.endsWith('cartão'));
+      const ctx = await open(op, 'A', previous(op));
+      const sent = await submit(ctx, true);
+      await page.keyboard.press('Escape');
+      await assertDraft(ctx);
+      await focus(text(pending, ctx.dialog));
+      return { sent, ...await complete(ctx) };
+    });
+  }
 
-  return failures;
-}
-
-const entry = [
-  `import { AccountsView } from ${JSON.stringify(join(sourceDir, "accounts-view.tsx"))};`,
-  `import { CardsView } from ${JSON.stringify(join(sourceDir, "cards-view.tsx"))};`,
-  `import { AppIntlProvider } from ${JSON.stringify(join(rootDir, "src/i18n/provider.tsx"))};`,
-  `import { getMessagesForLocale } from ${JSON.stringify(join(rootDir, "src/i18n/messages.ts"))};`,
-  "import { createElement, Fragment } from 'react';",
-  "import { createRoot } from 'react-dom/client';",
-  "import { Toaster } from 'sonner';",
-  "const qa = window.qa = { mutations: [], gets: [], pending: [], replies: [], hold: false, ok: false };",
-  "const accounts = ['a', 'b'].map((id) => ({ id, name: 'Conta ' + id.toUpperCase(), type: 'CASH', balance: 0, color: '#22c55e', icon: 'wallet', isActive: true }));",
-  "const cards = ['a', 'b'].map((id) => ({ id, name: 'Cartão ' + id.toUpperCase(), type: 'CREDIT', brand: 'VISA', lastFourDigits: '0000', creditLimit: 0, currentBalance: 0, color: '#8b5cf6', closingDay: 1, dueDay: 10, flag: '' }));",
-  "window.fetch = async (url, init) => {",
-  "  if (init?.method) {",
-  "    qa.mutations.push({ url, method: init.method, body: JSON.parse(init.body) });",
-  "    if (qa.hold) return new Promise(resolve => qa.replies.push(resolve));",
-  "    return qa.ok ? Response.json({}) : new Response('Indisponível', { status: 503 });",
-  "  }",
-  "  qa.gets.push(url);",
-  "  if (url.startsWith('/api/purchases?cardId=')) {",
-  "    return new Promise(resolve => qa.pending.push({ resolve, id: url.split('=')[1] }));",
-  "  }",
-  "  if (url === '/api/cards') return Response.json(cards);",
-  "  if (url === '/api/accounts') return Response.json(accounts);",
-  "  if (url === '/api/categories' || url.startsWith('/api/transactions?')) return Response.json([]);",
-  "  throw new Error('Requisição inesperada: ' + url);",
-  "};",
-  "qa.reply = (index, merchant) => qa.pending[index].resolve(Response.json([{ id: merchant, merchant, totalAmount: 2, date: '2026-01-15', items: [] }]));",
-  "qa.mount = kind => createRoot(document.getElementById('root')).render(createElement(AppIntlProvider, { locale: 'pt', messages: getMessagesForLocale('pt') }, createElement(Fragment, null, createElement(kind === 'cards' ? CardsView : AccountsView, { refreshCounter: 0, onLaunchClose() {} }), createElement(Toaster))));",
-].join("\n");
-
-try {
-  const bundle = await Bun.build({
-    entrypoints: [fileURLToPath(import.meta.url)],
-    target: "browser", format: "iife", minify: true,
-    define: { "process.env.NODE_ENV": JSON.stringify("production") },
-    plugins: [{ name: "fixture em memória", setup(build) {
-      build.onLoad({ filter: /quiet-accounts-cards\.qa\.mjs$/ }, () => ({ contents: entry, loader: "ts" }));
-    } }],
-  });
-  const html = join(dir, "fixture.html");
-  const script = (await bundle.outputs[0].text()).replaceAll("</script", "<\\/script");
-  await writeFile(html, `<!doctype html><meta charset="utf-8"><div id="root"></div><script>${script}</script>`);
-  await cli("open", "about:blank", "--browser=chrome", "--idle-timeout=120s");
-  await cli("snapshot");
-  const outcome = await cli("run-code", `(page) => (${runCases.toString()})(page, ${JSON.stringify(html)})`);
-  const result = outcome.match(/^### Result\n([^\n]+)/m)?.[1];
-  const failures = JSON.parse(result ?? "null");
-  assert.deepEqual(failures, [], "Cenários com falha");
-  console.log("30 cenários passaram: 10 regressões iniciais e 20 provas de envios e respostas pendentes.");
-} finally {
-  try { await cli("close"); } finally { await rm(dir, { recursive: true, force: true }); }
-}
+  async function close(ctx) {
+    const footer = await ctx.dialog.evaluate(d => {
+      const el = d.querySelector('[data-slot$="-footer"]');
+      return { inert: el.inert, busy: el.getAttribute('aria-busy'), focus: document.activeElement.innerText };
+    });
+    ensure(!footer.inert, `Cancelar inacessível durante envio: ${JSON.stringify({ footer, ...await state() })}`);
+    await (await button(cancel, ctx.dialog)).click();
+    const point = await closed(ctx);
+    ensure(point.sameNode, `Cancelamento fora da origem: ${JSON.stringify(point)}`);
+    await focus(ctx.origin);
+  }
+  // O browser protege o envio pendente. Exercitar o cancelamento antes de
+  // gravar e entregar o GET substituído com a nova abertura já em primeiro plano.
+  async function late(op, id, reopen = true) {
+    await reset(op.endsWith('cartão'));
+    const old = await open(op, 'A', previous(op));
+    await close(old);
+    await checkCalls(old, 0);
+    if (old.kind === 'transferência') {
+      await old.origin.click();
+      await old.dialog.waitFor();
+      await trackClose(old.dialog);
+      await assertDraft(old);
+      for (const [name, amount] of [['Conta A', 98.75], ['Conta B', 251.25]]) {
+        await money(old.dialog.locator('dl > div').filter({ has: text(name) }).locator('dd span:last-child'), amount);
+      }
+    } else {
+      if (old.kind === 'lançamento') await (await button(tr('Voltar para contas', 'Volver a cuentas', 'Back to accounts'))).click();
+      Object.assign(old, await open(op, 'A', previous(op)));
+    }
+    await submit(old);
+    await page.keyboard.press('Escape');
+    await assertDraft(old);
+    await focus(text(pending, old.dialog));
+    if (!reopen) {
+      const result = await complete(old);
+      await old.origin.click();
+      await old.dialog.waitFor();
+      const amount = await field('transfer-amount').inputValue();
+      ensure(amount === '' && await field('transfer-description').inputValue() === '' &&
+        !await text('Conta A', field('transfer-from')).isVisible() && !await text('Conta B', field('transfer-to')).isVisible(), 'Transferência já registrada reapareceu');
+      await (await button(cancel, old.dialog)).click();
+      await old.dialog.waitFor({ state: 'detached' });
+      await focus(old.origin);
+      await checkCalls(old, 1, 1);
+      return { ...result, amount };
+    }
+    await page.evaluate(card => { window.qa.stale = true; window.qa.hold = card ? '/api/cards' : '/api/accounts'; }, old.card);
+    await respond(204);
+    await text(old.success, page.locator('[data-sonner-toast][data-type="success"]')).waitFor();
+    await old.dialog.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => !!window.qa.release);
+    const prior = await checkCalls(old, 1, 1);
+    await page.evaluate(() => window.qa.refresh());
+    await text(saved).waitFor();
+    const month = prior.gets.find(url => url.startsWith('/api/transactions?from='));
+    const detail = old.kind === 'lançamento';
+    const expected = [...prior.gets, ...(old.card ? ['/api/cards'] : ['/api/accounts', '/api/categories', month]),
+      ...(detail ? ['/api/transactions?accountId=a'] : [])];
+    ensure(same((await state()).gets, expected), 'O refresh não substituiu as fontes da abertura anterior');
+    if (old.kind === 'lançamento') await (await button(tr('Voltar para contas', 'Volver a cuentas', 'Back to accounts'))).click();
+    const current = await open(op, id, old.kind === 'lançamento' ? { description: 'Lançamento vigente' } :
+      old.deleting || old.kind === 'transferência' ? {} : { name: 'Rascunho vigente' });
+    if (detail) expected.push(`/api/transactions?accountId=${id.toLowerCase()}`);
+    await assertDraft(current);
+    ensure(same(current.initial.gets, expected) && current.initial.heldRead, 'Detalhe ou leitura retida incorretos');
+    const active = current.dialog.locator(':focus');
+    await focus(active);
+    await active.evaluate(node => { window.qa.active = node; });
+    await page.evaluate(async () => {
+      window.qa.release();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await assertDraft(current);
+    ensure(await active.evaluate(node => window.qa.active === node && node.isConnected), 'GET anterior roubou o foco');
+    await focus(active);
+    await close(current);
+    const result = await checkCalls({ ...old, initial: current.initial }, 1);
+    ensure(!result.heldRead && !result.waiting, 'Resposta pendente após a disputa');
+    return { ...result, heldAtOpen: current.initial.heldRead, focused: await current.origin.evaluate(el => el.isConnected && el === document.activeElement) };
+  }
+  for (const kind of ['conta', 'cartão']) for (const id of ['A', 'B']) {
+    await scenario(`PUT ${kind} A→${id} preserva a edição`, () => late(`PUT ${kind}`, id));
+    await scenario(`DELETE ${kind} A→${id} preserva a confirmação`, () => late(`DELETE ${kind}`, id));
+  }
+  await scenario('Transferência tardia preserva formulário reaberto', () => late('POST transferência', 'A'));
+  await scenario('Transferência confirmada após cancelar limpa apenas o rascunho enviado', () => late('POST transferência', 'A', false));
+  for (const id of ['A', 'B']) await scenario(`POST lançamento A→${id} preserva rascunho e relê detalhe vigente`, () => late('POST lançamento', id));
+} });

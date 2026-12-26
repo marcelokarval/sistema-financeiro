@@ -53,7 +53,7 @@
     "fetchFailed": "Error al obtener los próximos pagos.",
     "installmentSource": "Plan de cuotas",
     "consortiumSource": "Consorcio",
-    "cardBillTitle": "Resumen {name}",
+    "cardBillTitle": "{name}",
     "recurringSource": "Recurrente"
   },
   "receipt": {
@@ -364,6 +364,7 @@
       "idRequired": "El ID de la categoría es obligatorio",
       "nameRequired": "El nombre de la categoría es obligatorio",
       "invalidType": "Tipo de categoría inválido",
+      "inUse": "La categoría tiene vínculos. Elimina o modifica los registros vinculados antes de eliminar la categoría o cambiar su tipo.",
       "notFound": "Categoría no encontrada",
       "deleted": "Categoría eliminada correctamente"
     },
@@ -417,6 +418,7 @@
       "accountNotFound": "Cuenta no encontrada",
       "invalidCategory": "Categoría inválida.",
       "incompatibleCategory": "La categoría no es compatible con el tipo de transacción.",
+      "transferProtected": "Aquí no puedes modificar ni eliminar una transferencia ni convertir una transacción en transferencia.",
       "invalidCard": "Tarjeta inválida.",
       "notFound": "Transacción no encontrada",
       "deleted": "Transacción eliminada correctamente"
@@ -519,6 +521,7 @@
       "depositDefaultDescription": "Depósito",
       "depositAmountPositive": "El monto del depósito es obligatorio y debe ser mayor que cero",
       "goalAlreadyCompleted": "Esta meta de ahorro ya fue completada",
+      "completedAssertionMismatch": "El estado indicado no coincide con el saldo y el objetivo de la hucha.",
       "depositFailed": "Error al depositar en la meta de ahorro"
     },
     "recurring": {
@@ -532,11 +535,24 @@
       "invalidFrequency": "Frecuencia inválida. Use WEEKLY, BIWEEKLY, MONTHLY, QUARTERLY o YEARLY",
       "nextDateRequired": "La próxima fecha es obligatoria",
       "invalidNextDate": "La próxima fecha es inválida",
+      "resumeDateRequired": "Selecciona una fecha para reanudar esta transacción recurrente.",
+      "rescheduleSeparately": "Reanuda la transacción y cambia la frecuencia antes de reprogramar la fecha en otra edición.",
+      "dateConflict": "Esta fecha ya se registró o es anterior a la primera fecha conocida de la transacción recurrente.",
+      "invalidScheduleChange": "No se pudo determinar la próxima fecha de la nueva frecuencia. Reprograma la fecha por separado.",
+      "invalidCategory": "Selecciona una categoría activa que coincida con el tipo de transacción recurrente.",
+      "inactiveAccount": "Selecciona una cuenta activa.",
+      "inactiveCard": "Selecciona una tarjeta activa.",
+      "busy": "El almacenamiento de transacciones recurrentes está ocupado. Vuelve a intentarlo más tarde.",
       "notFound": "Transacción recurrente no encontrada",
       "deleted": "Transacción recurrente eliminada",
       "processedCount": "{count} transacción(es) recurrente(s) procesada(s)",
       "nonePending": "Ninguna transacción recurrente pendiente",
-      "processFailed": "Error al procesar transacciones recurrentes"
+      "processFailed": "Error al procesar transacciones recurrentes",
+      "invalidConfirmation": "La confirmación de procesamiento de transacciones recurrentes no es válida.",
+      "commandConflict": "Esta confirmación ya se utilizó con una selección diferente.",
+      "cutoffMismatch": "La fecha de confirmación ya no coincide con el día actual en Bahía.",
+      "intentClosed": "La confirmación se cerró sin registrar transacciones porque cambió el día de referencia.",
+      "outcomeNotFound": "El resultado de este procesamiento aún no se ha confirmado."
     },
     "investments": {
       "fetchFailed": "Error al obtener inversiones",

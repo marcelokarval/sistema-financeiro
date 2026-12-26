@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
+import { installRecurringOccurrenceFixture } from "@/test-utils/recurring-sqlite";
 
 describe("POST, PUT e DELETE /api/transactions - validação e reconciliação de saldo", () => {
   let tempDir: string;
@@ -28,6 +29,7 @@ describe("POST, PUT e DELETE /api/transactions - validação e reconciliação d
       await localDb.$executeRawUnsafe(sql);
     }
 
+    await installRecurringOccurrenceFixture(localDb);
     mock.module("@/lib/db", () => ({ db: localDb }));
     ({ GET, POST, PUT, DELETE } = await import("./route"));
   });
@@ -111,6 +113,43 @@ describe("POST, PUT e DELETE /api/transactions - validação e reconciliação d
     method: "PUT", body: JSON.stringify({ id: "tx-1", ...fields }),
   }));
   const account = (id = "acc-1") => localDb.account.findUniqueOrThrow({ where: { id } });
+  test.each([
+    ["TRANSFER", "PUT", { notes: "Alterar apenas notas" }],
+    ["TRANSFER", "PUT", { type: "INCOME", amount: 50 }],
+    ["EXPENSE", "PUT", { type: "TRANSFER" }],
+    ["TRANSFER", "DELETE", {}],
+  ] as const)("%s: %s não altera ponta de transferência nem cria uma por conversão (%o)", async (type, method, fields) => {
+    await localDb.transaction.update({ where: { id: "tx-1" }, data: { type } });
+    const before = await localDb.transaction.findMany();
+    const balanceBefore = await account();
+    const errors = new Set<string>();
+    for (const locale of ["pt", "es", "en"]) {
+      const response = await (method === "PUT" ? PUT : DELETE)(new NextRequest(`http://fixture.invalid/api/transactions?locale=${locale}`, {
+        method, body: JSON.stringify({ id: "tx-1", ...fields }),
+      }));
+      expect(response.status).toBe(409);
+      expect(response.headers.get("X-Error-Code")).toBe("TRANSFER_PROTECTED");
+      errors.add((await response.json()).error);
+      expect(await localDb.transaction.findMany()).toEqual(before);
+      expect(await account()).toEqual(balanceBefore);
+    }
+    expect(errors.size).toBe(3);
+  });
+
+  test("POST genérico mantém TRANSFER sem movimentar saldo e DELETE de ID ausente retorna 404", async () => {
+    const before = await account();
+    const created = await POST(new NextRequest("http://fixture.invalid/api/transactions", {
+      method: "POST", body: JSON.stringify({ type: "TRANSFER", amount: 15, description: "Registro", accountId: "acc-1" }),
+    }));
+    expect(created.status).toBe(201);
+    const transfer = await created.json();
+    expect(transfer).toMatchObject({ type: "TRANSFER", amount: 15 });
+    const rows = await (await GET(new NextRequest('http://fixture.invalid/api/transactions'))).json();
+    expect(rows).toContainEqual(transfer);
+    expect((await DELETE(new NextRequest("http://fixture.invalid/api/transactions?id=missing", { method: "DELETE" }))).status).toBe(404);
+    expect(await account()).toEqual(before);
+  });
+
   const readTransaction = async () => {
     const response = await GET(new NextRequest("http://fixture.invalid/api/transactions"));
     expect(response.status).toBe(200);
@@ -269,6 +308,32 @@ describe("POST, PUT e DELETE /api/transactions - validação e reconciliação d
     } finally {
       await localDb.$executeRawUnsafe(`DROP TRIGGER IF EXISTS fail_tx_acc_update;`);
     }
+  });
+
+  test('R2 F4 GET projeta o dia do servidor sem alterar a hora ou regravar o histórico', async () => {
+    const midnight = new Date('2026-12-01T00:00:00.000Z');
+    const historicalDay = midnight.getDate() === 1 ? '2026-12-01' : '2026-11-30';
+    await localDb.transaction.createMany({ data: [
+      { id: 'nova', type: 'TRANSFER', amount: 15, description: 'Nova', date: new Date(2026, 11, 1) },
+      { id: 'legado', type: 'TRANSFER', amount: 10, description: 'Legado', date: midnight },
+    ] });
+    const before = await localDb.transaction.findMany({ orderBy: { id: 'asc' } });
+    const response = await GET(new NextRequest('http://localhost/api/transactions?from=2026-11-30&to=2026-12-01'));
+    const items = await response.json();
+    expect(items).toContainEqual(expect.objectContaining({ id: 'nova', civilDay: '2026-12-01', date: new Date(2026, 11, 1).toISOString() }));
+    expect(items).toContainEqual(expect.objectContaining({ id: 'legado', civilDay: historicalDay, date: midnight.toISOString() }));
+    expect(await localDb.transaction.findMany({ orderBy: { id: 'asc' } })).toEqual(before);
+  });
+
+  test('F4 GET de dia 01 inclui as pontas locais sem deslocar o histórico', async () => {
+    await localDb.transaction.createMany({ data: [
+      { id: 'nova', type: 'TRANSFER', amount: 15, description: 'Nova', date: new Date(2026, 10, 1) },
+      { id: 'legado', type: 'TRANSFER', amount: 10, description: 'Antiga', date: new Date('2026-11-01T00:00:00Z') },
+    ] });
+    const response = await GET(new NextRequest('http://localhost/api/transactions?from=2026-11-01&to=2026-11-01'));
+    const items = await response.json() as Array<{ id: string }>;
+    expect(items.some(tx => tx.id === 'nova')).toBe(true);
+    expect(items.some(tx => tx.id === 'legado')).toBe(new Date('2026-11-01T00:00:00Z').getDate() === 1);
   });
 
   test("GET interpreta from/to no fuso civil local sem truncar fim do dia e rejeita datas inválidas com 400", async () => {

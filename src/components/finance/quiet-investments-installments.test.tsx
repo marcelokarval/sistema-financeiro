@@ -9,6 +9,8 @@ import { InvestmentEntryEditor } from './investment-entry-editor';
 import * as installments from './installments-view';
 import { InstallmentPlanEditor } from './installment-plan-editor';
 import { InstallmentDeleteConfirmation } from './installment-delete-confirmation';
+import { ConsortiumInstallmentPayment } from './consortium-installment-payment';
+import { QuietHeading } from '@/components/shared/quiet-layout';
 import { FinanceConfirmationDialogShell, FinanceFormDialogShell } from '@/components/shared/finance-dialog-shell';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription } from '@/components/ui/alert-dialog';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -30,6 +32,8 @@ function withPtIntlDispatcher<T>(fn: () => T, locale: CanonicalLocale = 'pt'): T
   }).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   const previous = internals.H;
   internals.H = {
+    useSyncExternalStore: (_: unknown, read: () => unknown) => read(),
+    useState: (value: unknown) => [value, () => {}], useRef: (current: unknown) => ({current}), useLayoutEffect: () => {},
     useContext: (ctx: React.Context<unknown>) => ptUseContext(ctx, locale),
     useId: () => 'test-id',
     useMemo: (factory: () => unknown) => factory(),
@@ -44,7 +48,7 @@ function withPtIntlDispatcher<T>(fn: () => T, locale: CanonicalLocale = 'pt'): T
 
 test('Investimentos identifica a tela e anuncia carregamento sem mostrar totais fictícios', () => {
   const html = renderToStaticMarkup(<investments.InvestmentsView />);
-  expect(html).toContain('>Investimentos</h2>');
+  expect(html).toContain('>Investimentos</h1>');
   expect(html).toContain('role="status"');
   expect(html).toContain('Carregando investimentos');
   expect(html).not.toContain('R$');
@@ -52,7 +56,7 @@ test('Investimentos identifica a tela e anuncia carregamento sem mostrar totais 
 
 test('Parcelas identifica a tela e anuncia carregamento sem mostrar totais fictícios', () => {
   const html = renderToStaticMarkup(<installments.InstallmentsView />);
-  expect(html).toContain('>Parcelas e financiamentos</h2>');
+  expect(html).toContain('>Parcelas e financiamentos</h1>');
   expect(html).toContain('role="status"');
   expect(html).toContain('Carregando planos');
   expect(html).not.toContain('R$');
@@ -66,12 +70,12 @@ const noop = () => {};
 
 test('Investimentos põe a posição da carteira antes dos registros e nomeia suas ações', () => {
   expect(investments).toHaveProperty('InvestmentPortfolio');
-  const html = renderToStaticMarkup(<investments.InvestmentPortfolio summary={{ totalInvested: 1200, currentTotal: 1350, rentabilidade: 12.5, dividendsReceived: 0 }} count={1} records={[investment]} filter="BOND" onFilter={noop} onNew={noop} onOpen={noop} onEdit={noop} onDelete={noop} />);
-  expect(html).toContain('role="tablist"');
-  expect(html.indexOf('Valor atual')).toBeGreaterThan(html.indexOf('Novo investimento'));
-  expect(html.indexOf('CDB sintético')).toBeGreaterThan(html.indexOf('Dividendos recebidos'));
+  const html = renderToStaticMarkup(<investments.InvestmentPortfolio summary={{ totalInvested: 1200, currentTotal: 1350, rentabilidade: 12.5, dividendsReceived: 0 }} count={1} records={[investment]} filter="fixed" onFilter={noop} onNew={noop} onOpen={noop} onEdit={noop} onDelete={noop} />);
+  expect(html).toContain('aria-pressed="true"');
+  expect(html.indexOf('Posição registrada')).toBeGreaterThan(html.indexOf('Novo investimento'));
+  expect(html.indexOf('CDB sintético')).toBeGreaterThan(html.indexOf('Dividendos registrados'));
   expect(html).toContain('R$ 1.350,00');
-  expect(html).toContain('aria-label="Abrir investimento: CDB sintético"');
+  expect(html).toContain('aria-label="Ver movimentações: CDB sintético"');
   expect(html).toContain('aria-label="Editar investimento: CDB sintético"');
   expect(html).toContain('aria-label="Excluir investimento: CDB sintético"');
 });
@@ -79,8 +83,9 @@ test('Investimentos põe a posição da carteira antes dos registros e nomeia su
 test('Parcelas põe o saldo devedor antes dos registros e mantém o filtro selecionado', () => {
   expect(installments).toHaveProperty('InstallmentPortfolio');
   const html = renderToStaticMarkup(<installments.InstallmentPortfolio summary={{ totalFinanced: 900, totalPaid: 450, remaining: 450, overdueCount: 1 }} count={1} records={[plan]} filter="OVERDUE" onFilter={noop} onNew={noop} onOpen={noop} />);
-  expect(html.indexOf('Valor restante')).toBeGreaterThan(html.indexOf('Novo plano'));
-  expect(html.indexOf('Plano sintético')).toBeGreaterThan(html.indexOf('Parcelas em atraso'));
+  expect(html.indexOf('Em aberto')).toBeGreaterThan(html.indexOf('Novo plano'));
+  expect(html).toContain('1 em atraso');
+  expect(html.indexOf('Plano sintético')).toBeGreaterThan(html.indexOf('1 em atraso'));
   expect(html).toContain('aria-pressed="true"');
   expect(html).toContain('aria-label="Abrir plano: Plano sintético"');
   expect(html).toContain('R$ 900,00');
@@ -89,7 +94,7 @@ test('Parcelas põe o saldo devedor antes dos registros e mantém o filtro selec
 test('histórico mostra a criação de transação e os valores do registro sintético', () => {
   expect(investments).toHaveProperty('InvestmentEntries');
   const html = renderToStaticMarkup(<investments.InvestmentEntries transactions={[{ id: 't1', type: 'DIVIDENDO', amount: 12.34, date: first.dueDate, description: 'Provento sintético' }]} onNew={noop} />);
-  expect(html).toContain('Nova transação');
+  expect(html).toContain('Nova movimentação');
   expect(html).toContain('Provento sintético');
   expect(html).toContain('Dividendo');
   expect(html).toContain('R$ 12,34');
@@ -100,8 +105,8 @@ test('pagamento só é apresentado em parcela não paga e fica indisponível dur
   const html = renderToStaticMarkup(<installments.InstallmentEntries plan={plan} paying={second.id} onPay={noop} />);
   expect(html).toContain('>Pago<');
   expect(html).toContain('>Atrasado<');
-  expect(html).not.toContain('aria-label="Pagar parcela 1 de 2"');
-  expect(html).toMatch(/<button[^>]*disabled[^>]*aria-label="Pagar parcela 2 de 2"[^>]*>/);
+  expect(html).not.toContain('aria-label="Registrar pagamento da parcela 1 de 2"');
+  expect(html).toMatch(/<button[^>]*disabled[^>]*aria-label="Registrar pagamento da parcela 2 de 2"[^>]*>/);
 });
 
 test('detalhe renderiza a numeração produzida pela rota, sem duplicar o envio durante pagamento', () => {
@@ -111,13 +116,13 @@ test('detalhe renderiza a numeração produzida pela rota, sem duplicar o envio 
   expect(html).toContain('Parcela 2 de 3');
   expect(html).toContain('Parcela 3 de 3');
   expect(html).not.toContain('undefined');
-  expect(html).toMatch(/<button[^>]*disabled[^>]*aria-label="Pagar parcela 3 de 3"[^>]*>/);
+  expect(html).toMatch(/<button[^>]*disabled[^>]*aria-label="Registrar pagamento da parcela 3 de 3"[^>]*>/);
 });
 
 test('detalhe não oferece pagamento de parcela de outro plano', () => {
   const foreign = { ...second, installmentPlanId: 'p2' };
   const html = renderToStaticMarkup(<installments.InstallmentEntries plan={{ ...plan, installments: [foreign] }} paying={null} onPay={noop} />);
-  expect(html).not.toContain('aria-label="Pagar');
+  expect(html).not.toContain('aria-label="Registrar pagamento');
 });
 
 // SSR não renderiza os portais Radix. Este contrato de markup não prova foco:
@@ -152,7 +157,7 @@ for (const [file, detailTitle, rowPrefix] of [
 ] as const) {
   const source = readFileSync(new URL(file, import.meta.url), 'utf8');
   test(`${file}: detalhe e retorno têm alvos de foco`, () => {
-    expect(source).toContain(`id="${detailTitle}" tabIndex={-1}`);
+    expect(source).toContain(`id="${detailTitle}"`);
     expect(source).toContain(rowPrefix);
     expect(source).toContain(`document.getElementById('${detailTitle}')?.focus()`);
     expect(source).toContain('const row = document.getElementById(origin);');
@@ -197,7 +202,7 @@ test('Parcelas filtra OVERDUE apenas para planos atrasados ou com parcelas venci
   expect(source).toContain('selectedInstallmentPlanId');
   expect(source).toContain('Skeleton');
   expect(source).toContain("t('errors.loadPlans')");
-  expect(source).toContain('createInFlight');
+  expect(source).toContain('writes.send');
 });
 
 test('Investimentos consome selectedInvestmentId, usa Skeleton/erro/retry e calcula dividendos reais', async () => {
@@ -216,7 +221,9 @@ const findElement = (node: React.ReactNode, matches: (element: ViewElement) => b
     if (!React.isValidElement<Record<string, any>>(child)) continue;
     if (matches(child)) return child;
     let content = child.props.children;
-    if (child.type === InstallmentPlanEditor) {
+    if (child.type === QuietHeading) {
+      content = child.props.actions;
+    } else if (child.type === InstallmentPlanEditor) {
       content = withPtIntlDispatcher(() => InstallmentPlanEditor((child as React.ReactElement<React.ComponentProps<typeof InstallmentPlanEditor>>).props));
     } else if (child.type === InstallmentDeleteConfirmation) {
       content = withPtIntlDispatcher(() => InstallmentDeleteConfirmation((child as React.ReactElement<React.ComponentProps<typeof InstallmentDeleteConfirmation>>).props));
@@ -251,6 +258,7 @@ async function exerciseInstallments(
     let stateIndex = 0, refIndex = 0;
     const effects: (() => void)[] = [];
     dispatcher.H = {
+      useSyncExternalStore: (_: unknown, read: () => unknown) => read(),
       useState(initial: unknown) {
         const i = stateIndex++;
         if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial;
@@ -386,10 +394,11 @@ test('Parcelas: estado histórico não pinta plano em dia como vencido na cartei
   const list = [current, late, paid].map(({ installments: _rows, ...item }) => item);
   await exerciseInstallments(async (_method, url) => Response.json(url.includes('?id=') ? current : list), async (render) => {
     const portfolio = () => findElement(render(), (e) => e.type === installments.InstallmentPortfolio)!;
-    const row = (id: string) => renderToStaticMarkup(portfolio()).match(new RegExp(`<button[^>]+id="plan-row-${id}"[\\s\\S]+?</button>`))?.[0];
-    expect(row('p1')).toContain('Financiamento · Ativo');
-    expect(row('late')).toContain('Financiamento · Atrasado');
-    expect(row('paid')).toContain('Financiamento · Concluído');
+    const row = (id: string) => renderToStaticMarkup(portfolio()).split('<tr ').find(value => value.includes(`id="plan-row-${id}"`));
+    expect(row('p1')).toContain('Financiamento');
+    expect(row('p1')).toContain('>Ativo<');
+    expect(row('late')).toContain('>Atrasado<');
+    expect(row('paid')).toContain('>Concluído<');
     portfolio().props.onFilter('OVERDUE');
     expect(portfolio().props.records.map((item: { id: string }) => item.id)).toEqual(['late']);
     portfolio().props.onFilter('ALL');
@@ -422,6 +431,7 @@ test('Parcelas: plano confirmado mantém Excluir focável e bloqueado durante er
     // Dispara pagamento que faz refresh do detalhe retornando 503
     const entries = findElement(detailView, (e) => e.type === installments.InstallmentEntries)!;
     await entries.props.onPay(second.id);
+    await findElement(render(), e => e.type === ConsortiumInstallmentPayment)!.props.onConfirm();
     await settle();
 
     detailView = render();
@@ -464,7 +474,8 @@ for (const failure of ['http', 'transport'] as const) {
       expect(after).toBeDefined();
       expect(after?.props.form.description).toBe('Notebook sintético');
       expect(after?.props.form.totalAmount).toBe('2400');
-      expect(after?.props.form.monthlyValue).toBe('200.00');
+      expect(after?.props.form.monthlyValue).toBe('200,00');
+      expect(after?.props.action.status).toBe('uncertain');
       expect(feedback).toEqual(['error']);
       expect(requests.slice(offset).map(([m, u]) => [m, u])).toEqual([['POST', '/api/installments']]);
     });
@@ -551,6 +562,8 @@ async function exerciseInvestments(
     let stateIndex = 0, refIndex = 0;
     const effects: (() => void)[] = [];
     dispatcher.H = {
+      useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
+      useDebugValue: () => {},
       useState(initial: unknown) {
         const i = stateIndex++;
         if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial;
@@ -760,7 +773,7 @@ test('#16, #17 e #18: Parcelas valida criação, Investimentos/Parcelas adotam m
   expect(pendingHtml).toContain('Parcela 3 de 3');
   expect(pendingHtml.indexOf('Parcela 2 de 3')).toBeLessThan(pendingHtml.indexOf('Parcela 3 de 3'));
   // Parcela alheia não recebe botão Pagar
-  expect(pendingHtml).not.toContain('Pagar parcela 99 de 3');
+  expect(pendingHtml).not.toContain('Registrar pagamento da parcela 99 de 3');
 
   findBtn(tree, 'Em atraso').props.onClick();
   tree = renderEntries();
@@ -825,6 +838,7 @@ test('#20 e #21: Investimentos e Parcelas localizam taxas decimais por locale e 
       let stateIndex = 0, refIndex = 0;
       const effects: (() => void)[] = [];
       dispatcher.H = {
+        useSyncExternalStore: (_: unknown, read: () => unknown) => read(),
         useState(initial: unknown) {
           const i = stateIndex++;
           if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial;

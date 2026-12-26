@@ -94,15 +94,16 @@ function CalendarDayCell({
       aria-current={today ? 'date' : undefined}
       aria-pressed={isSelected}
       aria-disabled={!activity}
+      onFocus={event => event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })}
       onClick={() => {
         if (activity) {
           onSelectDate(isSelected ? null : dateStr);
         }
       }}
       className={cn(
-        'relative flex flex-col items-center justify-center min-h-10 rounded-md text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-primary',
+        'relative flex min-h-[44px] flex-col items-center justify-center rounded-md text-xs tabular-nums focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-primary',
         !inMonth && 'text-muted-foreground',
-        today && 'ring-2 ring-primary ring-offset-1 ring-offset-background font-semibold',
+        today && 'inset-ring-2 inset-ring-primary font-semibold',
         isSelected && 'bg-primary text-primary-foreground',
         activity && !isSelected && inMonth && 'hover:bg-muted/60 cursor-pointer',
         !activity && inMonth && !today && 'cursor-default',
@@ -117,7 +118,7 @@ function CalendarDayCell({
         </span>
       )}
       {today && !isSelected && (
-        <div className="absolute -bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-primary" />
+        <div className="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-primary" />
       )}
     </button>
   );
@@ -144,7 +145,7 @@ export function FinancialCalendarGrid({
   const dateFnsLocale = getDateFnsLocale(locale);
 
   return (
-    <div className="rounded-lg border border-border bg-muted/20 p-3 sm:p-4">
+    <div className="min-w-0 rounded-lg border border-border bg-muted/20 px-1 py-3 max-[420px]:-mx-4 max-[420px]:px-0.5 sm:p-4">
       <div className="flex items-center justify-between mb-3">
         <button
           type="button"
@@ -167,28 +168,27 @@ export function FinancialCalendarGrid({
         </button>
       </div>
 
-      <div className="grid grid-cols-7 gap-1 mb-1">
-        {WEEKDAY_HEADER_KEYS.map((dayKey) => (
-          <div key={dayKey} className="text-center text-xs font-medium text-muted-foreground py-1">
-            {t(`calendar.weekdays.${dayKey}`)}
-          </div>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-7 gap-1">
-        {calendarDays.map((day) => {
-          const dateStr = format(day, 'yyyy-MM-dd');
-          return (
-            <CalendarDayCell
-              key={dateStr}
-              day={day}
-              currentMonth={currentMonth}
-              activity={activityMap.get(dateStr)}
-              isSelected={selectedDate === dateStr}
-              onSelectDate={onSelectDate}
-            />
-          );
-        })}
+      <div className="overflow-x-auto">
+        <div className="grid gap-y-1 sm:gap-x-1" style={{ gridTemplateColumns: 'repeat(7, minmax(44px, 1fr))' }}>
+          {WEEKDAY_HEADER_KEYS.map((dayKey) => (
+            <div key={dayKey} className="text-center text-xs font-medium text-muted-foreground py-1">
+              {t(`calendar.weekdays.${dayKey}`)}
+            </div>
+          ))}
+          {calendarDays.map((day) => {
+            const dateStr = format(day, 'yyyy-MM-dd');
+            return (
+              <CalendarDayCell
+                key={dateStr}
+                day={day}
+                currentMonth={currentMonth}
+                activity={activityMap.get(dateStr)}
+                isSelected={selectedDate === dateStr}
+                onSelectDate={onSelectDate}
+              />
+            );
+          })}
+        </div>
       </div>
 
       <p className="mt-3 border-t border-border pt-2 text-center text-xs text-muted-foreground">
@@ -248,8 +248,10 @@ function CalendarEventRow({
     <FinanceRow
       variant="compact"
       tone={isIncome ? 'positive' : 'negative'}
-      className="px-1 py-2.5"
+      className="px-1 py-2.5 [&_.tabular-nums]:whitespace-nowrap"
       showValues={showValues}
+      safeSlots={{ description: event.description, metadata: showDate && event.date
+        ? format(parseCivilDate(event.date), CALENDAR_DATE_FORMATS[locale].daySlashMonth) : undefined }}
       leading={<CalendarEventLeading event={event} isIncome={isIncome} />}
       description={
         <span className="inline-flex items-center gap-2">

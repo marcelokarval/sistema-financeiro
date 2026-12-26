@@ -1,15 +1,18 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Activity, TrendingUp, TrendingDown } from 'lucide-react';
 import { ResponsiveContainer, AreaChart, Area } from 'recharts';
 import { QueryPanel } from '@/components/shared/query-panel';
 import { useSafeLocale, useSafeTranslations } from '@/i18n/provider';
 import { currencyFmt, numberFmt, percentFmt } from '@/lib/helpers';
 import { cn } from '@/lib/utils';
+import { observeQuery, type SettledQuery } from './dashboard-query';
+import { getIntlLocale } from './analytics-i18n';
 
 // --- Types ---
 interface QuickStatsData {
+  flowPeriod: { monthKeys: string[]; localMonth: string; recurringMonth: string };
   current: {
     totalBalance: number;
     cardDebt: number;
@@ -35,6 +38,9 @@ interface QuickStatsData {
     savingsVsLastMonth: number;
   };
 }
+
+// The panel also accepts older snapshots; successful API reads use the full DTO.
+type QuickStatsPanelData = Omit<QuickStatsData, 'flowPeriod'> & Partial<Pick<QuickStatsData, 'flowPeriod'>>;
 
 function MiniSparkline({ data, strokeColor, label }: { data: number[]; strokeColor: string; label: string }) {
   if (!data.length) return null;
@@ -150,55 +156,45 @@ function HealthBar({ savingsRate, balanceTrend, showValues = true }: { savingsRa
 export function QuickStatsOverview({ refreshCounter = 0, showValues = true }: { refreshCounter?: number; showValues?: boolean }) {
   const t = useSafeTranslations('dashboard');
   const locale = useSafeLocale();
-  const [data, setData] = useState<QuickStatsData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const request = useMemo(() => ({ attempt, refreshCounter, locale }), [attempt, refreshCounter, locale]);
+  const [settled, setSettled] = useState<{ request: typeof request; result: SettledQuery<QuickStatsData> } | null>(null);
+  const current = settled?.request === request ? settled.result : null;
 
-  const fetchStats = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/quick-stats');
-      if (res.ok) {
-        const json = await res.json();
-        setData(json);
-      } else {
-        setData(null);
-      }
-    } catch (e) {
-      setData(null);
-      console.error('Failed to load quick stats:', e);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  useEffect(() => observeQuery<QuickStatsData>(async signal => {
+    const res = await fetch('/api/quick-stats', { signal });
+    if (!res.ok) throw new Error(`Quick stats (${res.status})`);
+    return res.json();
+  }, result => setSettled({ request, result })), [request]);
 
-  useEffect(() => {
-    fetchStats();
-  }, [fetchStats, refreshCounter, locale]);
-
-  if (loading || !data) {
+  if (current?.status !== 'ready' || !current.data) {
     return (
       <QueryPanel
         titleId="quiet-quick-stats"
         title={t('quickStats.title')}
-        status={loading ? 'loading' : 'error'}
+        status={current ? 'error' : 'loading'}
         loadingMessage={t('quickStats.loading')}
         errorMessage={t('quickStats.error')}
         retryLabel={t('retry')}
-        onRetry={() => void fetchStats()}
+        onRetry={() => setAttempt(value => value + 1)}
       />
     );
   }
 
-  return <QuickStatsPanel data={data} showValues={showValues} />;
+  return <QuickStatsPanel data={current.data} showValues={showValues} />;
 }
 
-export function QuickStatsPanel({ data, showValues = true }: { data: QuickStatsData; showValues?: boolean }) {
+export function QuickStatsPanel({ data, showValues = true }: { data: QuickStatsPanelData; showValues?: boolean }) {
   const t = useSafeTranslations('dashboard');
   const tShared = useSafeTranslations('shared');
   const locale = useSafeLocale();
   const maskedValue = tShared.has('maskedValue') ? tShared('maskedValue') : 'R$ ••••••';
   const money = (v: number) => (showValues ? currencyFmt(v, locale) : maskedValue);
-  const { current, sparklines, changes } = data;
+  const { current, sparklines, changes, flowPeriod } = data;
+  const mixedMonths = flowPeriod && flowPeriod.localMonth !== flowPeriod.recurringMonth;
+  const monthFormat = new Intl.DateTimeFormat(getIntlLocale(locale), { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const periodLabel = mixedMonths && [flowPeriod.localMonth, flowPeriod.recurringMonth].sort()
+    .map(month => monthFormat.format(new Date(`${month}-01`))).join(' – ');
   const hasSavingsHistory = Array.isArray(data.monthlySavingsHistory) && data.monthlySavingsHistory.length > 0;
   const hasInvestmentsHistory = Array.isArray(data.investmentsHistory) && data.investmentsHistory.length > 0;
   const hasCardDebtHistory = Array.isArray(data.cardDebtHistory) && data.cardDebtHistory.length > 0;
@@ -292,7 +288,7 @@ export function QuickStatsPanel({ data, showValues = true }: { data: QuickStatsD
     <QueryPanel
       titleId="quiet-quick-stats"
       title={t('quickStats.title')}
-      subtitle={t('quickStats.subtitle')}
+      subtitle={periodLabel ? t('quickStats.flowPeriod', { period: periodLabel }) : t('quickStats.subtitle')}
       status="success"
       contentClassName="space-y-0 p-0 sm:p-0"
     >
